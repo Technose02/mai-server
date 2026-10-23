@@ -1,4 +1,5 @@
 use crate::{
+    domain::profile::Profile,
     application::{
         middleware::{check_auth, check_bearer},
         model::{
@@ -200,7 +201,7 @@ async fn chat_ui_document(
         state
             .config
             .models_service()
-            .ensure_any_languagemodel_is_served(&default_model_alias)
+            .ensure_any_languagemodel_is_served(Profile::default_profile(), &default_model_alias)
             .await
             // 503 (not 500) so the ui treats it as "still starting" and retries
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -404,7 +405,7 @@ async fn agent_fallback(
 ) -> Result<Response<Body>, StatusCode> {
     application_config
         .models_service()
-        .ensure_requested_languagemodel_is_served(&agent)
+        .ensure_requested_languagemodel_is_served(Profile::default_profile(), &agent)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     api_fallback_impl(application_config, None, api_path, request).await
@@ -533,7 +534,7 @@ async fn post_chat_completions_impl(
 
     application_config
         .models_service()
-        .ensure_requested_languagemodel_is_served(&requested_model)
+        .ensure_requested_languagemodel_is_served(Profile::default_profile(), &requested_model)
         .await
         .map_err(|_| {
             error!("error serving requested model '{requested_model}'");

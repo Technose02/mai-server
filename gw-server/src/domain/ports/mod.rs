@@ -8,6 +8,7 @@
 //! double.
 
 use crate::application::model::StableDiffusionPromptDto;
+use crate::domain::profile::Profile;
 use async_trait::async_trait;
 use axum::{
     extract::Request,
@@ -61,10 +62,16 @@ pub trait ModelManagerServiceInPort: Send + Sync + 'static {
 
 #[async_trait]
 pub trait ModelsServiceInPort: Send + Sync + 'static {
-    async fn ensure_any_languagemodel_is_served(&self, default_model_alias: &str)
-    -> Result<(), ()>;
-    async fn ensure_requested_languagemodel_is_served(&self, requested_model_variant: &str)
-    -> Result<(), ()>;
+    async fn ensure_any_languagemodel_is_served(
+        &self,
+        profile: Profile,
+        default_model_alias: &str,
+    ) -> Result<(), ()>;
+    async fn ensure_requested_languagemodel_is_served(
+        &self,
+        profile: Profile,
+        requested_model_variant: &str,
+    ) -> Result<(), ()>;
     async fn ensure_requested_embeddingmodel_is_served(&self, requested_model_variant: &str)
     -> Result<(), ()>;
 

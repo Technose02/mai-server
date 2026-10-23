@@ -1,3 +1,4 @@
+use crate::domain::profile::Profile;
 use crate::domain::ports::{LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort};
 use async_trait::async_trait;
 use inference_backends::{
@@ -148,6 +149,7 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     async fn ensure_any_languagemodel_is_served(
         &self,
+        profile: Profile,
         default_model_alias: &str,
     ) -> Result<(), ()> {
         match self
@@ -162,7 +164,7 @@ impl ModelsServiceInPort for DefaultModelsService {
             | LlamaCppProcessState::Starting(_)
             | LlamaCppProcessState::Stopping(..) => Ok(()),
             LlamaCppProcessState::Stopped => {
-                self.ensure_requested_languagemodel_is_served(default_model_alias)
+                self.ensure_requested_languagemodel_is_served(profile, default_model_alias)
                     .await
             }
         }
@@ -170,8 +172,12 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     async fn ensure_requested_languagemodel_is_served(
         &self,
+        profile: Profile,
         requested_model: &str,
     ) -> Result<(), ()> {
+        // phase 3 uses the profile to save/restore its KV cache; today it is only recorded so a
+        // request's profile is visible in the logs from the very first step
+        trace!("ensuring profile '{profile}' serves '{requested_model}'");
         self.wait_until_served(
             &self.llamacpp_languagemodel_controller,
             "languagemodel",

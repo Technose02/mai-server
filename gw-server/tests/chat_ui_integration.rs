@@ -173,6 +173,7 @@ struct MockModelsService {
 impl ModelsServiceInPort for MockModelsService {
     async fn ensure_any_languagemodel_is_served(
         &self,
+        _profile: gw_server::domain::profile::Profile,
         default_model_alias: &str,
     ) -> Result<(), ()> {
         self.ensure_any_calls
@@ -183,6 +184,7 @@ impl ModelsServiceInPort for MockModelsService {
     }
     async fn ensure_requested_languagemodel_is_served(
         &self,
+        _profile: gw_server::domain::profile::Profile,
         requested_model_variant: &str,
     ) -> Result<(), ()> {
         self.ensure_llm_calls
