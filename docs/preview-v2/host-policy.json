@@ -15,22 +15,24 @@
   },
 
   "slots": {
-    "_comment": "one KV container per agent; -c is the TOTAL pool, so per-slot ctx = ctx-total / count",
-    "count": 4,
+    "_comment": "S = live KV containers (RAM-bound). NOT the number of agents. -c is the TOTAL pool, so per-slot ctx = ctx-total / count",
+    "count": 2,
     "ctx-total": 262144,
+    "kv-unified": false,
     "serialize-requests": true,
     "cache-idle-slots": true
   },
 
   "agents": {
-    "default":  { "slot": 0 },
-    "coder":    { "slot": 1 },
-    "research": { "slot": 2 },
-    "writer":   { "slot": 3 }
+    "_comment": "N = named contexts (disk-bound, unbounded). pin-slot is optional; only usable when count > pin-slot",
+    "default":  { "pin-slot": 0 },
+    "coder":    { "request-defaults": { "temperature": 0.3 } },
+    "research": {},
+    "writer":   {}
   },
 
   "persistence": {
-    "_comment": "durable tier below the RAM prompt cache; only for surviving a model unload",
+    "_comment": "durable tier below the RAM prompt cache; only for surviving an agent/model switch",
     "enabled": false,
     "dir": "/var/lib/mai-server/kv",
     "min-tokens": 4096,
