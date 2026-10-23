@@ -1,0 +1,35 @@
+{
+  "_comment": "machine-level policy. One file per host, not per model. Overridable by env for the test instance. Models only carry deltas.",
+
+  "backend": "vulkan",
+  "llama-server": "./build-vulkan/bin/llama-server",
+  "llama-execdir": "/data0/inference/llama.cpp",
+
+  "process": {
+    "parallel": 1,
+    "threads": 16,
+    "threads-batch": 16,
+    "timeout-seconds": 14400,
+    "metrics": true,
+    "log-verbosity": 3
+  },
+
+  "load": {
+    "load-mode": "auto",
+    "fit": "off",
+    "cache-ram-mib": 4096,
+    "cache-idle-slots": false,
+    "batch-size": 512,
+    "ubatch-size": 128
+  },
+
+  "memory-guard": {
+    "reserve-gib": 8,
+    "fail-closed": true
+  },
+
+  "accelerator-env": {
+    "_comment": "verified against llama.cpp b11829; no dead names",
+    "GGML_VK_VISIBLE_DEVICES": "0"
+  }
+}

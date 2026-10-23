@@ -1,0 +1,44 @@
+{
+  "alias": "qwen3.8-flash-next",
+
+  "identity": {
+    "model-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf"
+  },
+
+  "runtime": {
+    "ctx-size": 262144,
+    "n-gpu-layers": 99,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "tensor-overrides": ["ple.*=CPU"],
+    "spec-type": ["ngram-simple"]
+  },
+
+  "request-defaults": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "chat_template_kwargs": { "enable_thinking": true }
+  },
+
+  "aliases": {
+    "qwen3.8-flash-next-thinking-iq4-xs-cq8": {},
+    "qwen3.8-flash-next-thinking-iq4-xs-cq8-max": {},
+    "qwen3.8-flash-next-thinking-iq4-xs-max": {},
+    "qwen3.8-flash-next-no-thinking-iq4-xs-cq8": {
+      "chat_template_kwargs": { "enable_thinking": false },
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "presence_penalty": 1.5
+    },
+    "qwen3.8-flash-next-no-thinking-iq4-xs-cq8-max": {
+      "chat_template_kwargs": { "enable_thinking": false },
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "presence_penalty": 1.5
+    }
+  }
+}
