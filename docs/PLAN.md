@@ -17,12 +17,15 @@ Only work that serves one of these four belongs in this plan:
 | G2 | Stop reloading the model for things that are per-request (thinking, sampling, ctx variant) | time |
 | G3 | Make long-prompt work cheaper (12 k prefill ≈ 58 s today; 100 k ≈ 11–14 min) | speed |
 | G4 | Remove the memory cliff (11.7 GiB available, 26.8 GiB pinned by `mlock`) | stability |
+| G5 | **Both backends first-class** — every behaviour correct and measured on Vulkan *and* ROCm | switching |
 
 Everything else is out — see §9.
 
 Constraints: single user, one request at a time, one resident model, single-operator machine
 (started and read by the owner only). Production runs from a **different checkout**
 (`/data0/dev/rust/mai-server`), so nothing is applied without an explicit restart.
+`--rocm` / `--vulkan` is a startup flag the operator flips **frequently**, so neither path is
+allowed to rot: both must stay correct, and the numbers must exist for both.
 
 Baseline, captured read-only from the live process:
 
@@ -30,6 +33,8 @@ Baseline, captured read-only from the live process:
 PP 254 t/s @2k · 212 @6k · 209 @12k (≈157 t/s effective on a 17k prompt)
 TG 20–22 t/s · load 57 s · n_slots 1 · n_ctx_slot 262144
 MemAvailable 11.7 GiB · GTT 67.8/115 GiB · VmLck 26.8 GiB · swap 0
+ROCm (operator-reported, not measured in this audit): prefill 1.2–1.5× Vulkan, decode far slower
+Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx1151 only
 ```
 
 ---
@@ -45,13 +50,15 @@ MemAvailable 11.7 GiB · GTT 67.8/115 GiB · VmLck 26.8 GiB · swap 0
 | D5 | Only one group resident → RAM = **max over groups** | makes 15+ agents affordable on 124.9 GiB |
 | D6 | `--load-mode mlock` → `auto` (mmap) | 26.8 GiB anonymous pinned memory is unreclaimable; the same model on mmap leaves ~109 GiB available |
 | D7 | `-ngl` stays explicit, `--fit off` written out | `--fit` aborts when `-ngl` is set, so it is dormant today; activating it could *reduce* offload |
-| D8 | Keep **Vulkan**; ROCm is not a rescue | ROCm PP only 1.2–1.5× better, TG far worse → break-even at <3 % output/prompt |
+| D8 | **Both backends first-class.** Backend is a *process*-level property, flipped by `--rocm`/`--vulkan` | operator uses both; ROCm PP is 1.2–1.5× faster, Vulkan TG far faster → the better choice depends on prompt/output ratio |
 | D9 | No extra slots / `--kv-unified` for *concurrency* | single-user requirement |
 | D10 | KV persistence `min-tokens` = 2048 | blobs hold only used tokens: 2 k ≈ 26–66 MiB, already saves ~10 s |
 | D11 | Gateway-side **manifest** per KV blob | restore validates only magic+version; `GGML_ASSERT` is compiled out in Release → silent corruption |
 | D12 | Delete the `-cq8` alias family | a 93 GB reload to save 1.7 GiB of KV on hybrid models |
 | D13 | **No credential/log hardening** | single-operator machine: the key in argv and in your own logs is accepted as-is |
 | D14 | Scope filter (§1) governs; side findings stay in the audit doc, not in this plan | keeps the rework small and reviewable |
+| D15 | Group hash **excludes** the backend; the process key includes it; **KV blobs are backend-neutral** | flipping the backend then costs a reload but keeps every agent's context; the blob records the backend as advisory metadata only |
+| D16 | Both build dirs must come from the same commit | aligned today (`11829 / 184f65360`); the manifest's `llama-build` check must never pass across drifted binaries |
 
 ---
 
@@ -76,9 +83,17 @@ the only routing key.
       shows the intent; no behaviour change.
 - [ ] **P0.3 — `--threads` / `--threads-batch` ≤ 16** (was 8 / 32) and `--cache-ram` set
       explicitly (default 8192 is a hidden 8 GiB). *Accept:* cmdline matches host policy.
-- [ ] **P0.4 — delete the dead `GGML_VK_NODES_PER_SUBMIT`** while editing that exact function
-      (it does not exist; the real knob is `GGML_VK_MAX_NODES_PER_SUBMIT`, default 100 — the
-      attempted value `2` would have been 50× worse). *Accept:* arg/env dump free of dead names.
+- [ ] **P0.4 — backend parity in `environment_args()`** (one function, both arms):
+      *Vulkan*: keep `GGML_VK_VISIBLE_DEVICES=0`; delete the dead `GGML_VK_NODES_PER_SUBMIT`
+      (real knob is `GGML_VK_MAX_NODES_PER_SUBMIT`, default 100 — the attempted value `2` would
+      have been 50× worse); A/B `RADV_PERFTEST=nogttspill` in P3.5.
+      *ROCm*: remove `HIP_LAUNCH_BLOCKING=1` (debug flag — it serialises every kernel launch),
+      replace `GGML_HIP_ENABLE_UNIFIED_MEMORY` with the real `GGML_CUDA_ENABLE_UNIFIED_MEMORY`
+      (verified present in `libggml-hip.so`), drop `HSA_OVERRIDE_GFX_VERSION` (the runtime already
+      reports `gfx1151`; the build's only offload arch is `gfx1151`). For the P3.5 matrix:
+      `GGML_CUDA_ENABLE_UNIFIED_MEMORY`, `GGML_CUDA_NO_PINNED`, `GGML_CUDA_REGISTER_HOST`.
+      *Accept:* env dump holds only names that exist in b11829; a 4 k request succeeds on both
+      backends; ROCm is not slower than before the change.
 
 P0 requires one restart, at the operator's convenience. It is not a window: no measurement needed.
 
@@ -88,9 +103,10 @@ P0 requires one restart, at the operator's convenience. It is not a window: no m
       `identity` / `runtime` / `request-defaults` / `capabilities`. **No stored model metadata** —
       `n_params`/`size`/`n_embd`/`n_ctx_train` are derived from the GGUF header at load (this also
       retires the updater that stamped one model's numbers onto all configs).
-- [ ] **P1.2 — group hash** (`hash(identity+runtime)`), computed at startup; one process per group.
-      Agents that cannot start (missing model/mmproj) are rejected there with one log line — no
-      advertising, no spawn loop.
+- [ ] **P1.2 — group hash** (`hash(identity+runtime)`, **backend excluded**) computed at startup;
+      the process key is `(group, backend)`, so flipping `--rocm`/`--vulkan` restarts processes but
+      creates no new groups. Agents that cannot start (missing model/mmproj) are rejected there
+      with one log line — no advertising, no spawn loop.
 - [ ] **P1.3 — agent routing**: `POST /agent/{agent}/v1/…` → inject `model`, `id_slot`,
       `request-defaults`; remove `/api/{n_parallel}/…` and the `-min/-tiny/…/-max` multiplication;
       `/v1/models` lists agents.
@@ -109,7 +125,9 @@ No window needed: buildable and unit-testable behind a dual-read loader (old + n
 - [ ] **P2.2 — `Saving → Stopping → Starting → Restoring`** in `managed-process` (today:
       `cancel_sender → kill()`). Crash skips the save — a no-op, never an error.
 - [ ] **P2.3 — manifest** per blob (`llama-build`, model path+size+mtime, `n-ctx-slot`, kv types,
-      flash-attn, `n-tokens`, agent) + refuse on mismatch + sweep on startup.
+      flash-attn, `n-tokens`, agent, `backend` as *advisory*) + refuse on mismatch + sweep on
+      startup. `allow-cross-backend` starts **false** (per-backend blobs) and flips to true only
+      after P3.5 proves a Vulkan↔ROCm restore.
 - [ ] **P2.4 — GC**: `max-total-gib`, LRU by mtime, `--slot-save-path …/kv/<group-id>/` with flat
       `<agent>.bin` (subdirs are rejected upstream).
 
@@ -122,6 +140,12 @@ No window needed: buildable and unit-testable behind a dual-read loader (old + n
       for `swift15` only if it beats greedy.
 - [ ] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
       without `--mmproj` (mmproj silently disables `cache-reuse`).
+- [ ] **P3.5 — backend matrix + KV portability.** Per focus model, both backends: 4 k and 32 k
+      prefill, 256-token decode, load time, `MemAvailable`, peak GTT. Then: save a slot under
+      Vulkan, restore it under ROCm (and the reverse); if the output matches, set
+      `allow-cross-backend: true`.
+      *Accept:* one table in the audit doc with a Vulkan and a ROCm column per model, plus a
+      documented verdict on cross-backend portability.
 
 ---
 
@@ -161,6 +185,8 @@ save/restore test shares the window with P3.
 | R5 | Blob growth on SWA models via checkpoints | measure in P3.4, then `--ctx-checkpoints 0` |
 | R6 | `S > 1` on the 90 GB class does not fit | `S = 1` there; sizing in the design doc |
 | R7 | Schema ships without configs | rollout rule 1 |
+| R8 | Cross-backend KV restore corrupts state | `allow-cross-backend: false` until P3.5 verifies; manifest records the backend |
+| R9 | The two build dirs drift to different commits | rebuild both from one commit; the manifest's `llama-build` refuses mixed blobs |
 
 ---
 
@@ -184,9 +210,10 @@ save/restore test shares the window with P3.
 * rewriting the metadata updater — superseded: P1.1 stores no metadata at all
 * fail-fast + "don't advertise unloadable" as separate items — folded into P1.2
 * `--metrics`, load-time dashboards — nice, not a point of interest
-* retiring the ROCm branch, removing `HIP_LAUNCH_BLOCKING` / `GGML_HIP_ENABLE_UNIFIED_MEMORY` —
-  only if that code is touched anyway; we run Vulkan
+* retiring the ROCm branch or its HIP env cleanup — **reverses D8: both backends stay** (the
+  HIP env fix moved into P0.4 because it affects a path you use)
 
-**Myths to avoid**: more slots for concurrency · `--models-dir` router mode · ROCm as default ·
+**Myths to avoid**: more slots for concurrency · `--models-dir` router mode · assuming one
+backend is always better ·
 `--cpu-moe` as a memory saver on UMA · `q8_0` KV as a memory strategy for hybrid models ·
 `HSA_OVERRIDE_GFX_VERSION` as a fix · bigger `-b/-ub` assumed free.
