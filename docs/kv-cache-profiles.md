@@ -75,6 +75,12 @@ for profile in profiles.enabled() {
 router = router.merge(profile_router(Profile::Default, ctx));   // stateless legacy paths
 ```
 
+*As implemented (P1.4 step 1.4)*, one wildcard-free `{profile}` segment with dispatchers instead of
+nested routers, which is the smaller diff: `/{profile}/chat`, `/{profile}/chat/`,
+`/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}`. `/{profile}/chat` redirects to
+`/{profile}/chat/` for the same document-relative reason as `/chat`. The stream-registry key (§4
+last bullet) and the unmatched-root `warn` are still open — see `docs/unreviewed-areas.md` §16.
+
 * States are a fixed list → no wildcard segment, no shadowing of `/admin`, `/v1`, `/api`, `/chat`.
 * Unknown first segment falls through to the existing routes → today's 404.
 * The UI is document-relative (verified: every UI call in the log is under `/chat/…`, and the

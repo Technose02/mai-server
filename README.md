@@ -48,12 +48,13 @@ and `inference-backends → managed-process`. `staticmodelconfig` depends only o
 ```
 client
   │  POST /chat/v1/chat/completions            (chat UI, frozen API)
-  │  POST /api/{n}/v1/chat/completions         (OpenAI-compatible API, frozen)
-  │  POST /agent/{agent}/v1/chat/completions   (additive agent surface)
+  │  POST /api/v1/chat/completions             (OpenAI-compatible API, frozen)
+  │  POST /{profile}/api/v1/chat/completions   (same API, scoped to a KV profile)
   ▼
 gw-server::application::openairouter
+  ├─ resolve profile ................... `/{profile}/…` → Profile, unknown → 404
   ├─ normalize payload ................. inject `model` when missing, drop `max_tokens:-1`
-  ├─ resolve target .................... `/model …` command > agent route > payload `model`
+  ├─ resolve target .................... `/model …` command > payload `model`
   ├─ apply request defaults ............ sampling / chat_template_kwargs / reasoning_effort
   ├─ ensure the target is served ....... DefaultModelsService (see below)
   └─ forward ........................... infrastructure::localllamacppclient
@@ -155,7 +156,7 @@ Agents are added beside it, never instead of it.
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
 | `/model <name>` and `/stop` prompt commands | unchanged |
-| `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **defined, not routed yet** (step 1.4): profile-scoped (`default`, `slot-1`, `slot-2`). Until then `/chat` and `/api/v1` serve the default profile |
+| `/{profile}/chat/…`, `/{profile}/api/v1/{*path}` | **live** (P1.4 1.4): the same routers, scoped to a profile (`default`, `slot-1`, `slot-2`, `slot-3`); unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default` |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
 | `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps) |
 
@@ -163,7 +164,7 @@ Each profile has its own persisted KV cache: switching profile restores that pro
 switching model keeps one blob per `(profile, model configuration)`. Design:
 [`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md).
 
-An unknown agent is answered with `404` without touching any process. A request for a model
+An unknown profile is answered with `404` without touching any process. A request for a model
 that cannot be resolved is answered with `503`.
 
 ---
@@ -239,8 +240,8 @@ because every variable that used to be set there was a no-op or harmful (see the
 
 ```bash
 cargo check --workspace --all-targets
-cargo test  --workspace --lib          # 33 unit tests (9 staticmodelconfig, 18 gw-server, 6 inference-backends)
-cargo test  -p gw-server --test chat_ui_integration   # 25 tests, frozen-API guard
+cargo test  --workspace --lib          # 39 unit tests (9 staticmodelconfig, 24 gw-server, 6 inference-backends)
+cargo test  -p gw-server --test chat_ui_integration   # 29 tests, frozen-API + profile-routing guard
 
 # inspect what the gateway will derive from a model
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
@@ -267,8 +268,8 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
 4. KV persistence across model switches is **designed but not implemented**
-   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); until then a `/{profile}/` prefix is
-   accepted and tracked, but no context is written or restored.
+   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); the `/{profile}/…` routes exist and
+   reach the pipeline with the right profile, but no context is written or restored yet (phases 2-3).
 5. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
 
 ## License

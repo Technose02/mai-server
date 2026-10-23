@@ -158,11 +158,15 @@ impl OpenAiClientOutPort for MockClient {
     }
 }
 
-/// records model-ensure calls; never spawns anything
+/// records model-ensure calls; never spawns anything. The profile each call was
+/// made for is recorded separately, so profile routing is asserted without
+/// churning the existing alias assertions.
 #[derive(Default)]
 struct MockModelsService {
     ensure_any_calls: Arc<Mutex<Vec<String>>>,
+    ensure_any_profiles: Arc<Mutex<Vec<String>>>,
     ensure_llm_calls: Arc<Mutex<Vec<String>>>,
+    ensure_llm_profiles: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
 }
 
@@ -170,24 +174,32 @@ struct MockModelsService {
 impl ModelsServiceInPort for MockModelsService {
     async fn ensure_any_languagemodel_is_served(
         &self,
-        _profile: gw_server::domain::profile::Profile,
+        profile: gw_server::domain::profile::Profile,
         default_model_alias: &str,
     ) -> Result<(), ()> {
         self.ensure_any_calls
             .lock()
             .unwrap()
             .push(default_model_alias.to_string());
+        self.ensure_any_profiles
+            .lock()
+            .unwrap()
+            .push(profile.url_name().to_string());
         Ok(())
     }
     async fn ensure_requested_languagemodel_is_served(
         &self,
-        _profile: gw_server::domain::profile::Profile,
+        profile: gw_server::domain::profile::Profile,
         requested_model_variant: &str,
     ) -> Result<(), ()> {
         self.ensure_llm_calls
             .lock()
             .unwrap()
             .push(requested_model_variant.to_string());
+        self.ensure_llm_profiles
+            .lock()
+            .unwrap()
+            .push(profile.url_name().to_string());
         Ok(())
     }
     async fn ensure_requested_embeddingmodel_is_served(
@@ -301,7 +313,9 @@ struct TestApp {
     router: axum::routing::Router,
     client_captures: Arc<Mutex<MockClientInner>>,
     ensure_any_calls: Arc<Mutex<Vec<String>>>,
+    ensure_any_profiles: Arc<Mutex<Vec<String>>>,
     ensure_llm_calls: Arc<Mutex<Vec<String>>>,
+    ensure_llm_profiles: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
 }
 
@@ -312,7 +326,9 @@ impl TestApp {
         let captures = client.inner.clone();
         let models = Arc::new(MockModelsService::default());
         let ensure_any_calls = models.ensure_any_calls.clone();
+        let ensure_any_profiles = models.ensure_any_profiles.clone();
         let ensure_llm_calls = models.ensure_llm_calls.clone();
+        let ensure_llm_profiles = models.ensure_llm_profiles.clone();
         let ensure_embedding_calls = models.ensure_embedding_calls.clone();
         let forward_service: Arc<dyn OpenAiRequestForwardPServiceInPort> =
             gw_server::domain::service::OpenAiClientRequestForwardService::create_service(client);
@@ -332,7 +348,9 @@ impl TestApp {
             router: application::open_ai_router(config, security),
             client_captures: captures,
             ensure_any_calls,
+            ensure_any_profiles,
             ensure_llm_calls,
+            ensure_llm_profiles,
             ensure_embedding_calls,
         }
     }
@@ -709,6 +727,220 @@ async fn api_completions_still_work_and_are_secured() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(app.captures()[0].method, "PIPELINE");
+}
+
+// ---------------------------------------------------------------------------
+// per-profile routes (P1.4): /{profile}/chat/… and /{profile}/api/v1/…
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn profile_api_models_are_open_and_answered_by_the_gateway() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+
+    for uri in [
+        "/default/api/v1/models",
+        "/slot-1/api/v1/models",
+        "/slot-2/api/v1/models",
+    ] {
+        let mut response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body = body_to_string(&mut response).await;
+        assert!(body.contains("\"object\":\"list\""), "{uri}: {body}");
+    }
+
+    // the names-only query works exactly like on the stateless route
+    let mut response = app.get("/slot-1/api/v1/models?names-only=true").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_to_string(&mut response).await, "mock-alias");
+
+    // answered by the gateway itself - the backend is never touched
+    assert!(app.captures().is_empty());
+    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn profile_api_completions_reach_the_pipeline_with_that_profile() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({
+        "model": "mock-alias",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+
+    // same openness as /api/v1: a write without bearer is rejected first
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(app.captures().is_empty());
+    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
+
+    // with bearer: the gateway pipeline ran, for profile slot-1
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let captures = app.captures();
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].method, "PIPELINE");
+    assert_eq!(
+        app.ensure_llm_profiles.lock().unwrap().as_slice(),
+        ["slot-1".to_string()]
+    );
+    assert_eq!(
+        app.ensure_llm_calls.lock().unwrap().as_slice(),
+        ["mock-alias".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn profile_chat_document_and_ui_calls_carry_the_profile() {
+    let app = TestApp::new(Some(TEST_KEY), false);
+
+    let mut response = app.get("/slot-2/chat/").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_to_string(&mut response).await, "mocked-backend");
+    assert_eq!(
+        app.ensure_any_profiles.lock().unwrap().as_slice(),
+        ["slot-2".to_string()]
+    );
+    assert_eq!(app.captures()[0].method, "UI GET");
+    assert_eq!(app.captures()[0].path_and_query, "/slot-2/chat/");
+
+    // the ui's own completion call goes through the pipeline, not a plain forward
+    let body = json!({
+        "model": "mock-alias",
+        "messages": [{"role": "user", "content": "hello"}]
+    });
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-2/chat/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(app.captures()[1].method, "PIPELINE");
+    assert_eq!(
+        app.ensure_llm_profiles.lock().unwrap().as_slice(),
+        ["slot-2".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn profile_chat_redirects_to_the_trailing_slash() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let response = app.get("/slot-1/chat").await;
+    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/slot-1/chat/")
+    );
+    // the redirect must not hit the backend at all
+    assert!(app.captures().is_empty());
+}
+
+#[tokio::test]
+async fn unknown_profile_is_a_404_and_touches_nothing() {
+    let app = TestApp::new(Some(TEST_KEY), false);
+    let body = json!({"model": "mock-alias", "messages": [{"role": "user", "content": "hi"}]});
+
+    // unknown names, case variants, file stems and traversal attempts: all 404
+    for segment in ["nope", "slot-9", "p1", "DEFAULT", "..%2Fdefault"] {
+        for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
+            let uri = format!("/{segment}{suffix}");
+            let mut response = app.get(&uri).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+            // no echo of the rejected input into the response
+            let echoed = body_to_string(&mut response).await;
+            assert!(!echoed.contains("nope"), "{uri}: {echoed}");
+        }
+
+        let uri = format!("/{segment}/api/v1/chat/completions");
+        let response = app
+            .request(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {TEST_KEY}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+
+    // nothing was forwarded and no model was ensured for any of them
+    assert!(app.captures().is_empty());
+    assert!(app.ensure_any_calls.lock().unwrap().is_empty());
+    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
+    assert!(app.ensure_any_profiles.lock().unwrap().is_empty());
+    assert!(app.ensure_llm_profiles.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn stateless_routes_are_unaffected_and_the_removed_agent_surface_stays_gone() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+
+    for uri in ["/api/v1/models", "/v1/models", "/default/api/v1/models"] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    }
+
+    for uri in ["/agent/x/v1/models", "/agent/x/v1/chat/completions"] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+
+    // an unknown endpoint under a profile is forwarded like /api/v1/{*path},
+    // and needs the apikey like every other api write
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/tokenize")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(app.captures().is_empty());
+
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/tokenize")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(app.captures()[0].method, "API POST");
 }
 
 // ---------------------------------------------------------------------------

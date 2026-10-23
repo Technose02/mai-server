@@ -19,8 +19,9 @@ DONE      P1.1b 34 deprecated configs deleted · P1.1c 95 configs migrated to th
 DONE      design: docs/kv-cache-profiles.md (complete, implementation not started)
 DONE P1.4  1.1 profile table · 1.2 Profile threaded through ensure_* · 1.3a /agent removed
           · 1.3b /api/{n_parallel} removed
-NEXT      P1.4 phase 1.4: per-profile routes `/{profile}/chat/…`, `/{profile}/api/v1/…`
-          (dispatcher sketch + acceptance in agentic-state/PROGRESS.md)
+          · 1.4 per-profile routes `/{profile}/chat/…`, `/{profile}/api/v1/…` live
+          (29 integration tests: unknown profile -> 404, no KV work yet)
+NEXT      P1.4 1.5 status/README pass, then phase 2.1 (CLI/env flags for the cache)
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 

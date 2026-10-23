@@ -204,6 +204,36 @@ A cheap automated test could reuse the `bge-m3` trick — it loads in ~2 s.
 * The model list contains 529 entries (95 agents × context hints). If that is too much for the
   model picker, the fix is UI-side filtering, not removing the mechanism.
 
+## 16. Findings from the per-profile routes (P1.4 step 1.4)
+
+These came up while wiring `/{profile}/chat/…` and `/{profile}/api/v1/…`; none of them breaks a
+request today, all of them matter once KV persistence is switched on.
+
+**a. `/{profile}/chat/sw.js` is forwarded, not neutralised.** The stateless `/chat/sw.js` is answered
+by the gateway's inert kill-switch worker (see `chat_ui_service_worker` in `openairouter`), so a
+rebuilt llama.cpp UI cannot keep running a precached bundle. Under a profile prefix the request
+lands in the transparent forward of `/{profile}/chat/{*path}` and reaches the *real* upstream
+worker, which precaches the document at `/{profile}/chat/`. Risk: stale UI after a backend rebuild
+on the profile surface only. Fix (one route + one call, when it is wanted):
+`.route("/{profile}/chat/sw.js", get(profile_chat_service_worker))`.
+
+**b. The resumable-stream registry key still has no profile.** `X-Conversation-Id` is forwarded
+verbatim (that is deliberate, the byte offsets must match the backend's replay buffer), but the
+gateway-side registry in `localllamacppclient` is keyed by conversation id only. Two profiles using
+the same conversation id would collide. Deferred in `agentic-state/PROGRESS.md`; the file has not
+been read in depth (§1).
+
+**c. The route accepts every defined profile, not the enabled subset.** `Profile::from_url_segment`
+matches the whole table (`default`, `slot-1`, `slot-2`, `slot-3`), so `/{slot-3}/…` already routes
+while `--kv-cache-profiles` (phase 2.1) does not exist yet. Harmless in phase 1 — no KV work
+happens — but the flag must gate routing *and* the file stems identically, or a profile could route
+without being allowed to persist.
+
+**d. Only `chat/completions` carries the profile into the pipeline.** `/api/v1/models`,
+`embeddings` and the `{*path}` fallback are profile-agnostic by design (stateless endpoints,
+separate process). Not verified: whether any of them should ever record a `last_used_at` for the
+profile.
+
 ---
 
 ## Deliberately not changed (so nobody "fixes" them by accident)

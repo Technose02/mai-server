@@ -70,6 +70,25 @@ pub fn create_router(
         // on /chat/sw.js. see chat_ui_service_worker for why we do not forward it
         .route("/chat/sw.js", get(chat_ui_service_worker))
         .route("/chat/{*path}", any(chat_ui_dispatch))
+        .with_state(chat_ui_state.clone());
+
+    // --- per-profile routes ----------------------------------------------------
+    //   a profile is a persisted KV-cache identity taken from the url path. It
+    //   never decides which model is served (that stays alias-driven, see
+    //   docs/kv-cache-profiles.md §3), so these routes run the *same* pipeline as
+    //   the stateless ones and only pass the profile along.
+    //
+    //   The profile is one ordinary path segment, not a nested router per profile:
+    //   every handler resolves it with `Profile::from_url_segment`, so an unknown
+    //   name is a plain 404 and no request content can reach a path or a message.
+    let profile_routes = Router::new()
+        // same trailing-slash rule as /chat (see redirect_chat) - the ui is
+        // document-relative, so serving the document at /{profile}/chat would
+        // resolve its asset urls against /{profile}/ and leave the /chat prefix
+        .route("/{profile}/chat", get(profile_chat_redirect))
+        .route("/{profile}/chat/", get(profile_chat_document))
+        .route("/{profile}/chat/{*path}", any(profile_chat_dispatch))
+        .route("/{profile}/api/v1/{*path}", any(profile_api_dispatch))
         .with_state(chat_ui_state);
 
     // root-absolute read-endpoints used by the upstream ui
@@ -105,6 +124,7 @@ pub fn create_router(
         .merge(chat_ui)
         .merge(chat_ui_open_aliases)
         .merge(chat_ui_secured_aliases)
+        .merge(profile_routes)
 }
 
 /// `/chat` must be redirected to `/chat/`: the ui is a single-page app whose
@@ -114,9 +134,30 @@ async fn redirect_chat() -> Redirect {
     Redirect::permanent("/chat/")
 }
 
+/// same for `/{profile}/chat`: without the slash the ui would resolve its
+/// document-relative urls against `/{profile}/` and step outside `/chat`.
+async fn profile_chat_redirect(
+    Path(profile_segment): Path<String>,
+) -> Result<Redirect, StatusCode> {
+    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Redirect::permanent(&format!(
+        "/{}/chat/",
+        profile.url_name()
+    )))
+}
+
 async fn chat_ui_dispatch(
     State(state): State<ChatUiState>,
     Path(path): Path<String>,
+    request: Request,
+) -> Result<Response<Body>, StatusCode> {
+    chat_ui_dispatch_for(Profile::default_profile(), state, path, request).await
+}
+
+async fn chat_ui_dispatch_for(
+    profile: Profile,
+    state: ChatUiState,
+    path: String,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     let is_read = matches!(*request.method(), Method::GET | Method::HEAD);
@@ -129,12 +170,12 @@ async fn chat_ui_dispatch(
 
     match (is_read, path.as_str()) {
         // the document: make sure *some* language model is being served
-        (true, "") => chat_ui_document(state, request).await,
+        (true, "") => chat_ui_document_for(profile, state, request).await,
         // requests issued by the ui itself are routed through the same pipeline
         // as the public api, so model-switching and the /model & /stop commands
         // keep working
         (false, "v1/chat/completions") => {
-            post_completions(State(state.config.clone()), request).await
+            post_chat_completions_impl(state.config.clone(), profile, request).await
         }
         (false, "v1/embeddings") => post_embeddings(State(state.config.clone()), request).await,
         // anything else: forwarded transparently - unknown upstream endpoints
@@ -145,6 +186,61 @@ async fn chat_ui_dispatch(
                 .openai_chat_completions_service()
                 .forward_ui_request(request)
                 .await
+        }
+    }
+}
+
+/// `/{profile}/chat/` - the ui document, scoped to `profile`
+async fn profile_chat_document(
+    State(state): State<ChatUiState>,
+    Path(profile_segment): Path<String>,
+    request: Request,
+) -> Result<Response<Body>, StatusCode> {
+    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    chat_ui_document_for(profile, state, request).await
+}
+
+/// `/{profile}/chat/{*path}` - the ui's own calls, scoped to `profile`
+async fn profile_chat_dispatch(
+    State(state): State<ChatUiState>,
+    Path((profile_segment, path)): Path<(String, String)>,
+    request: Request,
+) -> Result<Response<Body>, StatusCode> {
+    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    chat_ui_dispatch_for(profile, state, path, request).await
+}
+
+/// `/{profile}/api/v1/{*path}` - the openai-compatible surface, scoped to `profile`.
+///
+/// The stateless `/api/v1/…` routes spread these endpoints over separate routes and
+/// apply `check_auth` as a layer; here one route carries all of them, so the same
+/// openness is decided per request: the model list is public, everything else needs
+/// the apikey.
+async fn profile_api_dispatch(
+    State(state): State<ChatUiState>,
+    Path((profile_segment, api_path)): Path<(String, String)>,
+    request: Request,
+) -> Result<Response<Body>, StatusCode> {
+    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+
+    match (request.method().clone(), api_path.as_str()) {
+        (Method::GET, "models") => {
+            let Query(query_map) = Query::<HashMap<String, String>>::try_from_uri(request.uri())
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+            get_models_impl(state.config.clone(), query_map).await
+        }
+        (Method::POST, "chat/completions") => {
+            check_bearer(&state.security_config, request.headers())?;
+            post_chat_completions_impl(state.config.clone(), profile, request).await
+        }
+        // embeddings are stateless (separate process, aliases only)
+        (Method::POST, "embeddings") => {
+            check_bearer(&state.security_config, request.headers())?;
+            post_embeddings_impl(state.config.clone(), request).await
+        }
+        _ => {
+            check_bearer(&state.security_config, request.headers())?;
+            api_fallback_impl(state.config.clone(), api_path, request).await
         }
     }
 }
@@ -160,6 +256,14 @@ async fn chat_ui_document(
     state: ChatUiState,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
+    chat_ui_document_for(Profile::default_profile(), state, request).await
+}
+
+async fn chat_ui_document_for(
+    profile: Profile,
+    state: ChatUiState,
+    request: Request,
+) -> Result<Response<Body>, StatusCode> {
     if !state.config.skip_chatui_model_ensure() {
         let default_model_alias = state
             .config
@@ -168,7 +272,7 @@ async fn chat_ui_document(
         state
             .config
             .models_service()
-            .ensure_any_languagemodel_is_served(Profile::default_profile(), &default_model_alias)
+            .ensure_any_languagemodel_is_served(profile, &default_model_alias)
             .await
             // 503 (not 500) so the ui treats it as "still starting" and retries
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -333,13 +437,19 @@ async fn post_completions(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(application_config, request).await
+    post_chat_completions_impl(
+        application_config,
+        Profile::default_profile(),
+        request,
+    )
+    .await
 }
 
 
 
 async fn post_chat_completions_impl(
     application_config: Arc<dyn ApplicationConfig>,
+    profile: Profile,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     // the raw json body is forwarded (only minimally normalized), so llama.cpp
@@ -438,7 +548,7 @@ async fn post_chat_completions_impl(
 
     application_config
         .models_service()
-        .ensure_requested_languagemodel_is_served(Profile::default_profile(), &requested_model)
+        .ensure_requested_languagemodel_is_served(profile, &requested_model)
         .await
         .map_err(|_| {
             error!("error serving requested model '{requested_model}'");
