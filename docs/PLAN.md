@@ -9,9 +9,10 @@ Branch: `review/llamacpp-runtime-audit`. **Status: P0 implemented and compiling;
 DONE      audit · agent/group/slot design · target file shape · plan
 DONE P0   load-mode mmap (90 configs + code default) · --fit off written out
           · threads = physical cores (16) · --cache-ram 4096 · backend env parity
-NEXT P1.1 agents/*.json schema + dual-read loader      -> kills the reload storm
-TODO      P0 acceptance (VmLck ~0, MemAvailable +20 GiB) needs one restart
-BLOCKED   P2 end-to-end save/restore and all of P3 need a maintenance window
+DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 tests)
+DONE      P0 acceptance measured on a free machine (see §4.1)
+NEXT P1.2 group hash (identity+runtime) + one process per group
+BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```
 
 ---
@@ -104,6 +105,33 @@ the only routing key.
       with `GGML_CUDA_NO_PINNED` / `GGML_CUDA_REGISTER_HOST`.
 
 P0 requires one restart, at the operator's convenience. It is not a window: no measurement needed.
+
+### P0 — measured (free machine, Qwen3.8-Flash-Next IQ4_XS, ctx 262144, q8 KV, Vulkan)
+
+| run | load-mode | threads/batch | load | VmLck | MemAvailable | GTT | PP @9.5k | decode |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| audit log (old flags) | mlock | 8 / 32 | 57 s | 26.8 GiB | 11.7 GiB * | 67.8 GiB | 209–215 t/s @8–10k | 20–22 t/s |
+| control | mlock | 16 / 16 | 74 s | 26.8 GiB | 24.9 GiB | 67 GiB | 369.3 t/s | 22.1 t/s |
+| **P0 config** | **mmap** | **16 / 16** | **66 s** | **0** | **54.8 GiB** | 67 GiB | **370.9 t/s** | 21.3 t/s |
+
+\* measured with the desktop (firefox, rust-analyzer ×3, VS Code) loaded.
+
+What the control run settles:
+
+* **Load mode changes memory only.** mmap vs mlock with everything else identical: PP 370.9 vs
+  369.3 t/s, decode 21.3 vs 22.1 t/s — i.e. noise. Memory: `VmLck` 26.8 GiB → **0**, `VmRSS`
+  27.1 GiB → 2.8 GiB, `MemAvailable` 24.9 → **54.8 GiB** (+30 GiB) while the same 93.7 GB model is
+  resident. Load time also improved (66 s vs 74 s), not worsened as assumed.
+* **GTT is identical (67 GiB) in every run** — mmap does not reduce offload, it removes the
+  *pinned second copy* of the host-side tensors.
+* **The prefill gain comes from the thread setting**, not from load mode: threads/batch 8/32 →
+  16/16 coincides with 209–215 → 369–371 t/s. The old baseline was measured with the desktop
+  loaded, so P3.2 still splits 8/8 from 16/16 and 16/16 from 16/4 — but `--threads-batch 32` on
+  16 physical cores is now the prime suspect (SMT oversubscription of the CPU-side `ple` gather
+  and SSM ops of this hybrid model).
+* Decode is unaffected by all of it: 20–22 t/s everywhere.
+* After `SIGTERM`, GTT returns to 0 GiB and `MemAvailable` to 119 GiB — no GTT leak, and the
+  model pages stay reclaimable in page cache instead of being pinned.
 
 ### P1 — agent/group/slot (G1 + G2, the structural change)
 
