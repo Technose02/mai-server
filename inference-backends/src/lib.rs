@@ -7,8 +7,8 @@ pub use comfyui::{
     VRamSetting,
 };
 pub use llamacpp::{
-    ContextSize, LlamaCppBackend, LlamaCppBackendController, LlamaCppConfigArgs, LlamaCppRunConfig,
-    LoadMode, OnOffAutoValue,
+    ContextSize, LlamaCppBackend, LlamaCppBackendController, LlamaCppConfigArgs,
+    LlamaCppRequestDefaults, LlamaCppRunConfig, LoadMode, OnOffAutoValue,
 };
 
 pub type LlamaCppProcessState = managed_process::ProcessState<LlamaCppRunConfig>;

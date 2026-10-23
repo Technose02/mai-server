@@ -252,7 +252,7 @@ impl Serialize for ContextSize {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct LlamaCppConfigArgs {
     pub alias: String,
     pub api_key: Option<String>,
@@ -293,6 +293,90 @@ pub struct LlamaCppConfigArgs {
     pub embeddings: bool,
     pub no_cache_prompt: bool,
     pub reasoning_effort: Option<String>,
+}
+
+/// Values that belong to an agent but are applied to the *request payload*, never to the
+/// process. Changing one of these must not restart anything.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LlamaCppRequestDefaults {
+    pub temp: Option<f32>,
+    pub top_k: Option<u16>,
+    pub top_p: Option<f32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    pub presence_penalty: Option<f32>,
+    pub seed: Option<i64>,
+    pub chat_template_kwargs: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+impl LlamaCppConfigArgs {
+    /// The process identity: everything that has to be decided when `llama-server` is spawned.
+    ///
+    /// Deliberately excludes `alias`, `api_key` and everything the gateway can apply per request
+    /// (see [`LlamaCppConfigArgs::request_defaults`]). Two configurations with the same group key
+    /// are served by the same process, so switching between them costs no reload.
+    pub fn group_key(&self) -> String {
+        use std::fmt::Write as _;
+
+        let mut key = String::new();
+        let _ = write!(
+            key,
+            "model={}|mmproj={:?}|draft={:?}|prio={:?}|ngl={:?}|ctx={:?}|load={:?}|fa={:?}\
+             |fit={:?}|b={:?}|ub={:?}|ctk={:?}|ctv={:?}|cram={:?}|creuse={:?}|spec={:?}\
+             |specmax={:?}|jinja={}|warmup={}|shift={}|contb={}|embd={}|prompt={}\
+             |reasoning={:?}|budget={:?}",
+            self.model_path,
+            self.mmproj_path,
+            self.model_draft,
+            self.prio,
+            self.n_gpu_layers,
+            self.ctx_size,
+            self.load_mode,
+            self.flash_attn,
+            self.fit,
+            self.batch_size,
+            self.ubatch_size,
+            self.cache_type_k,
+            self.cache_type_v,
+            self.cache_ram,
+            self.cache_reuse,
+            self.spec_type,
+            self.spec_draft_n_max,
+            self.jinja,
+            self.no_warmup,
+            self.no_context_shift,
+            self.no_cont_batching,
+            self.embeddings,
+            self.no_cache_prompt,
+            self.reasoning,
+            self.reasoning_budget,
+        );
+        key
+    }
+
+    /// The subset that the gateway injects into the request body. `reasoning` and
+    /// `reasoning_budget` are *not* here: llama.cpp only accepts them as process flags, so they
+    /// stay part of the group key.
+    pub fn request_defaults(&self) -> LlamaCppRequestDefaults {
+        LlamaCppRequestDefaults {
+            temp: self.temp,
+            top_k: self.top_k,
+            top_p: self.top_p,
+            min_p: self.min_p,
+            repeat_penalty: self.repeat_penalty,
+            presence_penalty: self.presence_penalty,
+            seed: self.seed,
+            chat_template_kwargs: self.chat_template_kwargs.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
+        }
+    }
+}
+
+impl PartialEq for LlamaCppConfigArgs {
+    fn eq(&self, other: &Self) -> bool {
+        self.group_key() == other.group_key()
+    }
 }
 
 impl LlamaCppConfigArgs {
@@ -485,5 +569,109 @@ impl LlamaCppConfigArgs {
             cmd.arg("--reasoning-effort");
             cmd.arg(reasoning_effort);
         }
+    }
+}
+
+#[cfg(test)]
+mod group_key_tests {
+    use super::*;
+
+    fn base() -> LlamaCppConfigArgs {
+        LlamaCppConfigArgs {
+            alias: "agent-a-max".into(),
+            api_key: Some("secret".into()),
+            model_path: "/models/a.gguf".into(),
+            mmproj_path: None,
+            model_draft: None,
+            prio: None,
+            n_gpu_layers: Some(99),
+            jinja: true,
+            ctx_size: Some(ContextSize::T262144),
+            load_mode: Some(LoadMode::Mmap),
+            no_warmup: false,
+            flash_attn: Some(OnOffAutoValue::On),
+            fit: None,
+            batch_size: Some(512),
+            ubatch_size: Some(128),
+            cache_type_k: Some("q8_0".into()),
+            cache_type_v: Some("q8_0".into()),
+            cache_ram: Some(4096),
+            cache_reuse: None,
+            spec_type: None,
+            spec_draft_n_max: None,
+            no_context_shift: false,
+            no_cont_batching: false,
+            min_p: Some(0.0),
+            temp: Some(1.0),
+            repeat_penalty: Some(1.0),
+            presence_penalty: Some(0.0),
+            seed: None,
+            top_k: Some(20),
+            top_p: Some(0.95),
+            chat_template_kwargs: None,
+            reasoning: None,
+            reasoning_budget: None,
+            embeddings: false,
+            no_cache_prompt: false,
+            reasoning_effort: None,
+        }
+    }
+
+    #[test]
+    fn sampling_alias_and_key_are_not_part_of_the_process_identity() {
+        let mut other = base();
+        other.alias = "agent-a-max-nothink".into();
+        other.api_key = None;
+        other.temp = Some(0.3);
+        other.top_k = Some(64);
+        other.top_p = Some(0.8);
+        other.min_p = Some(0.05);
+        other.repeat_penalty = Some(1.1);
+        other.presence_penalty = Some(1.5);
+        other.seed = Some(7);
+        other.chat_template_kwargs = Some(r#"{"enable_thinking":false}"#.into());
+        other.reasoning_effort = Some("none".into());
+
+        assert_eq!(base(), other, "these must be served by the same process");
+    }
+
+    #[test]
+    fn construction_parameters_are_part_of_the_process_identity() {
+        for mutate in [
+            (|a: &mut LlamaCppConfigArgs| a.ctx_size = Some(ContextSize::T32768)) as fn(&mut LlamaCppConfigArgs),
+            |a: &mut LlamaCppConfigArgs| a.model_path = "/models/b.gguf".into(),
+            |a: &mut LlamaCppConfigArgs| a.mmproj_path = Some("/models/mmproj.gguf".into()),
+            |a: &mut LlamaCppConfigArgs| a.n_gpu_layers = Some(0),
+            |a: &mut LlamaCppConfigArgs| a.cache_type_k = Some("f16".into()),
+            |a: &mut LlamaCppConfigArgs| a.cache_ram = None,
+            |a: &mut LlamaCppConfigArgs| a.batch_size = Some(2048),
+            |a: &mut LlamaCppConfigArgs| a.reasoning = Some(OnOffAutoValue::Off),
+            |a: &mut LlamaCppConfigArgs| a.embeddings = true,
+        ] {
+            let mut other = base();
+            mutate(&mut other);
+            assert_ne!(base(), other, "a restart is required");
+        }
+    }
+
+    #[test]
+    fn request_defaults_expose_only_payload_fields() {
+        let mut args = base();
+        args.temp = Some(0.4);
+        args.top_k = Some(17);
+        args.chat_template_kwargs = Some(r#"{"enable_thinking":true}"#.into());
+        args.reasoning_effort = Some("high".into());
+        // process-only values must not leak into the payload defaults
+        args.reasoning = Some(OnOffAutoValue::On);
+        args.reasoning_budget = Some(512);
+
+        let defaults = args.request_defaults();
+        assert_eq!(defaults.temp, Some(0.4));
+        assert_eq!(defaults.top_k, Some(17));
+        assert_eq!(
+            defaults.chat_template_kwargs.as_deref(),
+            Some(r#"{"enable_thinking":true}"#)
+        );
+        assert_eq!(defaults.reasoning_effort.as_deref(), Some("high"));
     }
 }

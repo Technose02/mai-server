@@ -6,7 +6,7 @@ use axum::{
     response::Response,
 };
 use inference_backends::{
-    LlamaCppConfigArgs, LlamaCppProcessState, LlamaCppRunConfig,
+    LlamaCppConfigArgs, LlamaCppProcessState, LlamaCppRequestDefaults, LlamaCppRunConfig,
     stablediffusioncpp::{StableDiffusionEvent, StableDiffusionJob},
 };
 use serde_json::Value;
@@ -79,6 +79,11 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
     fn get_default_embeddingmodel_alias(&self) -> String;
 
     async fn get_running_languagemodel_alias(&self) -> Option<String>;
+
+    /// Defaults that belong to the requested agent and are applied to the request payload
+    /// instead of restarting the process.
+    async fn get_request_defaults(&self, requested_model: &str)
+    -> Option<LlamaCppRequestDefaults>;
 
     fn set_parallel_backend_requests(&self, parallel_backend_requests: u8);
 }

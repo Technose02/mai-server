@@ -159,8 +159,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         }
     }
 
-    async fn get_running_languagemodel_alias(&self) -> Option<String> {
-        if let LlamaCppProcessState::Running(llamacpp_run_config) = self
+    async fn get_running_languagemodel_alias(&self) -> Option<String> {        if let LlamaCppProcessState::Running(llamacpp_run_config) = self
             .llamacpp_languagemodel_controller
             .get_llamacpp_state()
             .await
@@ -169,6 +168,17 @@ impl ModelsServiceInPort for DefaultModelsService {
         } else {
             None
         }
+    }
+
+    async fn get_request_defaults(
+        &self,
+        requested_model: &str,
+    ) -> Option<inference_backends::LlamaCppRequestDefaults> {
+        self.model_loader
+            .get_model_configuration(requested_model)
+            .await
+            .ok()
+            .map(|args| args.request_defaults())
     }
 
     fn get_default_languagemodel_alias(&self) -> String {

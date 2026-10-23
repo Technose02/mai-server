@@ -7,11 +7,11 @@ Branch: `review/llamacpp-runtime-audit`. **Status: P0 implemented and compiling;
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
-DONE P0   load-mode mmap (90 configs + code default) · --fit off written out
-          · threads = physical cores (16) · --cache-ram 4096 · backend env parity
-DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 tests)
+DONE P0   load-mode mmap · --fit off · threads = physical cores · --cache-ram 4096 · env parity
 DONE      P0 acceptance measured on a free machine (see §4.1)
-NEXT P1.2 group hash (identity+runtime) + one process per group
+DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 tests)
+DONE P1.2/1.4 process identity = group key; sampling/template applied per request (+3 tests)
+NEXT P1.3 agent routing (/agent/{agent}) + replace the ctx-suffix matrix
 BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```
 
@@ -139,16 +139,24 @@ What the control run settles:
       `identity` / `runtime` / `request-defaults` / `capabilities`. **No stored model metadata** —
       `n_params`/`size`/`n_embd`/`n_ctx_train` are derived from the GGUF header at load (this also
       retires the updater that stamped one model's numbers onto all configs).
-- [ ] **P1.2 — group hash** (`hash(identity+runtime)`, **backend excluded**) computed at startup;
-      the process key is `(group, backend)`, so flipping `--rocm`/`--vulkan` restarts processes but
-      creates no new groups. Agents that cannot start (missing model/mmproj) are rejected there
-      with one log line — no advertising, no spawn loop.
+- [x] **P1.2 — process identity = group key.** `LlamaCppConfigArgs::group_key()` is the canonical
+      form of `identity + runtime`; `PartialEq` is defined as equality of that key, so the
+      `managed-process` state machine only restarts when something construction-time changed.
+      Excluded: `alias`, `api_key` and the per-request values of P1.4. Backend is not in the key
+      (one backend per gateway run, selected by `--rocm`/`--vulkan`). Unloadable agents are
+      already rejected in the P1.1 loader, so there is no advertise/spawn loop.
+      *Accept:* two configs that differ only in alias/sampling compare equal (unit-tested).
 - [ ] **P1.3 — agent routing**: `POST /agent/{agent}/v1/…` → inject `model`, `id_slot`,
       `request-defaults`; remove `/api/{n_parallel}/…` and the `-min/-tiny/…/-max` multiplication;
       `/v1/models` lists agents.
       *Accept:* thinking on↔off, sampling change and ctx-suffix change keep PID and KV.
-- [ ] **P1.4 — sampling/template out of the process identity** (payload defaults only; client
-      values still win).
+- [x] **P1.4 — sampling/template out of the process identity.** `apply_request_defaults()` fills
+      `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty`, `seed`,
+      `chat_template_kwargs` and `reasoning_effort` into the payload only where the client sent
+      nothing. `reasoning` / `reasoning_budget` stay process flags (llama.cpp accepts them only as
+      CLI options) and therefore stay in the group key.
+      *Accept:* unit tests for "client wins", "invalid kwargs ignored", and
+      "sampling does not change the group key".
 - [ ] **P1.5 — delete dead knobs**: `jinja`, `no-context-shift`, `cache-reuse` (multimodal),
       `ContextSizeAwareAlias`.
 

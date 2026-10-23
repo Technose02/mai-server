@@ -8,7 +8,9 @@ use tokio::{
 use tracing::{error, info};
 
 mod llamacppconfig;
-pub use llamacppconfig::{ContextSize, LlamaCppConfigArgs, LlamaCppRunConfig, OnOffAutoValue};
+pub use llamacppconfig::{
+    ContextSize, LlamaCppConfigArgs, LlamaCppRequestDefaults, LlamaCppRunConfig, OnOffAutoValue,
+};
 
 mod loadmode;
 pub use loadmode::LoadMode;

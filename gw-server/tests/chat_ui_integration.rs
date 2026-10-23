@@ -201,6 +201,12 @@ impl ModelsServiceInPort for MockModelsService {
             .push(requested_model_variant.to_string());
         Ok(())
     }
+    async fn get_request_defaults(
+        &self,
+        _requested_model: &str,
+    ) -> Option<inference_backends::LlamaCppRequestDefaults> {
+        None
+    }
     fn get_models(&self) -> Arc<ModelList> {
         Arc::new(ModelList::default())
     }

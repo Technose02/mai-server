@@ -5,8 +5,8 @@ use axum::{
 use base64::prelude::{BASE64_STANDARD, Engine};
 use http_body_util::BodyExt;
 use inference_backends::{
-    ContextSize, LlamaCppConfigArgs, LlamaCppRunConfig, LoadMode, OnOffAutoValue,
-    stablediffusioncpp::{RefImageArgs, SamplingMethod, Scheduler},
+    ContextSize, LlamaCppConfigArgs, LlamaCppRequestDefaults, LlamaCppRunConfig, LoadMode,
+    OnOffAutoValue, stablediffusioncpp::{RefImageArgs, SamplingMethod, Scheduler},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -322,6 +322,54 @@ pub fn normalize_chat_completions_payload(
     Ok(payload)
 }
 
+/// Applies an agent's request defaults to a chat payload, without overriding anything the
+/// client sent. This is what keeps sampling and chat-template switches out of the process
+/// identity: they never restart a backend, they only change the body of this one request.
+pub fn apply_request_defaults(payload: &mut serde_json::Value, defaults: &LlamaCppRequestDefaults) {
+    let Some(object) = payload.as_object_mut() else {
+        return;
+    };
+
+    let mut insert_if_absent = |key: &str, value: serde_json::Value| {
+        if !object.contains_key(key) {
+            object.insert(key.to_string(), value);
+        }
+    };
+
+    if let Some(temp) = defaults.temp {
+        insert_if_absent("temperature", serde_json::json!(temp));
+    }
+    if let Some(top_k) = defaults.top_k {
+        insert_if_absent("top_k", serde_json::json!(top_k));
+    }
+    if let Some(top_p) = defaults.top_p {
+        insert_if_absent("top_p", serde_json::json!(top_p));
+    }
+    if let Some(min_p) = defaults.min_p {
+        insert_if_absent("min_p", serde_json::json!(min_p));
+    }
+    if let Some(repeat_penalty) = defaults.repeat_penalty {
+        insert_if_absent("repeat_penalty", serde_json::json!(repeat_penalty));
+    }
+    if let Some(presence_penalty) = defaults.presence_penalty {
+        insert_if_absent("presence_penalty", serde_json::json!(presence_penalty));
+    }
+    if let Some(seed) = defaults.seed {
+        insert_if_absent("seed", serde_json::json!(seed));
+    }
+    if let Some(reasoning_effort) = &defaults.reasoning_effort {
+        insert_if_absent("reasoning_effort", serde_json::json!(reasoning_effort));
+    }
+    if let Some(kwargs) = &defaults.chat_template_kwargs {
+        match serde_json::from_str::<serde_json::Value>(kwargs) {
+            Ok(value) => insert_if_absent("chat_template_kwargs", value),
+            Err(error) => {
+                error!("ignoring chat-template-kwargs '{kwargs}': not valid json ({error})")
+            }
+        }
+    }
+}
+
 /// normalizes an embeddings payload (model injection only).
 pub fn normalize_embeddings_payload(
     request_body: &str,
@@ -558,5 +606,50 @@ mod payload_normalisation_tests {
         let payload = normalize_embeddings_payload(r#"{"input":"hello"}"#, "bge-m3").unwrap();
         assert_eq!(payload["model"], json!("bge-m3"));
         assert_eq!(payload["input"], json!("hello"));
+    }
+
+    #[test]
+    fn request_defaults_fill_the_payload_but_never_override_the_client() {
+        let mut payload = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "temperature": 0.1
+        });
+        let defaults = LlamaCppRequestDefaults {
+            temp: Some(0.9),
+            top_k: Some(20),
+            top_p: Some(0.95),
+            min_p: Some(0.0),
+            repeat_penalty: None,
+            presence_penalty: Some(1.5),
+            seed: Some(42),
+            chat_template_kwargs: Some(r#"{"enable_thinking":false}"#.into()),
+            reasoning_effort: Some("none".into()),
+        };
+
+        apply_request_defaults(&mut payload, &defaults);
+
+        // the client's own value wins
+        assert_eq!(payload["temperature"], json!(0.1));
+        // everything else is filled in
+        assert_eq!(payload["top_k"], json!(20));
+        assert_eq!(payload["presence_penalty"], json!(1.5));
+        assert_eq!(payload["seed"], json!(42));
+        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], json!(false));
+        assert_eq!(payload["reasoning_effort"], json!("none"));
+        // nothing else is touched
+        assert_eq!(payload["messages"][0]["content"], json!("hi"));
+    }
+
+    #[test]
+    fn invalid_chat_template_kwargs_are_ignored() {
+        let mut payload = json!({"messages": []});
+        let defaults = LlamaCppRequestDefaults {
+            chat_template_kwargs: Some("not json".into()),
+            ..Default::default()
+        };
+
+        apply_request_defaults(&mut payload, &defaults);
+
+        assert!(payload.get("chat_template_kwargs").is_none());
     }
 }
