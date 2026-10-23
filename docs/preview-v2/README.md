@@ -27,7 +27,7 @@ than model them.
 | | today | after |
 | --- | --- | --- |
 | files loaded for agents | — | the operator's agent files (3 to start, count is config) |
-| files in `static_config_files/` | 129 | unchanged, or pruned once an alias is demonstrably unused |
+| files in `static_config_files/` | 129 (34 deprecated) | 95 — the 34 configs pointing at removed model/mmproj files are deleted |
 | `/v1/models` payload | ~500 ids from 129 configs × up to 6 ctx aliases | **unchanged** |
 | ids that cannot start | 34 configs | 0 (unloadable configs are filtered at load) |
 | thinking ↔ non-thinking (legacy alias) | full reload (~57 s) | 0 s, same PID — sampling/template now travels in the request body |

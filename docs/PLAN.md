@@ -12,6 +12,7 @@ DONE      P0 acceptance measured on a free machine (see §4.1)
 DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 tests)
 DONE P1.2/1.4 process identity = group key; sampling/template applied per request (+3 tests)
 DONE P1.3a additive agent routes live; existing API untouched (25 integration tests)
+DONE P1.1b 34 deprecated configs deleted (model/mmproj path gone): 129 -> 95 files, 0 unusable
 NEXT P1.3b agents/ directory (3 files) + GET /agents; /v1/models stays byte-identical
 BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```

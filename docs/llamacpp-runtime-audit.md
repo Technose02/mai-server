@@ -90,7 +90,8 @@ returns more than one entry.
 
 **Finding D2 (conceptual, high).** `129` config files describe only **27 distinct model files**;
 `31` files point at models that do not exist; `3` more point at a missing `mmproj` (34 unusable in total,
-95 loadable). All `95` loadable configs are advertised via `/v1/models`, and `get_models()` multiplies each by up to
+95 loadable). **Those 34 files were deleted in P1.1b** — the directory now holds 95 files, all loadable.
+All `95` configs are advertised via `/v1/models`, and `get_models()` multiplies each by up to
 **6 context-size aliases** (`-min`, `-tiny`, `-small`, `-moderate`, `-large`, `-max`), so the
 client sees 500+ model ids of which ~2/3 cannot start. The UI then requests `-max`
 (e.g. `qwen3.8-flash-next-thinking-iq4-xs-max`, seen 13× in the current log). [S][M]
