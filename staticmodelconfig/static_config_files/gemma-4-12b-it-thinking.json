@@ -1,28 +1,29 @@
 {
-  "alias": "gemma-4-12b-it-thinking",
-  "model-path": "/model_data/huggingface/unsloth/gemma-4-12b-it-GGUF/gemma-4-12b-it-BF16.gguf",
-  "max-ctx-size": 262144,
-  "vocab-type": 2,
-  "n-vocab": 262144,
-  "n-ctx-train": 262144,
-  "n-embd": 3840,
-  "n-params": 11907350576,
-  "size": 23816241344,
+  "agent": "gemma-4-12b-it-thinking",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/gemma-4-12b-it-GGUF/gemma-4-12b-it-BF16.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-12b-it-GGUF/mmproj-BF16.gguf",
+    "model-draft": "/model_data/huggingface/unsloth/gemma-4-12b-it-GGUF/MTP/gemma-4-12b-it-BF16-MTP.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "n-gpu-layers": 99,
+    "load-mode": "mmap",
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "cache-reuse": 256,
+    "jinja": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 64,
+    "top-p": 0.95,
+    "reasoning": "on"
+  },
   "capabilities": [
     "completion",
     "multimodal"
   ],
-  "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-12b-it-GGUF/mmproj-BF16.gguf",
-  "model-draft": "/model_data/huggingface/unsloth/gemma-4-12b-it-GGUF/MTP/gemma-4-12b-it-BF16-MTP.gguf",
-  "n-gpu-layers": 99,
-  "flash-attn": "on",
-  "batch-size": 2048,
-  "ubatch-size": 512,
-  "cache-reuse": 256,
-  "temp": 1.0,
-  "top-k": 64,
-  "top-p": 0.95,
-  "jinja": true,
-  "load-mode": "mmap",
-  "reasoning": "on"
+  "vocab-type": 2
 }

@@ -13,6 +13,7 @@ DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 test
 DONE P1.2/1.4 process identity = group key; sampling/template applied per request (+3 tests)
 DONE P1.3a additive agent routes live; existing API untouched (25 integration tests)
 DONE P1.1b 34 deprecated configs deleted (model/mmproj path gone): 129 -> 95 files, 0 unusable
+DONE P1.1c 95 configs migrated to the nested schema; legacy reader still supported
 NEXT P1.3b agents/ directory (3 files) + GET /agents; /v1/models stays byte-identical
 BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```
@@ -166,10 +167,16 @@ What the control run settles:
 
 ### P1 — agent/group/slot (G1 + G2, the structural change)
 
-- [ ] **P1.1 — schema**: `agents/{agent}.json` + `host-policy.json`; config split into
-      `identity` / `runtime` / `request-defaults` / `capabilities`. **No stored model metadata** —
-      `n_params`/`size`/`n_embd`/`n_ctx_train` are derived from the GGUF header at load (this also
-      retires the updater that stamped one model's numbers onto all configs).
+- [x] **P1.1 — schema + migration.** Config split into `model` / `runtime` / `request-defaults`
+      (+ optional `capabilities` / `vocab-type` overrides). **No stored model metadata**: `n_params`,
+      `size`, `n_embd`, `n_ctx_train`, `n_vocab` are derived from the GGUF header at load.
+      All 95 remaining files were migrated in place in `static_config_files/` (not a new `agents/`
+      directory); the legacy flat reader stays, so nothing breaks for other checkouts.
+      `capabilities` and `vocab-type` are carried as overrides so the `/v1/models` payload is
+      unchanged; the five stored metadata fields were dropped. Structural round-trip over the real
+      files: 95/95 identical (excluding those five). The metadata-updating example that used to
+      stamp one model's numbers onto all configs is deleted — `examples/inspect_gguf` replaces it.
+      Still open: `host-policy.json` (host knobs live in `main.rs` for now).
 - [x] **P1.2 — process identity = group key.** `LlamaCppConfigArgs::group_key()` is the canonical
       form of `identity + runtime`; `PartialEq` is defined as equality of that key, so the
       `managed-process` state machine only restarts when something construction-time changed.

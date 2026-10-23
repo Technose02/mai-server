@@ -1,30 +1,31 @@
 {
-  "alias": "gemma-4-31b-it-ud-q8-k-xl-non-thinking",
-  "model-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/gemma-4-31B-it-UD-Q8_K_XL.gguf",
-  "max-ctx-size": 262144,
-  "vocab-type": 2,
-  "n-vocab": 262144,
-  "n-ctx-train": 262144,
-  "n-embd": 5376,
-  "n-params": 30697345596,
-  "size": 35004205296,
+  "agent": "gemma-4-31b-it-ud-q8-k-xl-non-thinking",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/gemma-4-31B-it-UD-Q8_K_XL.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/mmproj-BF16.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "n-gpu-layers": 99,
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "cache-ram": -1,
+    "cache-reuse": 256,
+    "jinja": true,
+    "no-context-shift": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 64,
+    "top-p": 0.95,
+    "reasoning": "off"
+  },
   "capabilities": [
     "completion",
     "multimodal"
   ],
-  "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/mmproj-BF16.gguf",
-  "n-gpu-layers": 99,
-  "flash-attn": "on",
-  "batch-size": 2048,
-  "ubatch-size": 512,
-  "cache-type-v": "q8_0",
-  "cache-ram": -1,
-  "cache-reuse": 256,
-  "cache-type-k": "q8_0",
-  "temp": 1.0,
-  "top-k": 64,
-  "top-p": 0.95,
-  "jinja": true,
-  "no-context-shift": true,
-  "reasoning": "off"
+  "vocab-type": 2
 }

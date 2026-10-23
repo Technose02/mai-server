@@ -281,7 +281,12 @@ impl ModelsServiceInPort for DefaultModelsService {
                         ctx_size,
                     ));
                     trace!("adding model '{}' to list", caa.alias());
-                    model_list.add_agent(caa.alias(), capabilities.clone(), &agent.meta);
+                    model_list.add_agent(
+                        caa.alias(),
+                        capabilities.clone(),
+                        &agent.meta,
+                        agent.configuration.vocab_type.unwrap_or(0),
+                    );
                 }
             }
 

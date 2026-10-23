@@ -69,7 +69,8 @@ configs claim.
 | MTP (spec decoding) | none in GGUF | **`nextn_predict_layers=1`** | none |
 | host-only tensors | `ple.*` per-layer embedding table (`head_vocab_sizes` ≈ 20 M × 16 heads) | — | — |
 
-**Finding D1 (data integrity, high).** `size`, `n_params` and `n_embd` in the configs are not
+**Finding D1 (data integrity, high).** *Fixed in P1.1: the stored metadata is gone and is derived
+from the GGUF header instead.* `size`, `n_params` and `n_embd` in the configs are not
 this model's metadata. All three files carry the *identical* values `31_446_994_944` /
 `27_320_697_856` / `5120` — i.e. the numbers of a Qwen3.8-**27B** (~31.4 GB Q6-ish) model, stamped
 onto every config. Real deviations are 3× (flash-next), 0.4× (swift15) and 2.6× (kolibri).

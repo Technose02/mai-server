@@ -1,27 +1,28 @@
 {
-  "alias": "kolibri-1-q8-cq8",
-  "model-path": "/model_data/converted_for_llamacpp/Kolibri-1-Q8_0.gguf",
-  "max-ctx-size": 262144,
-  "vocab-type": 2,
-  "n-vocab": 248320,
-  "n-ctx-train": 262144,
-  "n-embd": 5120,
-  "n-params": 27320697856,
-  "size": 31446994944,
+  "agent": "kolibri-1-q8-cq8",
+  "model": {
+    "model-path": "/model_data/converted_for_llamacpp/Kolibri-1-Q8_0.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "n-gpu-layers": 99,
+    "load-mode": "mmap",
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "cache-reuse": 256,
+    "jinja": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 128,
+    "top-p": 0.97
+  },
   "capabilities": [
     "completion",
     "multimodal"
   ],
-  "n-gpu-layers": 99,
-  "flash-attn": "on",
-  "batch-size": 2048,
-  "ubatch-size": 512,
-  "cache-type-v": "q8_0",
-  "cache-type-k": "q8_0",
-  "cache-reuse": 256,
-  "temp": 1.0,
-  "top-p": 0.97,
-  "top-k": 128,
-  "jinja": true,
-  "load-mode": "mmap"
+  "vocab-type": 2
 }

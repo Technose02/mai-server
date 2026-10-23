@@ -73,11 +73,10 @@ impl ModelList {
         alias: impl Into<String>,
         capabilities: Vec<String>,
         meta: &GgufMeta,
+        vocab_type: u8,
     ) {
         let data_meta = DataMeta {
-            // llama.cpp used this as an enum describing the vocab layout; it is not part of the
-            // GGUF metadata we read and nothing in the gateway consumes it.
-            vocab_type: 0,
+            vocab_type,
             n_vocab: meta.n_vocab,
             n_ctx_train: meta.n_ctx_train,
             n_embd: meta.n_embd,

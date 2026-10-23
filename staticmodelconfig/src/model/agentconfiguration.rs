@@ -132,12 +132,27 @@ pub struct AgentConfiguration {
 
     #[serde(default)]
     pub request_defaults: RequestDefaults,
+
+    /// Optional override. When absent, capabilities are derived from the model identity
+    /// (`embeddings`, or the presence of a projector). Migrated legacy files carry the value so
+    /// that the `/v1/models` payload of the frozen API does not change.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub capabilities: Option<Vec<String>>,
+
+    /// llama.cpp's vocab-type enum. It is opaque, not derivable from a GGUF header, and part of
+    /// the published model list, so it is carried through instead of being invented.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub vocab_type: Option<u8>,
 }
 
 impl AgentConfiguration {
-    /// Capabilities are derived, not stored: a multimodal model is one that has a projector,
-    /// an embedding model is one that was started with `embeddings`.
+    /// Capabilities to advertise. An explicit override wins (legacy files); otherwise they are
+    /// derived: an embedding model is one started with `embeddings`, a multimodal one has a
+    /// projector.
     pub fn capabilities(&self) -> Vec<String> {
+        if let Some(capabilities) = &self.capabilities {
+            return capabilities.clone();
+        }
         if self.runtime.embeddings {
             vec!["embeddings".to_string()]
         } else if self.model.mmproj_path.is_some() {
@@ -249,6 +264,9 @@ impl From<ModelConfiguration> for AgentConfiguration {
                 reasoning_effort: legacy.reasoning_effort,
                 reasoning_budget: legacy.reasoning_budget,
             },
+            // carried through so the published model list stays identical
+            capabilities: Some(legacy.capabilities),
+            vocab_type: Some(legacy.vocab_type),
         }
     }
 }
@@ -388,8 +406,9 @@ mod tests {
         assert_eq!(config.request_defaults.temperature, Some(0.3));
         assert_eq!(config.request_defaults.top_k, Some(20));
         assert_eq!(config.request_defaults.top_p, Some(0.95));
-        // metadata is not carried over from the file
-        assert_eq!(config.capabilities(), vec!["completion", "multimodal"]);
+        // metadata is not carried over from the file, but the published capabilities are:
+        // the legacy value wins over the derivation, exactly as before the migration
+        assert_eq!(config.capabilities(), vec!["completion"]);
     }
 
     #[test]
@@ -413,6 +432,69 @@ mod tests {
     }
 
     #[test]
+    fn legacy_and_nested_forms_serve_identically() {
+        let legacy = write_temp(
+            "pair-legacy.json",
+            r#"{
+                "alias": "pair",
+                "model-path": "/m.gguf",
+                "mmproj-path": "/mm.gguf",
+                "max-ctx-size": 131072,
+                "n-gpu-layers": 99,
+                "load-mode": "mmap",
+                "cache-type-k": "q8_0",
+                "temp": 0.3,
+                "top-k": 20,
+                "reasoning-effort": "high",
+                "capabilities": ["completion", "multimodal"],
+                "vocab-type": 2,
+                "n-vocab": 1, "n-ctx-train": 2, "n-embd": 3, "n-params": 4, "size": 5
+            }"#,
+        );
+        let nested = write_temp(
+            "pair-nested.json",
+            r#"{
+                "agent": "pair",
+                "model": { "model-path": "/m.gguf", "mmproj-path": "/mm.gguf" },
+                "runtime": { "ctx-size": 131072, "n-gpu-layers": 99, "load-mode": "mmap",
+                             "cache-type-k": "q8_0" },
+                "request-defaults": { "temperature": 0.3, "top-k": 20,
+                                      "reasoning-effort": "high" },
+                "capabilities": ["completion", "multimodal"],
+                "vocab-type": 2
+            }"#,
+        );
+
+        let a = AgentConfiguration::load_from_json_file(&legacy).unwrap();
+        let b = AgentConfiguration::load_from_json_file(&nested).unwrap();
+
+        assert_eq!(a.agent, b.agent);
+        assert_eq!(a.model, b.model);
+        assert_eq!(a.runtime, b.runtime);
+        assert_eq!(a.request_defaults, b.request_defaults);
+        assert_eq!(a.capabilities(), b.capabilities());
+        assert_eq!(a.vocab_type, b.vocab_type);
+    }
+
+    #[test]
+    fn explicit_capabilities_beat_the_derivation() {
+        // kolibri-1 has no projector yet advertised multimodal; the override must be honoured so
+        // that the published model list does not change
+        let path = write_temp(
+            "override.json",
+            r#"{
+                "agent": "no-projector",
+                "model": { "model-path": "/m.gguf" },
+                "capabilities": ["completion", "multimodal"],
+                "vocab-type": 3
+            }"#,
+        );
+        let config = AgentConfiguration::load_from_json_file(&path).unwrap();
+        assert_eq!(config.capabilities(), vec!["completion", "multimodal"]);
+        assert_eq!(config.vocab_type, Some(3));
+    }
+
+    #[test]
     fn ctx_is_capped_to_the_trained_context() {
         let config = AgentConfiguration {
             agent: "x".into(),
@@ -427,6 +509,8 @@ mod tests {
                 ..Default::default()
             },
             request_defaults: RequestDefaults::default(),
+            capabilities: None,
+            vocab_type: None,
         };
         let meta = GgufMeta {
             arch: "test".into(),

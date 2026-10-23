@@ -1,34 +1,35 @@
 {
-  "alias": "gemma-4-26b-a4b-it-mtp-qat-ud-q4-k-xl-non-thinking",
-  "model-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
-  "max-ctx-size": 262144,
-  "vocab-type": 2,
-  "n-vocab": 262144,
-  "n-ctx-train": 262144,
-  "n-embd": 2816,
-  "n-params": 25233142046,
-  "size": 14233222264,
+  "agent": "gemma-4-26b-a4b-it-mtp-qat-ud-q4-k-xl-non-thinking",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/mmproj-BF16.gguf",
+    "model-draft": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/MTP/gemma-4-26B-A4B-it-BF16-MTP.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "n-gpu-layers": 99,
+    "load-mode": "mmap",
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "cache-ram": -1,
+    "cache-reuse": 256,
+    "spec-type": "draft-mtp",
+    "spec-draft-n-max": 4,
+    "jinja": true,
+    "no-context-shift": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 64,
+    "top-p": 0.95,
+    "reasoning": "off"
+  },
   "capabilities": [
     "completion",
     "multimodal"
   ],
-  "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/mmproj-BF16.gguf",
-  "model-draft": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/MTP/gemma-4-26B-A4B-it-BF16-MTP.gguf",
-  "n-gpu-layers": 99,
-  "flash-attn": "on",
-  "batch-size": 2048,
-  "ubatch-size": 512,
-  "cache-type-v": "q8_0",
-  "cache-ram": -1,
-  "cache-reuse": 256,
-  "cache-type-k": "q8_0",
-  "temp": 1.0,
-  "top-k": 64,
-  "top-p": 0.95,
-  "jinja": true,
-    "load-mode": "mmap",
-  "no-context-shift": true,
-  "reasoning": "off",
-  "spec-type": "draft-mtp",
-  "spec-draft-n-max": 4
+  "vocab-type": 2
 }

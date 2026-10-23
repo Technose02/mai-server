@@ -1,7 +1,10 @@
 # `static_config_files/` — shape after the refactor (preview only)
 
-Preview files for `docs/llamacpp-runtime-audit.md` §7. **Not loaded by anything** — the loader
-only reads `staticmodelconfig/static_config_files/`, so this directory is inert.
+**Status: implemented.** The real `staticmodelconfig/static_config_files/*.json` now use this
+shape (migrated in P1.1c, 95 files). This directory is kept as the design reference only; it is
+not loaded by anything. Differences to the shipped schema: the real files use `model.model-path`
+/ `model.mmproj-path` (not `path`/`mmproj`), and the `kv` block shown below is not implemented yet
+(it belongs to the persistence work, P2).
 
 ## The one rule
 

@@ -1,26 +1,27 @@
 {
-  "alias": "gemma-4-e4b-uncensored",
-  "model-path": "/model_data/huggingface/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q8_K_P.gguf",
-  "max-ctx-size": 131072,
-  "vocab-type": 2,
-  "n-vocab": 262144,
-  "n-ctx-train": 131072,
-  "n-embd": 2560,
-  "n-params": 7518069290,
-  "size": 8117405864,
+  "agent": "gemma-4-e4b-uncensored",
+  "model": {
+    "model-path": "/model_data/huggingface/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q8_K_P.gguf",
+    "mmproj-path": "/model_data/huggingface/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf"
+  },
+  "runtime": {
+    "ctx-size": 131072,
+    "n-gpu-layers": 99,
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "cache-reuse": 256,
+    "jinja": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 64,
+    "top-p": 0.95,
+    "reasoning": "on"
+  },
   "capabilities": [
     "completion",
     "multimodal"
   ],
-  "mmproj-path": "/model_data/huggingface/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf",
-  "n-gpu-layers": 99,
-  "flash-attn": "on",
-  "batch-size": 2048,
-  "ubatch-size": 512,
-  "cache-reuse": 256,
-  "temp": 1.0,
-  "top-k": 64,
-  "top-p": 0.95,
-  "jinja": true,
-  "reasoning": "on"
+  "vocab-type": 2
 }

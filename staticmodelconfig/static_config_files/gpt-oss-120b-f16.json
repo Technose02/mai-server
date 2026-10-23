@@ -1,22 +1,23 @@
 {
-  "alias": "gpt-oss-120b-f16",
-  "model-path": "/model_data/huggingface/unsloth/gpt-oss-120b-GGUF/gpt-oss-120b-F16.gguf",
-  "max-ctx-size": 32768,
-  "vocab-type": 2,
-  "n-vocab": 201088,
-  "n-ctx-train": 131072,
-  "n-embd": 2880,
-  "n-params": 116829156672,
-  "size": 65355994368,
+  "agent": "gpt-oss-120b-f16",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/gpt-oss-120b-GGUF/gpt-oss-120b-F16.gguf"
+  },
+  "runtime": {
+    "ctx-size": 32768,
+    "n-gpu-layers": 99,
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "jinja": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 0,
+    "top-p": 1.0
+  },
   "capabilities": [
     "completion"
   ],
-  "n-gpu-layers": 99,
-  "flash-attn": "on",
-  "batch-size": 2048,
-  "ubatch-size": 512,
-  "temp": 1.0,
-  "top-k": 0,
-  "top-p": 1.0,
-  "jinja": true
+  "vocab-type": 2
 }
