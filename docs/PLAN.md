@@ -17,7 +17,10 @@ DONE P1.1c 95 configs migrated to the nested schema; legacy reader still support
 DONE      docs: new README, crate/module rustdoc, docs/unreviewed-areas.md
 DONE      P1.1b 34 deprecated configs deleted · P1.1c 95 configs migrated to the nested schema
 DONE      design: docs/kv-cache-profiles.md (complete, implementation not started)
-NEXT      P1.4 (kv-profiles) phase 1: profiles + routing, no persistence yet
+DONE P1.4  1.1 profile table · 1.2 Profile threaded through ensure_* · 1.3a /agent removed
+          · 1.3b /api/{n_parallel} removed
+NEXT      P1.4 phase 1.4: per-profile routes `/{profile}/chat/…`, `/{profile}/api/v1/…`
+          (dispatcher sketch + acceptance in agentic-state/PROGRESS.md)
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 

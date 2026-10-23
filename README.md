@@ -155,7 +155,7 @@ Agents are added beside it, never instead of it.
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
 | `/model <name>` and `/stop` prompt commands | unchanged |
-| `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **new**: same API, profile-scoped (`default`, `slot-1`, `slot-2`) |
+| `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **defined, not routed yet** (step 1.4): profile-scoped (`default`, `slot-1`, `slot-2`). Until then `/chat` and `/api/v1` serve the default profile |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
 | `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps) |
 
