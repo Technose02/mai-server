@@ -21,7 +21,7 @@ use gw_server::{
 use rand::Rng;
 use rustls::pki_types::{IpAddr, Ipv4Addr};
 use std::{
-    borrow::Cow, collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration,
+    borrow::Cow, collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc,
 };
 use tracing::{info, warn};
 
@@ -340,7 +340,7 @@ async fn create_app(
         // a failure here must not kill the gateway: on machines without spare
         // ram (or without the model file) this is a degraded, not a dead server
         if models_service
-            .ensure_requested_embeddingmodel_is_served(&default_model, Duration::from_millis(60000))
+            .ensure_requested_embeddingmodel_is_served(&default_model)
             .await
             .is_err()
         {

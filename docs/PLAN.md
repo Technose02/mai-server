@@ -80,6 +80,8 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D16 | Both build dirs must come from the same commit | aligned today (`11829 / 184f65360`); the manifest's `llama-build` check must never pass across drifted binaries |
 | D17 | **The existing HTTP API is frozen; agents are additive** | the chat UI depends on `/chat/v1/…`, `/api/{n_parallel}/…`, `/model` + `/stop`, the ctx-suffixed aliases and the `/v1/models` payload. Agents get new routes only; nothing is removed or renamed |
 | D18 | Agents share the **single** language-model controller | invariant: at most one LLM process. An agent request stops the running model exactly like a model switch does today |
+| D19 | **The ctx suffix in the alias is the transport for the context size** — kept, not removed | that is what the alias is for: `…-max`, `…-32768`, bare name. The agent's `runtime.ctx-size` is the *upper bound*; a suffix may ask for less, never more, and a bare name means the configured maximum. Reload on a ctx change is inherent (KV is allocated at process start) |
+| D20 | **No wall-clock timeouts on model loading.** Removed the 3-minute waits (4 sites) and the 60 s embedding wait | a 93.7 GB load legitimately exceeds 3 min. The wait now ends only on success, on an unresolvable name, or after 4 consecutive backend deaths for the same target; progress is logged every 10 s |
 
 ---
 
@@ -99,7 +101,7 @@ additional `/agent/{agent}/v1/…` routes; **every existing route keeps its curr
 | `/chat/v1/chat/completions`, `/chat/v1/models`, `/chat/v1/{*path}` | **unchanged** |
 | `/api/{n_parallel}/v1/{*path}` | **unchanged** (still selects the parallel value as today) |
 | `/model <name>` and `/stop` prompt commands | **unchanged** |
-| ctx-suffixed aliases (`-min … -max`, `-<digits>`) | **still accepted, still select the process ctx** |
+| ctx-suffixed aliases (`-min … -max`, `-<digits>`) | **still accepted and still select the process ctx**, bounded by the agent's configured maximum |
 | `/v1/models` payload | **unchanged shape and content** |
 | `/agent/{agent}/v1/chat/completions`, `GET /agents` | **new, additive** |
 | at most one language-model process | unchanged invariant, enforced by the one shared LLM controller |

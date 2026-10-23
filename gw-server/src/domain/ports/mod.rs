@@ -11,7 +11,7 @@ use inference_backends::{
 };
 use serde_json::Value;
 use staticmodelconfig::{LoadedAgent, ModelList};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::sync::mpsc::Receiver;
 
 /// IN-PORTS
@@ -52,21 +52,12 @@ pub trait ModelManagerServiceInPort: Send + Sync + 'static {
 
 #[async_trait]
 pub trait ModelsServiceInPort: Send + Sync + 'static {
-    async fn ensure_any_languagemodel_is_served(
-        &self,
-        default_model_alias: &str,
-        timeout: Duration,
-    ) -> Result<(), ()>;
-    async fn ensure_requested_languagemodel_is_served(
-        &self,
-        requested_model_variant: &str,
-        timeout: Duration,
-    ) -> Result<(), ()>;
-    async fn ensure_requested_embeddingmodel_is_served(
-        &self,
-        requested_model_variant: &str,
-        timeout: Duration,
-    ) -> Result<(), ()>;
+    async fn ensure_any_languagemodel_is_served(&self, default_model_alias: &str)
+    -> Result<(), ()>;
+    async fn ensure_requested_languagemodel_is_served(&self, requested_model_variant: &str)
+    -> Result<(), ()>;
+    async fn ensure_requested_embeddingmodel_is_served(&self, requested_model_variant: &str)
+    -> Result<(), ()>;
 
     /// returns the ModelList to return on the models-endpoint
     fn get_models(&self) -> Arc<ModelList>;

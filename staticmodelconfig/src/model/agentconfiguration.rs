@@ -271,6 +271,28 @@ impl From<ModelConfiguration> for AgentConfiguration {
     }
 }
 
+
+/// The clamp notice is emitted from a poll loop, so remember what was already said.
+fn warn_once_about_clamp(agent: &str, requested: u64, configured: u64) {
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, OnceLock},
+    };
+
+    static ALREADY_WARNED: OnceLock<Mutex<HashSet<(String, u64)>>> = OnceLock::new();
+    let already_warned = ALREADY_WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+
+    if already_warned
+        .lock()
+        .expect("clamp-warning set must not be poisoned")
+        .insert((agent.to_owned(), requested))
+    {
+        warn!(
+            "agent '{agent}': requested ctx-size {requested} exceeds the configured maximum {configured} - clamping"
+        );
+    }
+}
+
 /// An agent configuration together with the metadata read from its weights.
 #[derive(Debug, Clone)]
 pub struct LoadedAgent {
@@ -281,6 +303,32 @@ pub struct LoadedAgent {
 impl LoadedAgent {
     pub fn ctx_size(&self) -> ContextSize {
         self.configuration.effective_ctx_size(&self.meta)
+    }
+
+    /// The context size a request actually gets.
+    ///
+    /// The alias suffix *is* the transport for the context size: `…-max` asks for the model's
+    /// maximum (262144), `…-32768` for a custom value, a bare name for the agent's configured
+    /// maximum. Anything above the configured maximum is clamped to it - the configuration stays
+    /// the authority, the alias can only ask for less.
+    pub fn ctx_for(&self, requested: Option<ContextSize>) -> ContextSize {
+        let configured = self.ctx_size();
+        match requested {
+            Some(requested) => {
+                if Into::<u64>::into(&requested) > Into::<u64>::into(&configured) {
+                    // called on every wait-loop iteration, so say it only once per name
+                    warn_once_about_clamp(
+                        &self.configuration.agent,
+                        Into::<u64>::into(&requested),
+                        Into::<u64>::into(&configured),
+                    );
+                    configured
+                } else {
+                    requested
+                }
+            }
+            None => configured,
+        }
     }
 }
 
@@ -492,6 +540,47 @@ mod tests {
         let config = AgentConfiguration::load_from_json_file(&path).unwrap();
         assert_eq!(config.capabilities(), vec!["completion", "multimodal"]);
         assert_eq!(config.vocab_type, Some(3));
+    }
+
+    #[test]
+    fn alias_ctx_is_clamped_to_the_configured_maximum() {
+        let configuration = AgentConfiguration {
+            agent: "x".into(),
+            aliases: Vec::new(),
+            model: ModelIdentity {
+                model_path: "/m".into(),
+                mmproj_path: None,
+                model_draft: None,
+            },
+            runtime: RuntimeParams {
+                ctx_size: Some(ContextSize::T131072),
+                ..Default::default()
+            },
+            request_defaults: RequestDefaults::default(),
+            capabilities: None,
+            vocab_type: None,
+        };
+        let meta = GgufMeta {
+            arch: "test".into(),
+            n_layer: 1,
+            n_ctx_train: 262144,
+            n_embd: 1,
+            n_vocab: 1,
+            n_params: 1,
+            size: 1,
+            split_count: 1,
+        };
+        let agent = LoadedAgent {
+            configuration,
+            meta,
+        };
+
+        // bare name -> the configured maximum
+        assert_eq!(agent.ctx_for(None), ContextSize::T131072);
+        // a suffix may ask for less
+        assert_eq!(agent.ctx_for(Some(ContextSize::T32768)), ContextSize::T32768);
+        // but never for more than the configuration allows
+        assert_eq!(agent.ctx_for(Some(ContextSize::T262144)), ContextSize::T131072);
     }
 
     #[test]

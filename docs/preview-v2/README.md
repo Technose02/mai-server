@@ -35,7 +35,7 @@ than model them.
 | ids that cannot start | 34 configs | 0 (unloadable configs are filtered at load) |
 | thinking ↔ non-thinking (legacy alias) | full reload (~57 s) | 0 s, same PID — sampling/template now travels in the request body |
 | sampling change (legacy alias) | full reload | 0 s, same PID |
-| `max` ↔ `small` context (legacy alias) | full reload | full reload (unchanged; the ctx suffix still selects the process ctx) |
+| `max` ↔ `small` context (legacy alias) | full reload | full reload — unchanged, and intended: the suffix *is* how a context size is requested, bounded by `runtime.ctx-size` |
 | agent switch | — | stop + start, exactly like a model switch; at most one LLM process |
 | declared `size`/`n_params` | wrong by 3×–7× | derived from the GGUF, cannot drift |
 
@@ -57,8 +57,8 @@ construction parameters.
 
 What disappears is only the *need* to create a new config file per thinking/sampling variant —
 not the old names themselves. No new `*-min/…/-max` variants are created either: the existing
-ones stay accepted (the UI uses them) and still select their own process context; agent names are
-added beside them.
+ones stay accepted (the UI uses them) and still select their own process context, bounded by the
+agent's configured `runtime.ctx-size`; agent names are added beside them.
 
 ## Migration without a big-bang rewrite
 

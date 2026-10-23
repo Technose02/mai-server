@@ -19,7 +19,7 @@ use axum::{
 };
 use futures_util::stream;
 use staticmodelconfig::ModelList;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc};
 use tracing::{error, info, trace, warn};
 
 /// state shared by the chat-ui routes
@@ -200,7 +200,7 @@ async fn chat_ui_document(
         state
             .config
             .models_service()
-            .ensure_any_languagemodel_is_served(&default_model_alias, Duration::from_mins(3))
+            .ensure_any_languagemodel_is_served(&default_model_alias)
             .await
             // 503 (not 500) so the ui treats it as "still starting" and retries
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -404,7 +404,7 @@ async fn agent_fallback(
 ) -> Result<Response<Body>, StatusCode> {
     application_config
         .models_service()
-        .ensure_requested_languagemodel_is_served(&agent, Duration::from_mins(3))
+        .ensure_requested_languagemodel_is_served(&agent)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     api_fallback_impl(application_config, None, api_path, request).await
@@ -533,7 +533,7 @@ async fn post_chat_completions_impl(
 
     application_config
         .models_service()
-        .ensure_requested_languagemodel_is_served(&requested_model, Duration::from_mins(3))
+        .ensure_requested_languagemodel_is_served(&requested_model)
         .await
         .map_err(|_| {
             error!("error serving requested model '{requested_model}'");
@@ -594,7 +594,7 @@ async fn post_embeddings_impl(
 
     application_config
         .models_service()
-        .ensure_requested_embeddingmodel_is_served(&requested_model, Duration::from_mins(3))
+        .ensure_requested_embeddingmodel_is_served(&requested_model)
         .await
         .map_err(|_| {
             error!("error serving requested embedding model '{requested_model}'");

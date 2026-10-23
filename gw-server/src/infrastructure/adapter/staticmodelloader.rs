@@ -68,6 +68,10 @@ impl ModelLoaderOutPort for StaticModelLoader {
         let runtime = &configuration.runtime;
         let defaults = &configuration.request_defaults;
 
+        // the alias carries the requested context size (`-max`, `-32768`, …); the agent's
+        // configuration is the upper bound. A bare name means "the configured maximum".
+        let ctx_size = agent.ctx_for(optional_context_size);
+
         Ok(Arc::new(LlamaCppConfigArgs {
             alias,
             api_key: self
@@ -80,9 +84,8 @@ impl ModelLoaderOutPort for StaticModelLoader {
             prio: runtime.prio,
             n_gpu_layers: runtime.n_gpu_layers,
             jinja: runtime.jinja,
-            // the context size still comes from the alias suffix, exactly as before; the
-            // agent's `runtime.ctx-size` only bounds which suffixes are advertised
-            ctx_size: optional_context_size,
+            // the context size comes from the alias suffix, bounded by the agent's configuration
+            ctx_size: Some(ctx_size),
             load_mode: runtime.load_mode,
             no_warmup: runtime.no_warmup,
             flash_attn: runtime.flash_attn.clone(),

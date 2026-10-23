@@ -174,7 +174,6 @@ impl ModelsServiceInPort for MockModelsService {
     async fn ensure_any_languagemodel_is_served(
         &self,
         default_model_alias: &str,
-        _timeout: Duration,
     ) -> Result<(), ()> {
         self.ensure_any_calls
             .lock()
@@ -185,7 +184,6 @@ impl ModelsServiceInPort for MockModelsService {
     async fn ensure_requested_languagemodel_is_served(
         &self,
         requested_model_variant: &str,
-        _timeout: Duration,
     ) -> Result<(), ()> {
         self.ensure_llm_calls
             .lock()
@@ -196,7 +194,6 @@ impl ModelsServiceInPort for MockModelsService {
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,
-        _timeout: Duration,
     ) -> Result<(), ()> {
         self.ensure_embedding_calls
             .lock()
