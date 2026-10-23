@@ -19,29 +19,43 @@ than model them.
 
 ## Before / after
 
+> **Nothing in the existing API changes.** The table below is about *config files* on disk and
+> about what a client can additionally use. `/chat/v1/…`, `/api/{n_parallel}/…`, `/model`,
+> `/stop`, the ctx-suffixed aliases and the `/v1/models` payload stay exactly as they are;
+> agent routes (`/agent/{agent}/v1/…`, `GET /agents`) are added beside them.
+
 | | today | after |
 | --- | --- | --- |
-| files in `static_config_files/` | 129 | 27 model files + 1 `host-policy.json` |
-| `/v1/models` ids | ~500 (129 × up to 6 ctx aliases) | 27 + aliases as *names*, not as processes |
-| ids that cannot start | 34 configs | 0 (filtered at load) |
-| thinking ↔ non-thinking | full reload (~57 s) | 0 s, same PID |
-| `max` ↔ `small` context | full reload | 0 s (single 262144 ctx per model) |
-| sampling change | full reload | 0 s |
+| files loaded for agents | — | the operator's agent files (3 to start, count is config) |
+| files in `static_config_files/` | 129 | unchanged, or pruned once an alias is demonstrably unused |
+| `/v1/models` payload | ~500 ids from 129 configs × up to 6 ctx aliases | **unchanged** |
+| ids that cannot start | 34 configs | 0 (unloadable configs are filtered at load) |
+| thinking ↔ non-thinking (legacy alias) | full reload (~57 s) | 0 s, same PID — sampling/template now travels in the request body |
+| sampling change (legacy alias) | full reload | 0 s, same PID |
+| `max` ↔ `small` context (legacy alias) | full reload | full reload (unchanged; the ctx suffix still selects the process ctx) |
+| agent switch | — | stop + start, exactly like a model switch; at most one LLM process |
 | declared `size`/`n_params` | wrong by 3×–7× | derived from the GGUF, cannot drift |
 
-## Focus models: what maps to what
+## Focus models: what happens to the names the UI already sends
 
-| old alias (used by the UI) | new | reload on switch? |
+Legacy aliases keep resolving to **their own existing configuration**, unchanged. An agent file
+is a *new* name (or an explicit alias list) on top; it never redirects an old name to different
+construction parameters.
+
+| old alias (used by the UI) | behaviour after the change | reload on switch? |
 | --- | --- | --- |
-| `qwen3.8-flash-next-thinking-iq4-xs-cq8-max` | `qwen3.8-flash-next` | — |
-| `qwen3.8-flash-next-no-thinking-iq4-xs-cq8-max` | same file, `enable_thinking:false` | no |
-| `qwen3.8-flash-next-thinking-iq4-xs-max` | same file | no |
-| `qwen3.8-flash-next-thinking-iq4-xs` (no `cq8`) | **dropped** — differs in `cache-type-k/v`, i.e. a 93 GB reload to save ~1.7 GiB of KV | — |
-| `qwen3.8-27b-thinking-swift15-gsq-rco-iq3{,-cq8}{,-max}` | `qwen3.8-27b-swift15` | — |
-| `kolibri-1-q8`, `kolibri-1-q8-cq8`, `…-small` | `kolibri-1` | — |
+| `qwen3.8-flash-next-thinking-iq4-xs-cq8-max` | unchanged | — |
+| `qwen3.8-flash-next-no-thinking-iq4-xs-cq8-max` | unchanged result; now served by the same process as the line above (only `request-defaults` differ) | **no** |
+| `qwen3.8-flash-next-thinking-iq4-xs-max` | unchanged result; same process again | **no** |
+| `qwen3.8-flash-next-thinking-iq4-xs` (no `cq8`) | unchanged — different `cache-type-k/v`, so its own configuration and its own process | yes, as today |
+| `qwen3.8-27b-thinking-swift15-gsq-rco-iq3{,-cq8}{,-max}` | unchanged | unchanged |
+| *new* `/agent/coder/v1/…` | new name for a fixed agent configuration | stop+start, like any model switch |
+| `kolibri-1-q8`, `kolibri-1-q8-cq8`, `…-small` | unchanged | unchanged |
 
-The `*-min/-tiny/-small/-moderate/-large` multiplication disappears entirely: it existed only to
-let a client pick a context size, and every variant was a separate process with a separate load.
+What disappears is only the *need* to create a new config file per thinking/sampling variant —
+not the old names themselves. No new `*-min/…/-max` variants are created either: the existing
+ones stay accepted (the UI uses them) and still select their own process context; agent names are
+added beside them.
 
 ## Migration without a big-bang rewrite
 

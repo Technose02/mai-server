@@ -11,7 +11,7 @@ DONE P0   load-mode mmap · --fit off · threads = physical cores · --cache-ram
 DONE      P0 acceptance measured on a free machine (see §4.1)
 DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 tests)
 DONE P1.2/1.4 process identity = group key; sampling/template applied per request (+3 tests)
-NEXT P1.3 agent routing (/agent/{agent}) + replace the ctx-suffix matrix
+NEXT P1.3 additive agent routes (/agent/{agent} + GET /agents); existing API untouched
 BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```
 
@@ -36,6 +36,12 @@ Constraints: single user, one request at a time, one resident model, single-oper
 (`/data0/dev/rust/mai-server`), so nothing is applied without an explicit restart.
 `--rocm` / `--vulkan` is a startup flag the operator flips **frequently**, so neither path is
 allowed to rot: both must stay correct, and the numbers must exist for both.
+
+**The existing HTTP API is frozen.** The chat UI depends on it: `/chat/v1/…`,
+`/api/{n_parallel}/v1/…`, the `/model` and `/stop` prompt commands, the ctx-suffixed aliases
+(`…-max`) and the current `/v1/models` payload must keep working unchanged. Agents are an
+**additional** surface, never a replacement (D17). Removing or renaming any of those is out of
+scope for this plan.
 
 Baseline, captured read-only from the live process:
 
@@ -69,6 +75,8 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D14 | Scope filter (§1) governs; side findings stay in the audit doc, not in this plan | keeps the rework small and reviewable |
 | D15 | Group hash **excludes** the backend; the process key includes it; **KV blobs are backend-neutral** | flipping the backend then costs a reload but keeps every agent's context; the blob records the backend as advisory metadata only |
 | D16 | Both build dirs must come from the same commit | aligned today (`11829 / 184f65360`); the manifest's `llama-build` check must never pass across drifted binaries |
+| D17 | **The existing HTTP API is frozen; agents are additive** | the chat UI depends on `/chat/v1/…`, `/api/{n_parallel}/…`, `/model` + `/stop`, the ctx-suffixed aliases and the `/v1/models` payload. Agents get new routes only; nothing is removed or renamed |
+| D18 | Agents share the **single** language-model controller | invariant: at most one LLM process. An agent request stops the running model exactly like a model switch does today |
 
 ---
 
@@ -78,8 +86,29 @@ An **agent** owns the whole fixed configuration. Agents whose `identity` (model 
 draft) and `runtime` (ctx, KV types, ngl, spec, overrides, slots) hash identically form a
 **group** = one `llama-server`. Inside a group each agent gets a **slot** (`--parallel S`,
 `id_slot` injected per request). Only one group is live; switching groups saves dirty slots to
-disk, kills, loads, and restores the target agent's KV. `/agent/{agent}/v1/chat/completions` is
-the only routing key.
+disk, kills, loads, and restores the target agent's KV. Agents are reached through the
+additional `/agent/{agent}/v1/…` routes; **every existing route keeps its current behaviour**.
+
+### 3.1 API compatibility contract
+
+| surface | status |
+| --- | --- |
+| `/chat/v1/chat/completions`, `/chat/v1/models`, `/chat/v1/{*path}` | **unchanged** |
+| `/api/{n_parallel}/v1/{*path}` | **unchanged** (still selects the parallel value as today) |
+| `/model <name>` and `/stop` prompt commands | **unchanged** |
+| ctx-suffixed aliases (`-min … -max`, `-<digits>`) | **still accepted, still select the process ctx** |
+| `/v1/models` payload | **unchanged shape and content** |
+| `/agent/{agent}/v1/chat/completions`, `GET /agents` | **new, additive** |
+| at most one language-model process | unchanged invariant, enforced by the one shared LLM controller |
+
+Consequences for the implementation:
+
+* `ContextSizeAwareAlias` stays; P1.5's clean-up applies to the new agent files only.
+* Agents resolve through the **same** `LlamaCppController` as the legacy surface, so an agent
+  request stops the currently running language model exactly like a model switch does today.
+* Agent names are *additional* names. They may also be used as `model` on the legacy routes
+  (harmless superset), but `/v1/models` keeps listing exactly what it lists today.
+* Start with three agents; the count is configuration, never code.
 
 ---
 
@@ -146,10 +175,15 @@ What the control run settles:
       (one backend per gateway run, selected by `--rocm`/`--vulkan`). Unloadable agents are
       already rejected in the P1.1 loader, so there is no advertise/spawn loop.
       *Accept:* two configs that differ only in alias/sampling compare equal (unit-tested).
-- [ ] **P1.3 — agent routing**: `POST /agent/{agent}/v1/…` → inject `model`, `id_slot`,
-      `request-defaults`; remove `/api/{n_parallel}/…` and the `-min/-tiny/…/-max` multiplication;
-      `/v1/models` lists agents.
-      *Accept:* thinking on↔off, sampling change and ctx-suffix change keep PID and KV.
+- [ ] **P1.3 — additive agent routing.** Start with three configured agents (count is config, not
+      code). New routes: `POST /agent/{agent}/v1/chat/completions` and `GET /agents` for
+      discovery. The handler resolves the agent's fixed configuration, applies its
+      `request-defaults`, and serves it through the **same** LLM controller — so it stops the
+      currently running language model exactly like a model switch does. At most one LLM process,
+      always. **Nothing existing is removed**: `/chat/v1/…`, `/api/{n_parallel}/…`, `/model`,
+      `/stop`, the ctx-suffixed aliases and the `/v1/models` payload stay byte-compatible.
+      *Accept:* the existing integration test passes unchanged; an agent request works from a cold
+      gateway; agent → legacy → agent switches at most once per switch and never runs two LLMs.
 - [x] **P1.4 — sampling/template out of the process identity.** `apply_request_defaults()` fills
       `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty`, `seed`,
       `chat_template_kwargs` and `reasoning_effort` into the payload only where the client sent
@@ -157,8 +191,9 @@ What the control run settles:
       CLI options) and therefore stay in the group key.
       *Accept:* unit tests for "client wins", "invalid kwargs ignored", and
       "sampling does not change the group key".
-- [ ] **P1.5 — delete dead knobs**: `jinja`, `no-context-shift`, `cache-reuse` (multimodal),
-      `ContextSizeAwareAlias`.
+- [ ] **P1.5 — drop dead knobs from the *new* agent schema and from arg emission** (`jinja`,
+      `no-context-shift`, `cache-reuse` for multimodal). `ContextSizeAwareAlias` and the legacy
+      JSON files keep working — they are part of the frozen surface (D17).
 
 No window needed: buildable and unit-testable behind a dual-read loader (old + new JSON).
 

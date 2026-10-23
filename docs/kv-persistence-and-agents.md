@@ -62,7 +62,14 @@ identity (as `staticmodelconfig` does today) is what produced the 129-file, relo
 
 ## 3. Final configuration shape
 
-One file per agent, one file for the host. The 129 alias variants become N agent files.
+**Agents are additive.** The existing surface (`/chat/v1/…`, `/api/{n_parallel}/…`, `/model`,
+`/stop`, the ctx-suffixed aliases, the `/v1/models` payload) keeps working untouched; agent
+routes are new. Both surfaces go through the *same* LLM controller, so the invariant
+"at most one language-model process" holds — asking for an agent stops whatever LLM is running,
+just like a model switch does today.
+
+One file per agent, one file for the host. Only the agents the operator defines become agent
+files; the legacy `static_config_files/` stay as they are until their aliases are no longer used.
 
 ```jsonc
 // host-policy.json  (per machine, not per agent)
@@ -199,8 +206,9 @@ agent switches are free slot switches.
 
 **P1 — agent routing and groups (the structural change)**
 7. `agents/*.json` schema; compute `GroupKey` from identity + runtime; group agents.
-8. `/agent/{agent}/v1/chat/completions`; inject `id_slot`, `request-defaults`; drop the
-   `-min/-tiny/…/-max` alias multiplication and `/api/{n_parallel}/…`.
+8. `/agent/{agent}/v1/chat/completions` as an **additive** route (plus `GET /agents`);
+   inject `id_slot`, `request-defaults`; keep the `-min/-tiny/…/-max` aliases and
+   `/api/{n_parallel}/…` exactly as they are (the chat UI depends on them).
 9. Move sampling/template fields out of the process identity into payload defaults.
 10. `ModelConfiguration` split: identity / runtime / request-defaults / capabilities (derived).
 
@@ -240,3 +248,7 @@ switches.** Keep `ctx-size` on the group, keep sampling params out of the proces
 number of reloads collapses to the number of distinct models per session instead of one per
 UI toggle. Persistence then covers exactly the case that remains: coming back to a long agent
 context after its model was unloaded.
+
+Two invariants constrain all of it: the existing HTTP API is never changed (agents are added
+beside it), and there is never more than one language-model process — the agent route and the
+legacy route share the one controller that owns that process.

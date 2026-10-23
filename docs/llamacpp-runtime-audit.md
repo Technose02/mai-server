@@ -318,12 +318,13 @@ Rules:
 1. Only `ModelIdentity` + `ConstructionParams` may restart a process. Everything else must be
    applied to the request payload (exactly like `model` already is) so the client can still
    override it.
-2. One canonical alias per model. Drop the `-min/-tiny/…/-max` multiplication; the UI asks for
-   `-max` anyway. If a second context size is genuinely needed, make it an explicit, separate
-   `ConstructionParams` preset with its own name — not 6 automatic ones.
-3. Aliases must be *stable* strings with no semantic suffix parsing. Replace
-   `ContextSizeAwareAlias` (`rsplit_once('-')` + numeric parse) — it currently turns any alias
-   ending in a digit into a `Custom(n)` context (`ornith1.5-35b-a3b-fast-0` → `-c 0`).
+2. **The existing alias scheme is frozen.** The `-min/-tiny/…/-max` aliases stay accepted and keep
+   selecting the process context, because the chat UI uses them. Agent names are *added* beside
+   them; no existing name is redirected or removed (see PLAN.md §3.1).
+3. The new agent names are plain strings without suffix semantics. `ContextSizeAwareAlias` stays
+   for the legacy aliases — including its quirk that an alias ending in a digit is read as a
+   `Custom(n)` context (`ornith1.5-35b-a3b-fast-0` → `-c 0`) — because changing that would change
+   existing behaviour.
 4. Advertise only models whose files exist, and advertise their **real** metadata.
 
 ### 7.2 Policy for this machine (single-user, UMA)
@@ -378,9 +379,9 @@ Each step is independently shippable and reversible. "Verify" = the acceptance c
    `normalize_chat_completions_payload` (next to the existing `model` default).
    Verify: switching `thinking → non-thinking` on the same model **does not** restart the
    process (`GET /props` model alias and PID unchanged) and the response differs.
-8. **Collapse the alias matrix** to one alias per model; delete the `ContextSizeAwareAlias`
-   multiplication from `get_models()`. Verify: `/v1/models` shrinks to ≤ 27 LLM ids + embeddings,
-   and every one of them starts.
+8. **Add agent routes beside the existing ones** (`/agent/{agent}/v1/…` + `GET /agents`) and keep
+   the alias matrix, the ctx suffixes and `/api/{n_parallel}/…` untouched. Verify: every existing
+   route answers exactly as before, and `/v1/models` is unchanged.
 9. **Make `ConstructionParams` explicit and minimal** — remove `jinja`, `no_context_shift`,
    `cache_reuse` (for multimodal), `proto`-style dead fields from the JSON schema, and drop
    `--threads-http 1`. Verify: `cargo test -p gw-server` and the CLI arg dump
