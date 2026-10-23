@@ -164,9 +164,6 @@ struct MockModelsService {
     ensure_any_calls: Arc<Mutex<Vec<String>>>,
     ensure_llm_calls: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
-    /// names the gateway may serve as agents; empty by default, so the legacy tests keep
-    /// receiving no injected defaults
-    known_agents: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -205,18 +202,9 @@ impl ModelsServiceInPort for MockModelsService {
     }
     async fn get_request_defaults(
         &self,
-        requested_model: &str,
+        _requested_model: &str,
     ) -> Option<LlamaCppRequestDefaults> {
-        let known = self
-            .known_agents
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|agent| agent == requested_model);
-        known.then(|| LlamaCppRequestDefaults {
-            temp: Some(0.42),
-            ..Default::default()
-        })
+        None
     }
     fn get_models(&self) -> Arc<ModelList> {
         Arc::new(ModelList::default())
@@ -316,7 +304,6 @@ struct TestApp {
     ensure_any_calls: Arc<Mutex<Vec<String>>>,
     ensure_llm_calls: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
-    known_agents: Arc<Mutex<Vec<String>>>,
 }
 
 impl TestApp {
@@ -328,7 +315,6 @@ impl TestApp {
         let ensure_any_calls = models.ensure_any_calls.clone();
         let ensure_llm_calls = models.ensure_llm_calls.clone();
         let ensure_embedding_calls = models.ensure_embedding_calls.clone();
-        let known_agents = models.known_agents.clone();
         let forward_service: Arc<dyn OpenAiRequestForwardPServiceInPort> =
             gw_server::domain::service::OpenAiClientRequestForwardService::create_service(client);
         let config: Arc<dyn ApplicationConfig> = Arc::new(TestConfig {
@@ -349,7 +335,6 @@ impl TestApp {
             ensure_any_calls,
             ensure_llm_calls,
             ensure_embedding_calls,
-            known_agents,
         }
     }
 
@@ -1331,70 +1316,4 @@ async fn pipeline_accepts_hop_by_hop_client_headers() {
     let captures = app.captures();
     assert_eq!(captures.len(), 1);
     assert_eq!(captures[0].method, "PIPELINE");
-}
-
-#[tokio::test]
-async fn agent_route_pins_the_agent_and_injects_its_defaults() {
-    let app = TestApp::new(Some(TEST_KEY), true);
-    app.known_agents.lock().unwrap().push("agent-coder".into());
-
-    let body = json!({
-        "model": "payload-model-is-ignored",
-        "messages": [{"role": "user", "content": "hello"}]
-    });
-    let mut response = app
-        .request(
-            Request::builder()
-                .method("POST")
-                .uri("/agent/agent-coder/v1/chat/completions")
-                .header("authorization", format!("Bearer {TEST_KEY}"))
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_to_string(&mut response).await, "mocked-backend");
-
-    // the agent name, not the payload's model, is what gets ensured (and a model switch is a
-    // stop+start of the one language-model process, exactly like the legacy route)
-    assert_eq!(
-        app.ensure_llm_calls.lock().unwrap().as_slice(),
-        ["agent-coder".to_string()]
-    );
-
-    // its request defaults were applied to the forwarded payload
-    let captures = app.captures();
-    assert_eq!(captures.len(), 1);
-    assert_eq!(captures[0].method, "PIPELINE");
-    let forwarded: serde_json::Value = serde_json::from_str(&captures[0].body).unwrap();
-    let temperature = forwarded["temperature"].as_f64().unwrap();
-    assert!(
-        (temperature - 0.42).abs() < 1e-5,
-        "request defaults not applied: {}",
-        captures[0].body
-    );
-}
-
-#[tokio::test]
-async fn unknown_agent_is_a_client_error_and_touches_nothing() {
-    let app = TestApp::new(Some(TEST_KEY), true);
-
-    let body = json!({"messages": [{"role": "user", "content": "hello"}]});
-    let response = app
-        .request(
-            Request::builder()
-                .method("POST")
-                .uri("/agent/does-not-exist/v1/chat/completions")
-                .header("authorization", format!("Bearer {TEST_KEY}"))
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(app.captures().is_empty());
-    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
 }

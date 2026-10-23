@@ -73,22 +73,6 @@ pub fn create_router(
         ))
         .with_state(config.clone());
 
-    // --- agents (additive) -----------------------------------------------------
-    //   names the operator configured explicitly. Same auth, same model controller as the
-    //   routes above, so the invariant "at most one language-model process" holds. Nothing
-    //   above is replaced or removed.
-    let api_agents = Router::new()
-        .route(
-            "/agent/{agent}/v1/chat/completions",
-            post(post_agent_completions),
-        )
-        .route("/agent/{agent}/v1/{*path}", any(agent_fallback))
-        .layer(axum::middleware::from_fn_with_state(
-            security_config.clone(),
-            check_auth,
-        ))
-        .with_state(config.clone());
-
     // --- chat-ui ---------------------------------------------------------------
     //   the upstream ui is re-presented under /chat. There is intentionally no
     //   route- or content-whitelist any more: reads are forwarded transparently
@@ -134,7 +118,6 @@ pub fn create_router(
     Router::new()
         .merge(api_open)
         .merge(api_secured)
-        .merge(api_agents)
         .merge(chat_ui)
         .merge(chat_ui_open_aliases)
         .merge(chat_ui_secured_aliases)
@@ -376,45 +359,21 @@ async fn post_completions_with_parallel_param(
     Path(n_parallel): Path<u8>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(application_config, Some(n_parallel), None, request).await
+    post_chat_completions_impl(application_config, Some(n_parallel), request).await
 }
 
 async fn post_completions(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(application_config, None, None, request).await
+    post_chat_completions_impl(application_config, None, request).await
 }
 
-/// One of the operator-defined agents. The agent pins the model; `/model …` in the prompt is
-/// stripped but cannot change it, and an unknown agent name is a client error (404).
-async fn post_agent_completions(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    Path(agent): Path<String>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(application_config, None, Some(agent), request).await
-}
 
-/// Any other agent-scoped endpoint (`/agent/{agent}/v1/…`): make sure the agent's model is the
-/// one being served, then forward as usual. The agent name is only used to pick the model.
-async fn agent_fallback(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    Path((agent, api_path)): Path<(String, String)>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    application_config
-        .models_service()
-        .ensure_requested_languagemodel_is_served(Profile::default_profile(), &agent)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    api_fallback_impl(application_config, None, api_path, request).await
-}
 
 async fn post_chat_completions_impl(
     application_config: Arc<dyn ApplicationConfig>,
     optional_parallel_backend_requests_to_set: Option<u8>,
-    forced_agent: Option<String>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     // the raw json body is forwarded (only minimally normalized), so llama.cpp
@@ -482,27 +441,18 @@ async fn post_chat_completions_impl(
         return Ok(Sse::new(stream).into_response());
     }
 
-    // the model to make sure is served: an agent route pins it; otherwise the `/model` command
-    // wins, then the model the client asked for (normalization guarantees one is present)
-    let requested_model = match forced_agent.as_deref() {
-        Some(agent) => {
-            // still strip a `/model …` command from the prompt - it must not reach the model
-            let _ = extract_model_override_from_last_user_text_in_chat_completions_request(
-                &mut payload,
-            );
-            agent.to_string()
-        }
-        None => {
-            extract_model_override_from_last_user_text_in_chat_completions_request(&mut payload)
-                .unwrap_or_else(|| {
-                    payload
-                        .get("model")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or(default_model_alias.as_str())
-                        .to_string()
-                })
-        }
-    };
+    // the model to make sure is served: the `/model` command wins, then the model the client
+    // asked for (normalization guarantees one is present)
+    let requested_model = extract_model_override_from_last_user_text_in_chat_completions_request(
+        &mut payload,
+    )
+    .unwrap_or_else(|| {
+        payload
+            .get("model")
+            .and_then(|value| value.as_str())
+            .unwrap_or(default_model_alias.as_str())
+            .to_string()
+    });
 
     application_config
         .stable_diffusion_service()
@@ -510,19 +460,12 @@ async fn post_chat_completions_impl(
         .await;
 
     // the agent's sampling/template values are applied to this request instead of being baked
-    // into the process: switching them must not reload a 90 GB model. An unknown name on an
-    // agent route is a client error, not a backend failure.
-    let request_defaults = application_config
+    // into the process: switching them must not reload a 90 GB model.
+    if let Some(request_defaults) = application_config
         .models_service()
         .get_request_defaults(&requested_model)
-        .await;
-
-    if forced_agent.is_some() && request_defaults.is_none() {
-        error!("unknown agent '{requested_model}'");
-        return Err(StatusCode::NOT_FOUND);
-    }
-
-    if let Some(request_defaults) = request_defaults {
+        .await
+    {
         apply_request_defaults(&mut payload, &request_defaults);
     }
 
