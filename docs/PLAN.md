@@ -17,11 +17,14 @@ DONE P1.1c 95 configs migrated to the nested schema; legacy reader still support
 DONE      docs: new README, crate/module rustdoc, docs/unreviewed-areas.md
 DONE      P1.1b 34 deprecated configs deleted · P1.1c 95 configs migrated to the nested schema
 DONE      design: docs/kv-cache-profiles.md (complete, implementation not started)
-DONE P1.4  1.1 profile table · 1.2 Profile threaded through ensure_* · 1.3a /agent removed
-          · 1.3b /api/{n_parallel} removed
-          · 1.4 per-profile routes `/{profile}/chat/…`, `/{profile}/api/v1/…` live
-          (29 integration tests: unknown profile -> 404, no KV work yet)
-NEXT      P1.4 1.5 status/README pass, then phase 2.1 (CLI/env flags for the cache)
+DONE P1.4  phase 1 complete: 1.1 profile table · 1.2 Profile threaded through ensure_*
+          · 1.3a /agent removed · 1.3b /api/{n_parallel} removed · 1.4 per-profile routes
+          `/{profile}/chat/…` + `/{profile}/api/v1/…` live · 1.5 unmatched paths logged
+          (24 lib + 30 integration tests; no KV code yet)
+NEXT      Phase 2.1: `--kv-cache-persistence-location` / `--kv-cache-profiles` and friends,
+          inert by default (`docs/kv-cache-profiles.md` §10-11)
+OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
+          evidence in docs/unreviewed-areas.md §16b
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 

@@ -79,7 +79,8 @@ router = router.merge(profile_router(Profile::Default, ctx));   // stateless leg
 nested routers, which is the smaller diff: `/{profile}/chat`, `/{profile}/chat/`,
 `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}`. `/{profile}/chat` redirects to
 `/{profile}/chat/` for the same document-relative reason as `/chat`. The stream-registry key (§4
-last bullet) and the unmatched-root `warn` are still open — see `docs/unreviewed-areas.md` §16.
+last bullet) is still open — see `docs/unreviewed-areas.md` §16. The unmatched-root `warn` shipped in
+step 1.5: a path no route claims is answered `404` *and* logged at `warn`.
 
 * States are a fixed list → no wildcard segment, no shadowing of `/admin`, `/v1`, `/api`, `/chat`.
 * Unknown first segment falls through to the existing routes → today's 404.
@@ -89,6 +90,13 @@ last bullet) and the unmatched-root `warn` are still open — see `docs/unreview
   at `warn` for the first session to detect it.
 * **Resumable streams** (`X-Conversation-Id`): the stream registry key becomes
   `(profile, conversation_id)` so two profiles cannot collide.
+  *Not implemented, and the premise was wrong (verified against llama.cpp `184f65360`):* the key
+  space is llama.cpp's replay buffer, there is no gateway-side registry. The identity is built
+  client-side (`conv::model`, `stream-identity.ts`) and travels in three shapes — the header, the
+  `conv_id` query on `GET/DELETE /v1/stream`, and the `conversation_ids` body of
+  `POST /v1/streams/lookup`. And the ui's replay offset (`localStorage['…streamResume.<convId>']`)
+  is origin-scoped, i.e. shared across profile prefixes anyway. See
+  `docs/unreviewed-areas.md` §16b; revisit in phase 4.
 
 ## 5. Profiles (the closed set)
 
@@ -327,6 +335,10 @@ per deletion at `info`, a summary at the end.
 **Phase 0 — docs (this commit).** Design + PLAN/README pointers. No code.
 
 **Phase 1 — profiles + routing (no persistence).**
+
+> **Status: done** (steps 1.1-1.5, commits `c31bfb9` … `7c5076b`). The stream-registry bullet above
+> was found to rest on a wrong premise and is deferred to phase 4 (`docs/unreviewed-areas.md` §16b).
+> 24 lib + 30 integration tests green.
 `profile.rs`, per-profile nests, stateless default binding, remove `/agent` + `/api/{n_parallel}`,
 stream key, `warn` on unmatched roots.
 *Accept:* `/{profile}/api/v1/chat/completions` and `/{profile}/chat/…` reach the pipeline with the

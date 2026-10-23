@@ -217,11 +217,40 @@ worker, which precaches the document at `/{profile}/chat/`. Risk: stale UI after
 on the profile surface only. Fix (one route + one call, when it is wanted):
 `.route("/{profile}/chat/sw.js", get(profile_chat_service_worker))`.
 
-**b. The resumable-stream registry key still has no profile.** `X-Conversation-Id` is forwarded
-verbatim (that is deliberate, the byte offsets must match the backend's replay buffer), but the
-gateway-side registry in `localllamacppclient` is keyed by conversation id only. Two profiles using
-the same conversation id would collide. Deferred in `agentic-state/PROGRESS.md`; the file has not
-been read in depth (§1).
+**b. Resumable streams are keyed by conversation id only — and there is no gateway-side
+registry.** The design (`docs/kv-cache-profiles.md` §4) assumed a gateway stream registry whose key
+becomes `(profile, conversation_id)`. That registry does not exist: the profile routes forward the
+identity untouched and the key space belongs to llama.cpp's replay buffer
+(`tools/server/server-stream.cpp`, `g_stream_sessions.get(conv_id)`). Verified against the build we
+run (llama.cpp `184f65360`):
+
+| shape | where the identity travels | who builds it |
+| --- | --- | --- |
+| `POST /v1/chat/completions` | header `X-Conversation-Id: <id>::<model>` | ui, `stream-identity.ts` |
+| `GET /v1/stream?conv_id=<id>::<model>&from=N` (reattach) | query, `encodeURIComponent` | ui, `buildStreamUrl` |
+| `DELETE /v1/stream?conv_id=…` (user Stop) | query | ui |
+| `POST /v1/streams/lookup` | JSON body `{"conversation_ids":[…]}` | ui, `lookupStreamSessions` |
+
+(The `POST /v1/chat/completions/control` request carries the *completion* id plus the model, not the
+conversation id, so it is not a fourth identity shape.)
+
+Consequence today: two tabs of the *same* conversation id on two profile prefixes hit the same
+server session. Isolating profiles would mean the gateway rewriting an identity it does not own in
+all three shapes — including the JSON body of `streams/lookup` — which contradicts the adapter's
+"do not interpret upstream content" rule and touches the byte-exact resume path. Half of it (header
+only) is actively worse than nothing: the reattach would look up an un-namespaced id and find
+nothing.
+
+And it would not even fix the visible symptom: the ui stores its replay offset per conversation id
+(`localStorage['<app>.streamResume.<conversationId>'] = {bytesReceived, model}`,
+`chat.service.ts`), which is origin-scoped and therefore shared by `/{default}/chat/` and
+`/{slot-1}/chat/`. Switching profiles mid-stream would resume at the *other* profile's byte offset
+regardless of how the server key is namespaced.
+
+Verdict: **not implemented, deliberately** (it was deferred in `agentic-state/PROGRESS.md`). A clean
+fix needs a per-profile storage key in the ui *and* gateway-side namespacing of all three shapes;
+neither is phase-1 work, and neither is possible without a ui change — which the profile design
+explicitly avoided. Revisit in phase 4 together with the shutdown-save hook.
 
 **c. The route accepts every defined profile, not the enabled subset.** `Profile::from_url_segment`
 matches the whole table (`default`, `slot-1`, `slot-2`, `slot-3`), so `/{slot-3}/…` already routes

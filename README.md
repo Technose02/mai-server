@@ -266,15 +266,21 @@ Documentation map:
 
 Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewed-areas.md).
 
-1. `localllamacppclient` (650 lines) — resumable streams, keepalive, `X-Conversation-Id` — has
-   not been reviewed; the UI's "stuck after 503" symptom lives there.
+1. `localllamacppclient` (650 lines) — partially reviewed: forwarding, keepalive wrapping, path
+   mapping and the resumable-stream identity were verified against llama.cpp `184f65360`, but the
+   error paths (a 5xx *before* headers, unregistration of a failed stream) are still unverified;
+   the UI's "stuck after 503" symptom lives there.
 2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
 4. KV persistence across model switches is **designed but not implemented**
    ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); the `/{profile}/…` routes exist and
    reach the pipeline with the right profile, but no context is written or restored yet (phases 2-3).
-5. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
+5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
+   gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
+   profile prefixes sharing one conversation id are not isolated. Deferred to phase 4
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §16b).
+6. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
 
 ## License
 
