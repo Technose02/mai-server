@@ -14,11 +14,35 @@
     "log-verbosity": 3
   },
 
+  "slots": {
+    "_comment": "one KV container per agent; -c is the TOTAL pool, so per-slot ctx = ctx-total / count",
+    "count": 4,
+    "ctx-total": 262144,
+    "serialize-requests": true,
+    "cache-idle-slots": true
+  },
+
+  "agents": {
+    "default":  { "slot": 0 },
+    "coder":    { "slot": 1 },
+    "research": { "slot": 2 },
+    "writer":   { "slot": 3 }
+  },
+
+  "persistence": {
+    "_comment": "durable tier below the RAM prompt cache; only for surviving a model unload",
+    "enabled": false,
+    "dir": "/var/lib/mai-server/kv",
+    "min-tokens": 4096,
+    "max-total-gib": 40,
+    "evict": "lru"
+  },
+
   "load": {
     "load-mode": "auto",
     "fit": "off",
-    "cache-ram-mib": 4096,
-    "cache-idle-slots": false,
+    "cache-ram-mib": 8192,
+    "cache-idle-slots": true,
     "batch-size": 512,
     "ubatch-size": 128
   },
