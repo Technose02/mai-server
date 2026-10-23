@@ -80,8 +80,17 @@ no production ports).
       per skipped config. *Accept:* 34 currently-broken configs disappear from `/v1/models`.
 - [ ] **P0.3 — fail fast.** `ensure_requested_languagemodel_is_served`: unknown/unloadable alias →
       immediate `Err` → 503 with reason. *Accept:* broken alias answers < 1 s instead of ~360 spawn attempts.
-- [ ] **P0.4 — API key off argv.** `env_handle` → `LLAMA_API_KEY` (or `--api-key-file`).
-      *Accept:* `tr '\0' '\n' < /proc/<pid>/cmdline` contains no secret.
+- [ ] **P0.4 — the API key never appears in argv or logs.**
+      The secret is currently passed as `--api-key <key>` (visible to every local user via
+      `/proc/<pid>/cmdline`) **and** the whole spawn command is logged at info level
+      (`info!("spawning llama-server with command: {:#?}", cmd)`), which prints args *and* the
+      env map verbatim.
+      Fix: (a) hand the key to the child as `LLAMA_API_KEY` via the existing `env_handle`, or
+      better as `--api-key-file` (0600) so it is in neither argv nor environ; (b) replace the
+      `{:#?}` dump with a redacted rendering (`***`) for both args and env; (c) same treatment for
+      `gw-server`'s own `--api-key` in `run_*.sh`.
+      *Accept:* (1) `tr '\0' '\n' < /proc/<pid>/cmdline` has no secret, (2) no secret in the log
+      file, (3) a request without the key still gets 401.
 - [ ] **P0.5 — env map fix** (`gw-server/src/main.rs:120`): drop `GGML_HIP_ENABLE_UNIFIED_MEMORY`,
       `GGML_VK_NODES_PER_SUBMIT`, `HIP_LAUNCH_BLOCKING`; keep `GGML_VK_VISIBLE_DEVICES`;
       `HSA_OVERRIDE_GFX_VERSION` only if the runtime does not report `gfx1151` (it does).
