@@ -226,7 +226,7 @@ because every variable that used to be set there was a no-op or harmful (see the
 
 ```bash
 cargo check --workspace --all-targets
-cargo test  --workspace --lib          # 30 unit tests (9 staticmodelconfig, 18 gw-server, 3 sd)
+cargo test  --workspace --lib          # 33 unit tests (9 staticmodelconfig, 18 gw-server, 6 inference-backends)
 cargo test  -p gw-server --test chat_ui_integration   # 25 tests, frozen-API guard
 
 # inspect what the gateway will derive from a model
