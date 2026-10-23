@@ -23,7 +23,7 @@
   "top-k": 64,
   "top-p": 0.95,
   "jinja": true,
-    "load-mode": "mlock",
+    "load-mode": "mmap",
   "spec-type": "draft-mtp",
   "spec-draft-n-max": 4
 }

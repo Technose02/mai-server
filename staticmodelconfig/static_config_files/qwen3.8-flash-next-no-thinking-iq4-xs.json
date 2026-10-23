@@ -25,5 +25,5 @@
   "presence-penalty": 1.5,
   "repeat-penalty": 1.0,
   "jinja": true,
-  "load-mode": "mlock"
+  "load-mode": "mmap"
 }

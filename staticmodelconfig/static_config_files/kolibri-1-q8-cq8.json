@@ -23,5 +23,5 @@
   "top-p": 0.97,
   "top-k": 128,
   "jinja": true,
-  "load-mode": "mlock"
+  "load-mode": "mmap"
 }

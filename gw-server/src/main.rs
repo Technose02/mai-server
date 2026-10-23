@@ -122,36 +122,70 @@ impl AcceleratorBackend {
 
         match self {
             AcceleratorBackend::RocM => {
-                // Zwingend nötig: Erzwingt den korrekten RDNA 3.5 Pfad (gfx1151)
-                environment_args.insert("HSA_OVERRIDE_GFX_VERSION".into(), "11.5.1".into());
-
-                // Erlaubt llama.cpp, den gemeinsamen Systemspeicher der APU nativ anzusprechen
-                environment_args.insert("GGML_HIP_ENABLE_UNIFIED_MEMORY".into(), "1".into());
-
-                // Verhindert Stream-Asynchronitäten beim schnellen Single-Token-Decoding
-                environment_args.insert("HIP_LAUNCH_BLOCKING".into(), "1".into());
-
-                // Der VMM-Kompromiss:
-                // Testen Sie es im ersten Durchlauf OHNE "GGML_HIP_NO_VMM".
-                // Durch das korrekte "ROCWMMA_FATTN" und den symmetrischen Q8_0-Cache ist die Speicherstruktur
-                // jetzt mathematisch sauber ausgerichtet. Sollte das Modell beim Start dennoch hängenbleiben,
-                // fügen Sie die Zeile wieder ein – mit dem neuen Compiler-Build bremst sie das Decoding nicht mehr so stark aus.
+                // Deliberately empty. Verified against llama.cpp b11829:
+                //
+                // - `HIP_LAUNCH_BLOCKING=1` was set here. It is a HIP *debug* switch that
+                //   serialises every kernel launch and does not belong in inference.
+                // - `GGML_HIP_ENABLE_UNIFIED_MEMORY` does not exist in llama.cpp. The real name
+                //   is `GGML_CUDA_ENABLE_UNIFIED_MEMORY` (compiled into libggml-hip.so), but
+                //   ggml_cuda already sets `is_uma` from `prop.integrated` on this APU, so the
+                //   flag would be a no-op. Candidate for the P3.5 measurement matrix.
+                // - `HSA_OVERRIDE_GFX_VERSION=11.5.1` is a no-op: 11.5.1 *is* gfx1151, the
+                //   runtime already reports gfx1151 and the build's only offload arch is gfx1151.
             }
             AcceleratorBackend::Vulkan => {
-                // Schaltet die interne Shader-Optimierung frei – extrem wichtig für RDNA3/3.5-APUs,
-                // da es das zeitaufwendige Zwischenspeichern (Spilling) im Grafikspeicher blockiert.
-                environment_args.insert("RADV_PERFTEST".into(), "nogttspill".into());
-
-                // Zwingt llama.cpp, die integrierte iGPU (Radeon 8060S) direkt als primäres
-                // Rechengerät anzusprechen (hilfreich, falls die CPU fälschlicherweise als Device 0 gelistet wird).
+                // Keep the iGPU as the single, explicit device.
                 environment_args.insert("GGML_VK_VISIBLE_DEVICES".into(), "0".into());
 
-                // Optimiert die Befehlswarteschlange (Queue Execution) in neueren llama.cpp-Versionen,
-                // um Latenzen bei sequenziellen Vektoroperationen (Decoding) zu minimieren.
-                environment_args.insert("GGML_VK_NODES_PER_SUBMIT".into(), "2".into());
+                // Keeps RADV from spilling allocations into GTT. Unmeasured on this GPU;
+                // A/B in P3.5.
+                environment_args.insert("RADV_PERFTEST".into(), "nogttspill".into());
+
+                // `GGML_VK_NODES_PER_SUBMIT` was set here and does not exist. The real knob is
+                // `GGML_VK_MAX_NODES_PER_SUBMIT` (default 100); the value meant here (2) would
+                // have been 50x worse.
             }
         }
         environment_args
+    }
+}
+
+const LLAMACPP_THREADS_ENV: &str = "LLAMACPP_THREADS";
+const LLAMACPP_THREADS_BATCH_ENV: &str = "LLAMACPP_THREADS_BATCH";
+
+/// Number of physical cores (SMT siblings folded) used for `--threads` / `--threads-batch`.
+/// On a unified-memory APU an over-subscribed CPU side competes with the iGPU for bandwidth.
+fn physical_core_count() -> i8 {
+    use std::collections::HashSet;
+
+    let mut siblings: HashSet<String> = HashSet::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") {
+        for entry in entries.flatten() {
+            let path = entry.path().join("topology/thread_siblings_list");
+            if let Ok(list) = std::fs::read_to_string(path) {
+                siblings.insert(list.trim().to_owned());
+            }
+        }
+    }
+
+    let logical = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .max(1);
+    let cores = if siblings.is_empty() {
+        logical
+    } else {
+        siblings.len()
+    };
+    cores.clamp(1, logical).min(i8::MAX as usize) as i8
+}
+
+fn env_thread_count(key: &str, fallback: i8) -> i8 {
+    match std::env::var(key) {
+        Ok(value) => value.parse::<i8>().unwrap_or_else(|_| {
+            panic!("invalid value for {key} in env: '{value}' (expected a thread count)")
+        }),
+        Err(_) => fallback,
     }
 }
 
@@ -275,8 +309,14 @@ async fn create_app(
 
     // init services
     let parallel_llamacpp_requests = 1_u8;
-    let number_of_llamacpp_threads = 8_i8;
-    let number_of_llamacpp_batch_threads = 32_i8;
+    // Physical cores instead of SMT siblings; env overrides keep the test instance flexible.
+    let physical_cores = physical_core_count();
+    let number_of_llamacpp_threads = env_thread_count(LLAMACPP_THREADS_ENV, physical_cores);
+    let number_of_llamacpp_batch_threads =
+        env_thread_count(LLAMACPP_THREADS_BATCH_ENV, physical_cores);
+    info!(
+        "llama.cpp threads: {number_of_llamacpp_threads} (batch {number_of_llamacpp_batch_threads}, physical cores {physical_cores})"
+    );
 
     let openai_chat_completions_service =
         OpenAiClientRequestForwardService::create_service(llamacpp_llm_client);

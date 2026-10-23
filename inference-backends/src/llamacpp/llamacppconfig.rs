@@ -3,6 +3,11 @@ use serde::{Deserialize, Serialize, de::Visitor};
 use std::{collections::HashMap, sync::Arc};
 use tokio::process::Command;
 
+/// Prompt-cache pool in host RAM when a model configuration does not set one.
+/// llama.cpp's own default is 8192 MiB, which is a hidden 8 GiB on a machine that has
+/// ~12 GiB available while a 90 GB model is resident.
+const DEFAULT_CACHE_RAM_MIB: i16 = 4096;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LlamaCppRunConfig {
     pub env_handle: Arc<HashMap<String, String>>,
@@ -326,10 +331,12 @@ impl LlamaCppConfigArgs {
             cmd.arg(n_gpu_layers.to_string());
         }
 
-        if let Some(load_mode) = self.load_mode {
-            cmd.arg("--load-mode");
-            cmd.arg(load_mode.as_ref());
-        }
+        // Load mode: explicit mmap. `auto` is not usable on this class of hardware - every
+        // backend reports `mmap_support = false` for an integrated GPU (ggml-vulkan.cpp:15416,
+        // ggml-cuda.cu:5524), so `auto` silently resolves to "read into buffers". `mlock`
+        // additionally pins those buffers, which the kernel can then never reclaim.
+        cmd.arg("--load-mode");
+        cmd.arg(self.load_mode.unwrap_or(LoadMode::Mmap).as_ref());
 
         if self.jinja {
             cmd.arg("--jinja");
@@ -357,9 +364,18 @@ impl LlamaCppConfigArgs {
             cmd.arg(Into::<String>::into(flash_attn.clone()));
         }
 
-        if let Some(fit) = &self.fit {
-            cmd.arg("--fit");
-            cmd.arg(Into::<String>::into(fit.clone()));
+        // `--fit` is inert as soon as n_gpu_layers is set (common/fit.cpp aborts), so state that
+        // explicitly instead of relying on a default that upstream may change.
+        match (&self.fit, self.n_gpu_layers) {
+            (Some(fit), _) => {
+                cmd.arg("--fit");
+                cmd.arg(Into::<String>::into(fit.clone()));
+            }
+            (None, Some(_)) => {
+                cmd.arg("--fit");
+                cmd.arg("off");
+            }
+            (None, None) => {}
         }
 
         if let Some(batch_size) = self.batch_size {
@@ -382,10 +398,8 @@ impl LlamaCppConfigArgs {
             cmd.arg(cache_type_k);
         }
 
-        if let Some(cache_ram) = &self.cache_ram {
-            cmd.arg("--cache-ram");
-            cmd.arg(cache_ram.to_string());
-        }
+        cmd.arg("--cache-ram");
+        cmd.arg(self.cache_ram.unwrap_or(DEFAULT_CACHE_RAM_MIB).to_string());
 
         if let Some(cache_reuse) = &self.cache_reuse {
             cmd.arg("--cache-reuse");

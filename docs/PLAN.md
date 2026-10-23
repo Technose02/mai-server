@@ -3,16 +3,15 @@
 Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measurements) ·
 `docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files).
 
-Branch: `review/llamacpp-runtime-audit`. **Status: planning final — P0 implementation starting now.**
+Branch: `review/llamacpp-runtime-audit`. **Status: P0 implemented and compiling; P1 next.**
 
 ```
-DONE      audit, agent/group/slot design, target file shape, this plan
-NEXT      P0.1  load-mode mmap everywhere (was mlock)      -> memory headroom
-          P0.2  --fit off written out next to -ngl
-          P0.3  threads <= 16, explicit --cache-ram 4096
-          P0.4  backend parity in environment_args()
-          then  cargo check + commit; P1.1 (agents/*.json schema) after review
-BLOCKED   P2 end-to-end save/restore and all of P3 need one maintenance window
+DONE      audit · agent/group/slot design · target file shape · plan
+DONE P0   load-mode mmap (90 configs + code default) · --fit off written out
+          · threads = physical cores (16) · --cache-ram 4096 · backend env parity
+NEXT P1.1 agents/*.json schema + dual-read loader      -> kills the reload storm
+TODO      P0 acceptance (VmLck ~0, MemAvailable +20 GiB) needs one restart
+BLOCKED   P2 end-to-end save/restore and all of P3 need a maintenance window
 ```
 
 ---
@@ -87,24 +86,22 @@ the only routing key.
 
 ### P0 — runtime settings that matter now (G3 + G4, tiny, no schema change)
 
-- [ ] **P0.1 — `--load-mode mmap`** everywhere instead of `mlock`, and instead of `auto` (which
+- [x] **P0.1 — `--load-mode mmap`** everywhere instead of `mlock`, and instead of `auto` (which
       resolves to non-mmap on an iGPU). Model pages become file-backed and reclaimable.
-      *Accept:* `VmLck` ≈ 0 for the model, `MemAvailable` rises by ~20 GiB.
-- [ ] **P0.2 — `--fit off` written explicitly** next to the existing `-ngl`. *Accept:* arg dump
-      shows the intent; no behaviour change.
-- [ ] **P0.3 — `--threads` / `--threads-batch` ≤ 16** (was 8 / 32) and `--cache-ram` set
-      explicitly (default 8192 is a hidden 8 GiB). *Accept:* cmdline matches host policy.
-- [ ] **P0.4 — backend parity in `environment_args()`** (one function, both arms):
-      *Vulkan*: keep `GGML_VK_VISIBLE_DEVICES=0`; delete the dead `GGML_VK_NODES_PER_SUBMIT`
-      (real knob is `GGML_VK_MAX_NODES_PER_SUBMIT`, default 100 — the attempted value `2` would
-      have been 50× worse); A/B `RADV_PERFTEST=nogttspill` in P3.5.
-      *ROCm*: remove `HIP_LAUNCH_BLOCKING=1` (debug flag — it serialises every kernel launch),
-      replace `GGML_HIP_ENABLE_UNIFIED_MEMORY` with the real `GGML_CUDA_ENABLE_UNIFIED_MEMORY`
-      (verified present in `libggml-hip.so`), drop `HSA_OVERRIDE_GFX_VERSION` (the runtime already
-      reports `gfx1151`; the build's only offload arch is `gfx1151`). For the P3.5 matrix:
-      `GGML_CUDA_ENABLE_UNIFIED_MEMORY`, `GGML_CUDA_NO_PINNED`, `GGML_CUDA_REGISTER_HOST`.
-      *Accept:* env dump holds only names that exist in b11829; a 4 k request succeeds on both
-      backends; ROCm is not slower than before the change.
+      90 configs rewritten, code default for the 39 that set nothing.
+      *Accept (pending one restart):* `VmLck` ≈ 0 for the model, `MemAvailable` +~20 GiB.
+- [x] **P0.2 — `--fit off` written explicitly** when `-ngl` is set. *Accept:* arg dump shows the
+      intent; no behaviour change.
+- [x] **P0.3 — threads from physical cores** (16 here, was 8/32; `LLAMACPP_THREADS`,
+      `LLAMACPP_THREADS_BATCH` override) and `--cache-ram` always emitted, default 4096 MiB
+      (upstream default was a hidden 8192).
+- [x] **P0.4 — backend parity in `environment_args()`.** Vulkan: dead `GGML_VK_NODES_PER_SUBMIT`
+      removed, `GGML_VK_VISIBLE_DEVICES` + `RADV_PERFTEST` kept. ROCm: `HIP_LAUNCH_BLOCKING`
+      removed, `HSA_OVERRIDE_GFX_VERSION` removed (no-op), `GGML_HIP_ENABLE_UNIFIED_MEMORY`
+      removed. *Deviation from the earlier wording:* the unified-memory flag was **dropped**, not
+      renamed — ggml_cuda already derives `is_uma` from `prop.integrated` on this APU, so setting
+      `GGML_CUDA_ENABLE_UNIFIED_MEMORY` would be a no-op; it stays in the P3.5 matrix together
+      with `GGML_CUDA_NO_PINNED` / `GGML_CUDA_REGISTER_HOST`.
 
 P0 requires one restart, at the operator's convenience. It is not a window: no measurement needed.
 
