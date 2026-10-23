@@ -943,6 +943,57 @@ async fn stateless_routes_are_unaffected_and_the_removed_agent_surface_stays_gon
     assert_eq!(app.captures()[0].method, "API POST");
 }
 
+#[tokio::test]
+async fn unmatched_paths_answer_404_and_are_logged() {
+    // a warn line is the whole point of the fallback: it is what reveals a
+    // root-absolute ui call (or a mistyped profile) that no route claims
+    #[derive(Clone)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let writer = Capture(log.clone());
+
+    // a *global* subscriber, not `set_default`: `tracing` caches a callsite as
+    // disabled when the first evaluation sees no subscriber, and other tests in
+    // this binary reach `unmatched_route` before this one. `set_global_default`
+    // rebuilds that cache; the warning level keeps the captured output small.
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(move || {
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
+
+    let app = TestApp::new(Some(TEST_KEY), true);
+    for uri in ["/nope", "/slot-1/nope", "/agent/x/v1/models"] {
+        let response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    // nothing was forwarded to the backend for any of them
+    assert!(app.captures().is_empty());
+
+    let logged = String::from_utf8_lossy(&log.lock().unwrap()).to_string();
+    for uri in ["/nope", "/slot-1/nope", "/agent/x/v1/models"] {
+        assert!(
+            logged.contains(&format!("GET {uri}")),
+            "no warn line for {uri}, captured: {logged}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // end-to-end forwarding against a loopback mock-upstream (real sockets,
 // OS-assigned ephemeral ports only) — proves path mapping and keepalive

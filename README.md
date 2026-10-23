@@ -225,6 +225,10 @@ because every variable that used to be set there was a no-op or harmful (see the
   (`draft-mtp`) accepts more draft tokens when the sampler is deterministic: measured draft
   acceptance 0.44 at `temperature 1.0` vs 0.60 at `0.0`. GPU-bound decode is otherwise
   identical across `mlock`/`mmap` and 8/32 vs 16/16 threads.
+* **Every unmatched path is logged.** A request no route claims is still answered `404`, but with
+  a `warn` line naming method and path. With the profile in the URL, the failure that matters is a
+  root-absolute UI call escaping its `/{profile}/chat/` prefix — that would silently fall back to
+  the stateless `default` routes, so it has to be visible in the log.
 * **Leftover backends are reaped at startup.** A gateway killed by a signal leaves its children
   behind (they hold the ports and the GTT pool); the next start kills any `llama-server` that
   uses its own binary *and* one of its own ports, and refuses to start on a port that is still
@@ -241,7 +245,7 @@ because every variable that used to be set there was a no-op or harmful (see the
 ```bash
 cargo check --workspace --all-targets
 cargo test  --workspace --lib          # 39 unit tests (9 staticmodelconfig, 24 gw-server, 6 inference-backends)
-cargo test  -p gw-server --test chat_ui_integration   # 29 tests, frozen-API + profile-routing guard
+cargo test  -p gw-server --test chat_ui_integration   # 30 tests, frozen-API + profile-routing guard
 
 # inspect what the gateway will derive from a model
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf

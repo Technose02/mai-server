@@ -125,6 +125,24 @@ pub fn create_router(
         .merge(chat_ui_open_aliases)
         .merge(chat_ui_secured_aliases)
         .merge(profile_routes)
+        .fallback(unmatched_route)
+}
+
+/// Anything no route claims.
+///
+/// The answer stays a bare `404`, but it is logged: with the profile in the url
+/// path, a root-absolute call from the ui (the one thing the document-relative
+/// ui contract does not survive) or a mistyped profile segment is exactly the
+/// failure worth seeing, and axum's silent default would hide it.
+///
+/// Requests *under* `/chat/…` never reach this - the ui catch-all claims them.
+async fn unmatched_route(request: Request) -> StatusCode {
+    warn!(
+        "unmatched {} {} -> 404",
+        request.method(),
+        request.uri().path()
+    );
+    StatusCode::NOT_FOUND
 }
 
 /// `/chat` must be redirected to `/chat/`: the ui is a single-page app whose
