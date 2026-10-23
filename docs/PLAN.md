@@ -11,7 +11,8 @@ DONE P0   load-mode mmap · --fit off · threads = physical cores · --cache-ram
 DONE      P0 acceptance measured on a free machine (see §4.1)
 DONE P1.1 agents/*.json schema, GGUF-derived metadata, dual-read loader (+6 tests)
 DONE P1.2/1.4 process identity = group key; sampling/template applied per request (+3 tests)
-NEXT P1.3 additive agent routes (/agent/{agent} + GET /agents); existing API untouched
+DONE P1.3a additive agent routes live; existing API untouched (25 integration tests)
+NEXT P1.3b agents/ directory (3 files) + GET /agents; /v1/models stays byte-identical
 BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```
 
@@ -175,15 +176,19 @@ What the control run settles:
       (one backend per gateway run, selected by `--rocm`/`--vulkan`). Unloadable agents are
       already rejected in the P1.1 loader, so there is no advertise/spawn loop.
       *Accept:* two configs that differ only in alias/sampling compare equal (unit-tested).
-- [ ] **P1.3 — additive agent routing.** Start with three configured agents (count is config, not
-      code). New routes: `POST /agent/{agent}/v1/chat/completions` and `GET /agents` for
-      discovery. The handler resolves the agent's fixed configuration, applies its
-      `request-defaults`, and serves it through the **same** LLM controller — so it stops the
-      currently running language model exactly like a model switch does. At most one LLM process,
-      always. **Nothing existing is removed**: `/chat/v1/…`, `/api/{n_parallel}/…`, `/model`,
-      `/stop`, the ctx-suffixed aliases and the `/v1/models` payload stay byte-compatible.
-      *Accept:* the existing integration test passes unchanged; an agent request works from a cold
-      gateway; agent → legacy → agent switches at most once per switch and never runs two LLMs.
+- [x] **P1.3a — additive agent routes.** `POST /agent/{agent}/v1/chat/completions` and
+      `/agent/{agent}/v1/{*path}` are live. The handler pins the agent's model, strips a `/model …`
+      command from the prompt (it must not reach the model), applies the agent's
+      `request-defaults`, and answers **404** for an unknown agent without touching any process.
+      Resolution goes through the same LLM controller as the legacy routes, so an agent request
+      stops the running model exactly like a model switch and there is never a second LLM.
+      *Verified:* 25 integration tests pass — the 23 pre-existing ones unchanged (frozen surface)
+      plus two new ones (agent pins + injects; unknown agent → 404, no capture, no ensure).
+      Any name the loader knows already works as an agent today (`agent == alias` for legacy files).
+- [ ] **P1.3b — agent directory + discovery.** A dedicated `agents/` directory (three files to
+      start, count is config) loaded *in addition* to `static_config_files/`, so the agent
+      definitions never change `/v1/models`; plus `GET /agents` for discovery. Legacy configs stay
+      resolvable as agents by their alias.
 - [x] **P1.4 — sampling/template out of the process identity.** `apply_request_defaults()` fills
       `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty`, `seed`,
       `chat_template_kwargs` and `reasoning_effort` into the payload only where the client sent
