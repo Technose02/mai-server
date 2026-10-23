@@ -151,13 +151,17 @@ Agents are added beside it, never instead of it.
 
 | surface | status |
 | --- | --- |
-| `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | frozen |
-| `POST /api/{n_parallel}/v1/{*path}`, `POST /api/v1/{*path}` | frozen |
-| `GET /v1/models` (chat-ui alias) | frozen |
-| `/model <name>` and `/stop` prompt commands | frozen |
-| `POST /agent/{agent}/v1/chat/completions` | **new, additive** |
-| `ANY /agent/{agent}/v1/{*path}` | **new, additive** |
-| admin: `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the agent policy (see gaps) |
+| `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | unchanged, profile `default` |
+| `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
+| `GET /v1/models` (chat-ui alias) | unchanged |
+| `/model <name>` and `/stop` prompt commands | unchanged |
+| `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **new**: same API, profile-scoped (`default`, `slot-1`, `slot-2`) |
+| `POST /api/{n_parallel}/…` | **removed** (never used) |
+| `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps) |
+
+Each profile has its own persisted KV cache: switching profile restores that profile's context,
+switching model keeps one blob per `(profile, model configuration)`. Design:
+[`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md).
 
 An unknown agent is answered with `404` without touching any process. A request for a model
 that cannot be resolved is answered with `503`.
@@ -262,7 +266,9 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
 2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
-4. KV persistence across process restarts (P2) is designed but not implemented.
+4. KV persistence across model switches is **designed but not implemented**
+   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); until then a `/{profile}/` prefix is
+   accepted and tracked, but no context is written or restored.
 5. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
 
 ## License

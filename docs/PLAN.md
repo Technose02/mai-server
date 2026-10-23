@@ -15,8 +15,10 @@ DONE P1.3a additive agent routes live; existing API untouched (25 integration te
 DONE P1.1b 34 deprecated configs deleted (model/mmproj path gone): 129 -> 95 files, 0 unusable
 DONE P1.1c 95 configs migrated to the nested schema; legacy reader still supported
 DONE      docs: new README, crate/module rustdoc, docs/unreviewed-areas.md
-NEXT P1.3b agents/ directory (3 files) + GET /agents; /v1/models stays byte-identical
-BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
+DONE      P1.1b 34 deprecated configs deleted · P1.1c 95 configs migrated to the nested schema
+DONE      design: docs/kv-cache-profiles.md (complete, implementation not started)
+NEXT      P1.4 (kv-profiles) phase 1: profiles + routing, no persistence yet
+DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 
 ---
@@ -79,8 +81,13 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D14 | Scope filter (§1) governs; side findings stay in the audit doc, not in this plan | keeps the rework small and reviewable |
 | D15 | Group hash **excludes** the backend; the process key includes it; **KV blobs are backend-neutral** | flipping the backend then costs a reload but keeps every agent's context; the blob records the backend as advisory metadata only |
 | D16 | Both build dirs must come from the same commit | aligned today (`11829 / 184f65360`); the manifest's `llama-build` check must never pass across drifted binaries |
-| D17 | **The existing HTTP API is frozen; agents are additive** | the chat UI depends on `/chat/v1/…`, `/api/{n_parallel}/…`, `/model` + `/stop`, the ctx-suffixed aliases and the `/v1/models` payload. Agents get new routes only; nothing is removed or renamed |
+| D17 | ~~The existing HTTP API is frozen; agents are additive~~ **superseded by D23** | the operator accepted the URL change: the profile moves into the path, `/api/{n_parallel}/…` and `/agent/…` disappear. `/chat`, `/api/v1/…`, `/model`, `/stop`, the ctx-suffixed aliases and the `/v1/models` payload stay |
 | D18 | Agents share the **single** language-model controller | invariant: at most one LLM process. An agent request stops the running model exactly like a model switch does today |
+| D23 | **A profile is a persisted KV identity carried in the URL path** (`/{profile}/chat/…`, `/{profile}/api/v1/…`); stateless paths mean `default` | the operator's model: one instance, model still chosen by alias, the *only* new information is which KV cache to save to / restore from |
+| D24 | **Profiles never affect the process identity**; a profile change with an unchanged model is an in-process `save` + `restore` via `POST /slots`, not a restart | llama.cpp can swap a slot's KV at runtime, so switching agent context must not cost a 60 s model load |
+| D25 | **One blob per (profile, config)**, file name `<stem>__<fnv1a(config)>.slot`; filename never contains URL input | returning to an earlier model restores its context; a changed ctx/KV type is a different KV shape and must not share a file |
+| D26 | **Manifest is the only compatibility gate**; manifest-first write protocol; mismatch → delete, never restore | upstream validates only magic+version and `GGML_ASSERT` is compiled out in Release |
+| D27 | **Bounded disk**: 64 GiB budget, LRU by last use, 6-day age sweep from *last use*, min 2048 tokens, dirty-flag skip, `flock` against a second instance | caches are large (up to ~16 GiB at full context) and experiments must not accumulate forever; see docs/kv-cache-profiles.md §12-13 |
 | D19 | **The ctx suffix in the alias is the transport for the context size** — kept, not removed | that is what the alias is for: `…-max`, `…-32768`, bare name. The agent's `runtime.ctx-size` is the *upper bound*; a suffix may ask for less, never more, and a bare name means the configured maximum. Reload on a ctx change is inherent (KV is allocated at process start) |
 | D21 | **Reap orphaned backends at startup + refuse a busy port explicitly** | `kill_on_drop` never runs on `SIGTERM`, so a stopped gateway leaves `llama-server` children holding ports and GTT. Orphans are re-parented to `systemd --user`, not PID 1 |
 | D22 | **Decode speed is reported together with its sampling** | MTP draft acceptance depends on the sampler: 0.60 at `temp 0.0` vs 0.44 at `1.0` (22.2 vs 18.7 t/s) |
@@ -101,13 +108,15 @@ additional `/agent/{agent}/v1/…` routes; **every existing route keeps its curr
 
 | surface | status |
 | --- | --- |
-| `/chat/v1/chat/completions`, `/chat/v1/models`, `/chat/v1/{*path}` | **unchanged** |
-| `/api/{n_parallel}/v1/{*path}` | **unchanged** (still selects the parallel value as today) |
+| `/chat/v1/chat/completions`, `/chat/v1/models`, `/chat/v1/{*path}` | **unchanged** (bound to the `default` profile) |
+| `/api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | **unchanged** (bound to the `default` profile) |
+| `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **new**: same routers, profile-scoped (3 profiles to start, list in `docs/kv-cache-profiles.md` §5) |
 | `/model <name>` and `/stop` prompt commands | **unchanged** |
 | ctx-suffixed aliases (`-min … -max`, `-<digits>`) | **still accepted and still select the process ctx**, bounded by the agent's configured maximum |
 | `/v1/models` payload | **unchanged shape and content** |
-| `/agent/{agent}/v1/chat/completions`, `GET /agents` | **new, additive** |
-| at most one language-model process | unchanged invariant, enforced by the one shared LLM controller |
+| `/api/{n_parallel}/…` | **removed** (never used; it mutated `--parallel`, i.e. it restarted the model) |
+| `/agent/{agent}/…` | **removed** (superseded by the profile paths) |
+| at most one language-model process | unchanged invariant, one slot (`--parallel 1`, `id_slot = 0`) |
 
 Consequences for the implementation:
 

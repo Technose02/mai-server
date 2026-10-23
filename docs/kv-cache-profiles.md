@@ -1,0 +1,377 @@
+# KV-cache profiles — complete design and implementation plan
+
+Status: **agreed with the operator, implementation not started.**
+This document is written to be sufficient on its own: a fresh session must be able to
+implement it without re-deriving any decision.
+
+Supersedes: the agent/group/slot design (`docs/kv-persistence-and-agents.md`) and the
+"frozen API" decision D17 in `docs/PLAN.md` — the operator explicitly accepted the URL change
+described here.
+
+---
+
+## 1. Goal
+
+Today exactly one `llama-server` runs (or none). A request names a model alias, the gateway
+resolves it to a configuration, forwards if that configuration is running, otherwise stops the
+process and starts the requested one. **The conversation context is lost on every switch.**
+
+Add one piece of information — a **profile** — carried in the URL path, which selects a
+**persisted KV cache** on disk:
+
+* switching away from a configuration saves that profile's context;
+* starting a configuration restores the context of the requesting profile;
+* profiles are per *(profile, configuration)*, so returning to an earlier model brings its
+  context back instead of starting blank.
+
+Nothing else about model handling changes: the model still comes from the alias, still one
+process at a time, no slots, no concurrency.
+
+## 2. Vocabulary
+
+| term | meaning |
+| --- | --- |
+| **profile** | a named KV-cache identity, taken from the URL: `default`, `slot-1`, `slot-2`, … It is *not* a model, *not* a llama.cpp slot, and never influences which process is started |
+| **config key** | stable hash identifying the *shape* of a running configuration (model + ctx + KV types + flash-attn). One profile has one file per config key |
+| **manifest** | JSON sidecar describing the blob: build, model path/size/mtime, ctx, KV types, flash-attn, `n_tokens`, `last_used_at`, profile name (advisory) |
+| **blob** | the slot file llama.cpp writes (`llama_state_seq_save_file`) |
+| **dirty** | the running slot received at least one request since its last save |
+
+## 3. Invariants
+
+1. **At most one `llama-server`.** Unchanged. `--parallel 1`, `id_slot = 0` always.
+2. **A profile never changes which model is served.** Model selection stays alias-driven.
+3. **No URL-derived string ever reaches a filesystem path.** URL name → const variant → const
+   file stem. Filenames are code-generated.
+4. **KV handling never fails a request.** Every KV step is best-effort and logged; a request fails
+   only if the model cannot be served.
+5. **No wall-clock timeouts** on model load, save or restore (project rule from PLAN D20).
+6. **Deleted surface:** `/agent/{agent}/…` and `/api/{n_parallel}/…` (never used).
+
+## 4. Routing
+
+Per enabled profile `P`:
+
+```
+/{P}/chat/{*path}        → the existing chat-ui router, with profile = P
+/{P}/api/v1/{*path}      → the existing OpenAI router, with profile = P
+```
+
+Unchanged and still working (mapped to `Profile::Default`):
+
+```
+/chat, /chat/{*path}                 (the proxied llama.cpp UI)
+/v1/models, /health, /v1/health, /build.json, /_app/version.json, /sw.js
+/api/v1/chat/completions, /api/v1/embeddings, /api/v1/{*path}
+/models, /models/{*path}, /tools, /cors-proxy, /props
+```
+
+Implementation: build the existing routers once per profile and `nest` them:
+
+```rust
+for profile in profiles.enabled() {
+    router = router.nest(&format!("/{profile}"), profile_router(profile, ctx.clone()));
+}
+router = router.merge(profile_router(Profile::Default, ctx));   // stateless legacy paths
+```
+
+* States are a fixed list → no wildcard segment, no shadowing of `/admin`, `/v1`, `/api`, `/chat`.
+* Unknown first segment falls through to the existing routes → today's 404.
+* The UI is document-relative (verified: every UI call in the log is under `/chat/…`, and the
+  gateway never rewrites HTML), so `/{P}/chat/` works without any UI change. Residual risk: a
+  root-absolute UI call would land on the stateless routes = `Default`. Log unmatched root paths
+  at `warn` for the first session to detect it.
+* **Resumable streams** (`X-Conversation-Id`): the stream registry key becomes
+  `(profile, conversation_id)` so two profiles cannot collide.
+
+## 5. Profiles (the closed set)
+
+```rust
+// gw-server/src/domain/profile.rs
+pub struct ProfileDef {
+    pub url_name: &'static str,   // what the URL carries
+    pub file_stem: &'static str,  // what the filesystem sees — constant, never user input
+    pub index: u8,                // ordering / reporting
+}
+
+pub const PROFILES: &[ProfileDef] = &[
+    ProfileDef { url_name: "default", file_stem: "p0", index: 0 },
+    ProfileDef { url_name: "slot-1",  file_stem: "p1", index: 1 },
+    ProfileDef { url_name: "slot-2",  file_stem: "p2", index: 2 },
+    ProfileDef { url_name: "slot-3",  file_stem: "p3", index: 3 }, // enabled later, no other code change
+];
+```
+
+* `Profile::from_url_segment(&str) -> Option<Profile>`: exact match against `url_name` only.
+  Unknown → `None` → `404` (no echo of the input into a path or a message that could be parsed).
+* How many are *enabled* is a CLI/env setting (`--kv-cache-profiles 3`), first N of the table.
+* Adding a profile = one line in the table; enabling it = the flag.
+
+## 6. Config key
+
+```
+key = fnv1a64(
+    canonical(model_path) \0 ctx_size \0 cache_type_k \0 cache_type_v \0 flash_attn
+).to_hex()            // 16 lowercase hex chars
+```
+
+* Deliberately **excluded**: llama.cpp build, model file size/mtime, mmproj, sampling, threads.
+  Those belong to the manifest: if they differ, the file is stale *for the same key* and is
+  deleted, instead of breeding one file per build.
+* Use `fnv` (already in the dependency graph) — **not** `DefaultHasher` (unstable across Rust
+  versions; a toolchain update must not orphan every cache).
+* `ctx_size` = the effective value the process is started with (`LoadedAgent::ctx_for`), so a
+  `-min`/`-max` alias yields its own cache. That is intended: a 32 k context and a 262 k context
+  are different KV shapes.
+
+## 7. Files on disk
+
+```
+<kv-cache-persistence-location>/          # default: <dir of the gw-server executable>/persisted_kv_caches/
+  .lock                                   # flock: one persistence owner per directory
+  p0__3f9a1c77bd2e4a01.slot               # blob, profile default, config 3f9a…
+  p0__3f9a1c77bd2e4a01.manifest.json      # sidecar
+  p1__3f9a1c77bd2e4a01.slot               # same config, other profile
+  p2__b71c0d55aa19e342.slot               # other config (e.g. other ctx or KV type)
+```
+
+* Name = `<file_stem>__<key>.slot` / `.manifest.json`; length well under 255; satisfies
+  `fs_validate_filename` (no separators, no `..`, no trailing dot).
+* `--slot-save-path` is passed to the child as the **absolute** directory (llama.cpp rejects a
+  non-existent one and appends the separator itself).
+* The gateway never passes a filename derived from the URL; only `format!("{}__{}.slot", stem, key)`.
+
+## 8. Manifest
+
+```jsonc
+{
+  "format": 1,
+  "llama_build": "b11829-184f65360",
+  "config_key": "3f9a1c77bd2e4a01",
+  "profile": "default",            // advisory only
+  "model_path": "…/UD-IQ4_XS-00001-of-00003.gguf",
+  "model_bytes": 93682584224,
+  "model_mtime_ns": 1756425600000000000,
+  "ctx_size": 262144,
+  "cache_type_k": "q8_0",
+  "cache_type_v": "q8_0",
+  "flash_attn": "on",
+  "n_tokens": 11842,
+  "saved_at": "2026-10-23T05:12:00Z",
+  "last_used_at": "2026-10-24T09:31:11Z"
+}
+```
+
+Restore is allowed only if `format`, `llama_build`, `config_key`, `model_path`, `model_bytes`,
+`model_mtime_ns`, `ctx_size`, `cache_type_k/v`, `flash_attn` **all** match the configuration
+being started. Upstream validates only magic+version and `GGML_ASSERT` is compiled out in
+Release, so this check is mandatory.
+
+**Write protocol** (a crash must never leave a restorable-looking file):
+
+1. delete `X.manifest.json` (so a half-written blob has no manifest);
+2. `POST /slots?id_slot=0&action=save` with `{"filename":"X.slot"}` (awaited, no timeout; llama.cpp
+   defers until the slot is idle);
+3. stat the blob; write the manifest to `X.manifest.json.tmp` then `rename` it into place;
+4. clear the dirty flag; update in-memory accounting.
+
+## 9. Activation algorithm
+
+Called from the request path, before forwarding (`ensure_requested_languagemodel_is_served`):
+
+```
+ensure_served(profile, model_alias):
+    wanted = run_config(model_alias)                      // unchanged
+    running = controller.state()
+
+    case running is Running(cfg) and cfg == wanted:
+        if current_profile == Some(profile): return Ok(())          # nothing to do
+        save_kv(current_profile, cfg)                                # best effort
+        restore_kv(profile, cfg)                                     # best effort
+        current_profile = Some(profile)
+        return Ok(())
+
+    otherwise (no process / different config / starting / stopping):
+        save_kv(current_profile, last_known_cfg)          # BEFORE stop, uses the running config
+        wait_until_served(wanted)?                        # existing loop: stop→start→wait, no timeout
+        restore_kv(profile, wanted)
+        current_profile = Some(profile)
+        return Ok(())
+```
+
+* `save_kv` is a no-op when persistence is disabled, when `current_profile` is `None`, when the
+  slot is not dirty, or when `n_tokens < --kv-cache-min-tokens`.
+* `n_tokens` is read with `GET /slots` (returns `n_past` per slot) right before deciding.
+* `restore_kv` is a no-op when persistence is disabled or no blob exists; on manifest mismatch it
+  logs and deletes blob+manifest, then continues empty.
+* `current_profile` and `last_known_cfg` live next to the process state in `DefaultModelsService`
+  (mutex/RwLock). `last_known_cfg` is needed because after a stop the state no longer carries it.
+* A profile switch with an unchanged config performs **no restart** — that is the whole point.
+
+## 10. CLI and environment
+
+| flag | env | default | meaning |
+| --- | --- | --- | --- |
+| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<exe dir>/persisted_kv_caches/` | where blobs live; `none` disables persistence entirely |
+| `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | total budget (effective = `min(N, avail − reserve)`) |
+| `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | startup sweep: delete unused entries older than N days |
+| `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | do not persist contexts shorter than this |
+| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many entries of `PROFILES` are enabled |
+
+Reserve: 10 GiB or 2 % of the filesystem, whichever is larger.
+
+Path resolution: `std::env::current_exe()` → parent → join default value → `create_dir_all` →
+`canonicalize`. A relative `--kv-cache-persistence-location` resolves against the **executable's
+directory**, not the cwd and not llama.cpp's execdir.
+
+Note for the operator: with this repo layout the default lands in `target/release/…`, which
+`cargo clean` removes and which a test instance would share with production. The `run_*.sh`
+profiles should set an explicit absolute path.
+
+## 11. Startup sequence (`gw-server/src/main.rs`)
+
+```
+1. parse flags/env
+2. if location != none:
+     resolve + create directory
+     flock(.lock) exclusive, non-blocking
+         held → warn "another instance uses this cache directory", disable persistence for this run
+     statvfs → log: path, mount type, total/available, usage %
+         f_type == TMPFS_MAGIC or OVERLAYFS → warn "not persistent across reboots"
+     sweep (rule set in §12) → log: deleted N files (M MiB), remaining K files / S MiB, per profile
+     log effective policy: location, budget (max / avail-bound), reserve, max-age, min-tokens, profiles
+3. create controllers, passing slot_save_path = Some(abs path) when persistence is enabled
+4. create DefaultModelsService with the KV policy + profile state
+5. build the router (per-profile nests + stateless default)
+```
+
+## 12. Startup sweep rules
+
+For every `*.slot` in the directory:
+
+| condition | action |
+| --- | --- |
+| manifest missing, unparseable, or `format` unknown | delete blob (+ manifest) |
+| `llama_build` ≠ current build | delete (never restorable) |
+| `model_path` missing on disk, or size/mtime differ from the manifest | delete (weights changed) |
+| `config_key` not consistent with the manifest's own fields | delete (corrupt) |
+| effective age (max(blob mtime, `last_used_at`)) > `--kv-cache-max-age-days` | delete |
+| manifest without blob | delete |
+
+Never delete anything while a backend is running (this runs before the first spawn). Log one line
+per deletion at `info`, a summary at the end.
+
+## 13. Budget, eviction and the dirty flag
+
+* **Dirty tracking**: a flag per `(profile, config_key)` that starts `false`, is set when a chat
+  request is forwarded to the slot, and cleared on a successful save. A clean slot is never
+  written — this is the main protection against SSD wear (a full-context `swift15` blob is ~16 GiB;
+  rewriting it on every switch for nothing is the failure mode to avoid).
+* **Before a save**: if `avail − reserve < 1 GiB`, skip the save with a warning.
+* **After a save**: compute directory total (stat all blobs). While total > effective budget,
+  delete the entry with the oldest `last_used_at` **excluding the file just written**; log each
+  eviction with profile, `n_tokens`, age and size.
+* **On restore**: refresh `last_used_at` in the manifest (atomic rewrite) so the age rule measures
+  *use*, not creation. Age fallback = blob mtime.
+* Accounting lives in memory after the startup scan; the filesystem is the source of truth and is
+  re-scanned lazily if a file operation fails unexpectedly.
+
+## 14. `/stop`, shutdown, crash
+
+* `/stop` (prompt command): save the current profile first, then stop. Otherwise a manual stop
+  silently drops the context.
+* Graceful shutdown: install a signal handler (SIGTERM/SIGINT) that saves the current profile,
+  then stops the child. If that is not implemented in v1, log at startup that a hard stop loses
+  the last context.
+* Crash: nothing to do — the manifest-first protocol guarantees the half-written blob is
+  discarded by the next sweep. Orphaned *processes* are handled by `reap_orphaned_backends`.
+
+## 15. Error handling matrix
+
+| situation | behaviour |
+| --- | --- |
+| persistence disabled / `none` | no `--slot-save-path`, no save/restore, no directory, requests work as today |
+| no blob for the profile | nothing to restore, request proceeds with an empty slot |
+| blob valid | restore; on success refresh `last_used_at` |
+| manifest mismatch | log, delete blob+manifest, proceed empty |
+| restore fails (llama.cpp error) | log, proceed empty |
+| save fails (disk full, llama error) | log, keep the old file state, request unaffected |
+| lock held | warn once, persistence disabled for this run |
+| directory not creatable | warn, persistence disabled for this run |
+| `GET /slots` unavailable | skip the save (cannot know `n_tokens`), log once |
+
+## 16. Files to touch
+
+| file | change |
+| --- | --- |
+| `gw-server/src/domain/profile.rs` *(new)* | `ProfileDef`, `PROFILES`, `Profile` handle, `from_url_segment`, `file_stem`, enabled-subset helper |
+| `gw-server/src/domain/model/kvcache.rs` *(new)* | `KvCachePolicy` (budget/age/min-tokens), `Manifest` (serde), `config_key()`, pure `evict_candidates()`, `should_persist(n_tokens, dirty)` |
+| `gw-server/src/domain/ports/mod.rs` | `KvCacheStoreOutPort { save, restore, refresh_last_used, report }`; `ensure_*` methods gain a `Profile` parameter |
+| `gw-server/src/infrastructure/adapter/kvcachestore.rs` *(new)* | dir resolution, `flock`, `statvfs`, startup sweep, save/restore via HTTP, atomic manifest write, accounting + eviction |
+| `gw-server/src/infrastructure/adapter/kvslotclient.rs` *(new)* | minimal hyper client for `GET /slots`, `POST /slots?id_slot=0&action=save\|restore` with the API key |
+| `inference-backends/src/llamacpp/mod.rs` | `LlamaCppBackend.slot_save_path: Option<String>`; emit `--slot-save-path` when `Some` |
+| `gw-server/src/domain/service/defaultmodelsservice.rs` | `current_profile`, `last_known_cfg`, dirty flags; orchestration from §9; drop `llamacpp_parallel_processings` (parallel is a constant 1 now that `/api/{n_parallel}` is gone) |
+| `gw-server/src/application/openairouter.rs` | per-profile nests; stateless router bound to `Default`; remove `/agent/…`, `/api/{n_parallel}/…`, `forced_agent`; stream registry key + profile; `warn` on unmatched root paths |
+| `gw-server/src/main.rs` | new flags/env; startup sequence §11; pass `slot_save_path` and the KV store into the service/router |
+| `gw-server/tests/chat_ui_integration.rs` | mocks implement the new signatures; tests for profile routing and removal of the old routes |
+| `README.md`, `docs/PLAN.md`, `docs/unreviewed-areas.md`, `docs/preview-v2/README.md` | document the new surface, the KV subsystem and the superseded decisions |
+
+## 17. Implementation phases (each compiles + tests green on its own)
+
+**Phase 0 — docs (this commit).** Design + PLAN/README pointers. No code.
+
+**Phase 1 — profiles + routing (no persistence).**
+`profile.rs`, per-profile nests, stateless default binding, remove `/agent` + `/api/{n_parallel}`,
+stream key, `warn` on unmatched roots.
+*Accept:* `/{profile}/api/v1/chat/completions` and `/{profile}/chat/…` reach the pipeline with the
+right profile; unknown profile → 404; the 25 existing integration tests still pass (adjusted for
+the removed routes); no KV code yet.
+
+**Phase 2 — persistence plumbing (inert by default).**
+Flags/env, path resolution + lock + statvfs report + startup sweep, `--slot-save-path` in the
+spawn, `kvcachestore` + `kvslotclient`, manifest type/key, policy struct.
+*Accept:* with `--kv-cache-persistence-location none` nothing changes; with a path, the startup
+report appears and llama.cpp gets `--slot-save-path`; sweep deletes a planted stale file.
+
+**Phase 3 — save/restore + dirty + eviction.**
+`current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile
+switch, dirty tracking, budget eviction, `last_used_at` refresh, `/stop` save.
+*Accept (manual, swift15):* chat in `default`, switch to `slot-2`, switch back → log shows
+save/restore of the right files, no restart on the profile-only switch, prompt-eval skips the
+restored prefix; a second profile keeps its own context; a deliberate config change produces a
+second file instead of overwriting.
+
+**Phase 4 — polish.** Shutdown save hook, retention logs, docs/README final pass, `unreviewed-areas`
+update.
+
+## 18. Tests
+
+Unit (no I/O): `Profile::from_url_segment` (valid, unknown, case, injection attempts like `"../x"`,
+`"p0"`, `"default/"`); `config_key` stability and sensitivity (ctx/KV-type change → new key; build
+change → same key); `Manifest` round-trip; `evict_candidates` (LRU order, excludes the protected
+file, respects budget); `should_persist` (min-tokens, dirty).
+
+Integration (mocks): profile routing, 404 for unknown profile, removed routes, stream keys.
+
+Manual end-to-end (documented in the plan, run once per phase 3): the swift15 scenario above, plus
+`--kv-cache-persistence-location none` behaving exactly like today.
+
+## 19. Risks
+
+| risk | mitigation |
+| --- | --- |
+| restore of an incompatible blob corrupts the KV silently | manifest gate, fail closed, manifest-first write protocol |
+| a runaway config set fills the disk | budget + LRU + min-tokens + age sweep; save skipped when `avail − reserve` is low |
+| two instances share the directory | `flock`; warn and disable persistence for the loser |
+| SSD wear from repeated saves | dirty flag; skip clean slots; min-tokens |
+| the UI escapes the profile prefix (root-absolute call) | stateless routes are bound to `Default`; warn on unmatched root paths for one session |
+| per-config files accumulate after experiments | 6-day age sweep measured from last use (plus rename/move of the model covered by "model path missing → delete") |
+| operator runs from `target/release` and loses caches on `cargo clean` | documented; `run_*.sh` should set an absolute location |
+
+## 20. Deliberately not part of this
+
+* Multiple simultaneous processes / real llama.cpp slots / `--parallel > 1`.
+* Sharing one KV cache between profiles.
+* Compression or deduplication of blobs.
+* Per-profile quotas (global LRU by last use is enough).
+* Persisting the *draft/MTP* state separately — llama.cpp writes it inside the slot file already.
