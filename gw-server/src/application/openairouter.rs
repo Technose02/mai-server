@@ -43,28 +43,12 @@ pub fn create_router(
     //   paths and openness of these routes must not change: the api is the
     //   primary product of this server
     let api_open = Router::new()
-        .route(
-            "/api/{n_parallel}/v1/models",
-            get(get_models_with_parallel_param),
-        )
         .route("/api/v1/models", get(get_models))
         .with_state(config.clone());
 
     let api_secured = Router::new()
-        .route(
-            "/api/{n_parallel}/v1/chat/completions",
-            post(post_completions_with_parallel_param),
-        )
         .route("/api/v1/chat/completions", post(post_completions))
-        .route(
-            "/api/{n_parallel}/v1/embeddings",
-            post(post_embeddings_with_parallel_param),
-        )
         .route("/api/v1/embeddings", post(post_embeddings))
-        .route(
-            "/api/{n_parallel}/v1/{*path}",
-            any(api_fallback_with_parallel_param),
-        )
         .route("/api/v1/{*path}", any(api_fallback))
         .route("/api/v2/{*path}", any(|| async { StatusCode::NOT_FOUND }))
         .layer(axum::middleware::from_fn_with_state(
@@ -315,15 +299,6 @@ async fn forward_ui(
         .await
 }
 
-// MODELS
-async fn get_models_with_parallel_param(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    Path(n_parallel): Path<u8>,
-    Query(query_map): Query<HashMap<String, String>>,
-) -> Result<Response<Body>, StatusCode> {
-    trace!("info: models-endpoint called for parallel={n_parallel}");
-    get_models_impl(application_config, query_map).await
-}
 
 async fn get_models(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
@@ -353,27 +328,18 @@ async fn get_models_impl(
     }
 }
 
-// CHAT COMPLETIONS
-async fn post_completions_with_parallel_param(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    Path(n_parallel): Path<u8>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(application_config, Some(n_parallel), request).await
-}
 
 async fn post_completions(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(application_config, None, request).await
+    post_chat_completions_impl(application_config, request).await
 }
 
 
 
 async fn post_chat_completions_impl(
     application_config: Arc<dyn ApplicationConfig>,
-    optional_parallel_backend_requests_to_set: Option<u8>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     // the raw json body is forwarded (only minimally normalized), so llama.cpp
@@ -469,11 +435,6 @@ async fn post_chat_completions_impl(
         apply_request_defaults(&mut payload, &request_defaults);
     }
 
-    if let Some(parallel_backend_requests_to_set) = optional_parallel_backend_requests_to_set {
-        application_config
-            .models_service()
-            .set_parallel_backend_requests(parallel_backend_requests_to_set);
-    }
 
     application_config
         .models_service()
@@ -496,25 +457,16 @@ async fn post_chat_completions_impl(
         .await
 }
 
-// EMBEDDINGS
-async fn post_embeddings_with_parallel_param(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    Path(n_parallel): Path<u8>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    post_embeddings_impl(application_config, Some(n_parallel), request).await
-}
 
 async fn post_embeddings(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    post_embeddings_impl(application_config, None, request).await
+    post_embeddings_impl(application_config, request).await
 }
 
 async fn post_embeddings_impl(
     application_config: Arc<dyn ApplicationConfig>,
-    optional_parallel_backend_requests_to_set: Option<u8>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     let (client_headers, request_body) = read_request_head_and_body(request).await?;
@@ -530,11 +482,6 @@ async fn post_embeddings_impl(
         .unwrap_or(default_model_alias.as_str())
         .to_string();
 
-    if let Some(parallel_backend_requests_to_set) = optional_parallel_backend_requests_to_set {
-        application_config
-            .models_service()
-            .set_parallel_backend_requests(parallel_backend_requests_to_set);
-    }
 
     application_config
         .models_service()
@@ -556,36 +503,22 @@ async fn post_embeddings_impl(
         .await
 }
 
-// FALLBACK
-async fn api_fallback_with_parallel_param(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    Path((n_parallel, api_path)): Path<(u8, String)>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    api_fallback_impl(application_config, Some(n_parallel), api_path, request).await
-}
 
 async fn api_fallback(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     Path(api_path): Path<String>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    api_fallback_impl(application_config, None, api_path, request).await
+    api_fallback_impl(application_config, api_path, request).await
 }
 
 async fn api_fallback_impl(
     application_config: Arc<dyn ApplicationConfig>,
-    optional_parallel_backend_requests_to_set: Option<u8>,
     api_path: String,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     warn!("unexpected {}-request to {api_path}", request.method());
 
-    if let Some(parallel_backend_requests_to_set) = optional_parallel_backend_requests_to_set {
-        application_config
-            .models_service()
-            .set_parallel_backend_requests(parallel_backend_requests_to_set);
-    }
 
     application_config
         .openai_chat_completions_service()

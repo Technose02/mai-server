@@ -7,7 +7,7 @@ use inference_backends::{
 use staticmodelconfig::{ContextSizeAwareAlias, ModelList};
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tracing::{error, info, trace, warn};
@@ -16,7 +16,7 @@ pub struct DefaultModelsService {
     llamacpp_languagemodel_controller: Arc<dyn LlamaCppControllerOutPort>,
     llamacpp_embeddingmodel_controller: Arc<dyn LlamaCppControllerOutPort>,
     model_loader: Arc<dyn ModelLoaderOutPort>,
-    llamacpp_parallel_processings: RwLock<u8>,
+    parallel: u8,
     threads: i8,
     threads_batch: i8,
     environment_args: Arc<HashMap<String, String>>,
@@ -28,7 +28,7 @@ impl DefaultModelsService {
         llamacpp_languagemodel_controller: Arc<dyn LlamaCppControllerOutPort>,
         llamacpp_embeddingmodel_controller: Arc<dyn LlamaCppControllerOutPort>,
         model_loader: Arc<dyn ModelLoaderOutPort>,
-        llamacpp_parallel_processings: u8,
+        parallel: u8,
         threads: i8,
         threads_batch: i8,
         environment_args: HashMap<String, String>,
@@ -37,7 +37,7 @@ impl DefaultModelsService {
             llamacpp_languagemodel_controller,
             llamacpp_embeddingmodel_controller,
             model_loader,
-            llamacpp_parallel_processings: RwLock::new(llamacpp_parallel_processings),
+            parallel,
             threads,
             threads_batch,
             environment_args: Arc::new(environment_args),
@@ -49,14 +49,10 @@ impl DefaultModelsService {
         &self,
         llamacpp_config_args: Arc<LlamaCppConfigArgs>,
     ) -> LlamaCppRunConfig {
-        let llamacpp_parallel_processings = *self
-            .llamacpp_parallel_processings
-            .read()
-            .expect("reading llamacpp_parallel_processings must not fail");
         LlamaCppRunConfig {
             args_handle: llamacpp_config_args.clone(),
             env_handle: self.environment_args.clone(),
-            parallel: llamacpp_parallel_processings,
+            parallel: self.parallel,
             threads: self.threads,
             threads_batch: self.threads_batch,
         }
@@ -135,18 +131,6 @@ impl DefaultModelsService {
 
 #[async_trait]
 impl ModelsServiceInPort for DefaultModelsService {
-    fn set_parallel_backend_requests(&self, parallel_backend_requests: u8) {
-        let old = {
-            let _guard = self.llamacpp_parallel_processings.read().unwrap();
-            *_guard
-        };
-        if parallel_backend_requests != old {
-            info!("switching parallel_backend_requests to {parallel_backend_requests}");
-            let mut _guard = self.llamacpp_parallel_processings.write().unwrap();
-            *_guard = parallel_backend_requests;
-        }
-    }
-
     async fn ensure_any_languagemodel_is_served(
         &self,
         profile: Profile,

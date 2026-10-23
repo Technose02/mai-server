@@ -92,7 +92,6 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
     async fn get_request_defaults(&self, requested_model: &str)
     -> Option<LlamaCppRequestDefaults>;
 
-    fn set_parallel_backend_requests(&self, parallel_backend_requests: u8);
 }
 
 #[async_trait]

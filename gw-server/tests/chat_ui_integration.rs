@@ -221,7 +221,6 @@ impl ModelsServiceInPort for MockModelsService {
     async fn get_running_languagemodel_alias(&self) -> Option<String> {
         Some("mock-running-llm".into())
     }
-    fn set_parallel_backend_requests(&self, _parallel_backend_requests: u8) {}
 }
 
 #[derive(Default)]
@@ -661,10 +660,16 @@ async fn root_health_endpoints_are_open() {
 #[tokio::test]
 async fn api_models_routes_are_unchanged_and_open() {
     let app = TestApp::new(Some(TEST_KEY), true);
-    for uri in ["/api/v1/models", "/api/2/v1/models"] {
-        let response = app.get(uri).await;
-        assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    }
+    // the OpenAI surface, bound to the default profile
+    let response = app.get("/api/v1/models").await;
+    assert_eq!(response.status(), StatusCode::OK, "/api/v1/models");
+    // the removed parallel-param variant must not come back
+    let response = app.get("/api/2/v1/models").await;
+    assert_ne!(
+        response.status(),
+        StatusCode::OK,
+        "/api/{{n_parallel}}/… is gone"
+    );
     // answered by the gateway itself — backend never called
     assert!(app.captures().is_empty());
 }
@@ -949,7 +954,7 @@ async fn api_fallback_path_is_mapped_on_a_real_socket() {
         Some(format!("Bearer {TEST_KEY}").as_str())
     );
 
-    // parallel-param variant (W8b: previously a guaranteed axum 500)
+    // the removed parallel-param variant must not reach the backend any more
     let response = router
         .oneshot(
             Request::builder()
@@ -962,9 +967,16 @@ async fn api_fallback_path_is_mapped_on_a_real_socket() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let requests = upstream.requests();
-    assert_eq!(requests[1].1, "/v1/tokenize");
+    assert_ne!(
+        response.status(),
+        StatusCode::OK,
+        "/api/{{n_parallel}}/… is gone"
+    );
+    assert_eq!(
+        upstream.requests().len(),
+        1,
+        "the removed route must not forward"
+    );
 }
 
 #[tokio::test]
