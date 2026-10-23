@@ -10,7 +10,7 @@ use inference_backends::{
     stablediffusioncpp::{StableDiffusionEvent, StableDiffusionJob},
 };
 use serde_json::Value;
-use staticmodelconfig::{ModelConfiguration, ModelList};
+use staticmodelconfig::{LoadedAgent, ModelList};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc::Receiver;
 
@@ -129,7 +129,7 @@ pub trait LlamaCppControllerOutPort: Send + Sync + 'static {
 
 #[async_trait]
 pub trait ModelLoaderOutPort: Send + Sync + 'static {
-    fn get_static_model_configurations(&self) -> Vec<ModelConfiguration>;
+    fn get_loaded_agents(&self) -> Vec<LoadedAgent>;
     async fn get_model_configuration(&self, alias: &str) -> Result<Arc<LlamaCppConfigArgs>, ()>;
 }
 

@@ -1,4 +1,4 @@
-use super::modelconfiguration::ModelConfiguration;
+use super::ggufmeta::GgufMeta;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -66,21 +66,26 @@ impl ModelList {
         self.data.push(Data::simple(alias, data_meta));
     }
 
-    pub fn add_model_configuration(&mut self, model_configuration: &ModelConfiguration) {
+    /// Advertises an agent. All model metadata comes from the GGUF header, never from a config
+    /// file, so it cannot drift from the weights that are actually on disk.
+    pub fn add_agent(
+        &mut self,
+        alias: impl Into<String>,
+        capabilities: Vec<String>,
+        meta: &GgufMeta,
+    ) {
         let data_meta = DataMeta {
-            vocab_type: model_configuration.vocab_type,
-            n_vocab: model_configuration.n_vocab,
-            n_embd: model_configuration.n_embd,
-            n_ctx_train: model_configuration.n_ctx_train,
-            n_params: model_configuration.n_params,
-            size: model_configuration.size,
+            // llama.cpp used this as an enum describing the vocab layout; it is not part of the
+            // GGUF metadata we read and nothing in the gateway consumes it.
+            vocab_type: 0,
+            n_vocab: meta.n_vocab,
+            n_ctx_train: meta.n_ctx_train,
+            n_embd: meta.n_embd,
+            n_params: meta.n_params,
+            size: meta.size,
         };
 
-        self.add_simple(
-            model_configuration.alias.clone(),
-            model_configuration.capabilities.clone(),
-            data_meta,
-        );
+        self.add_simple(alias, capabilities, data_meta);
     }
 }
 

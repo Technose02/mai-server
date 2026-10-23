@@ -1,6 +1,11 @@
 mod model;
 pub use model::{
-    contextsizeawarealias::ContextSizeAwareAlias, modelconfiguration::ModelConfiguration,
+    agentconfiguration::{
+        AgentConfiguration, LoadedAgent, ModelIdentity, RequestDefaults, RuntimeParams, load_agents,
+    },
+    contextsizeawarealias::ContextSizeAwareAlias,
+    ggufmeta::GgufMeta,
+    modelconfiguration::ModelConfiguration,
     modellist::ModelList,
 };
 mod error;

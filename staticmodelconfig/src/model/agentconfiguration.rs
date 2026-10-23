@@ -1,0 +1,443 @@
+//! The agent configuration: one file describes one agent's fixed configuration.
+//!
+//! Split by lifetime, which is the whole point of the rework:
+//!
+//! * `model`            - identity of the weights      -> part of the process key
+//! * `runtime`          - construction-time parameters -> part of the process key
+//! * `request_defaults` - payload defaults             -> applied per request, never restarts
+//! * metadata           - derived from the GGUF header at load time, never stored
+//!
+//! Legacy `static_config_files/*.json` (flat `alias`/`model-path`/... layout) are still read and
+//! converted in memory, so nothing has to be migrated in one go.
+
+use super::ggufmeta::GgufMeta;
+use super::modelconfiguration::ModelConfiguration;
+use crate::{Error, Result};
+use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use tracing::warn;
+
+/// Identity of the weights. Any change here is a different process and a different KV cache.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ModelIdentity {
+    #[serde(alias = "path")]
+    pub model_path: String,
+
+    #[serde(skip_serializing_if = "Option::is_none", alias = "mmproj", default)]
+    pub mmproj_path: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none", alias = "draft", default)]
+    pub model_draft: Option<String>,
+}
+
+/// Construction-time parameters. Changing any of these requires a restart, so they are the
+/// only fields (next to `model`) that may influence the process identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub struct RuntimeParams {
+    /// Context size for the process. `None` = the model's training context.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ctx_size: Option<ContextSize>,
+
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub slots: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub n_gpu_layers: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub load_mode: Option<LoadMode>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub flash_attn: Option<OnOffAutoValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fit: Option<OnOffAutoValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub batch_size: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ubatch_size: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cache_type_k: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cache_type_v: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cache_ram: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cache_reuse: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub spec_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub spec_draft_n_max: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub prio: Option<u8>,
+    /// Per-tensor placement overrides, e.g. `["ple.*=CPU"]`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tensor_overrides: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub jinja: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub no_warmup: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub no_context_shift: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub no_cont_batching: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub no_cache_prompt: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub embeddings: bool,
+}
+
+/// Values applied to the request payload when the client does not send its own.
+/// Never part of the process identity: changing one must not restart anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub struct RequestDefaults {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub top_k: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub min_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub repeat_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub presence_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub seed: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub chat_template_kwargs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reasoning: Option<OnOffAutoValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reasoning_budget: Option<i16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct AgentConfiguration {
+    /// Routing key. Also the name of the KV cache that belongs to this agent.
+    pub agent: String,
+
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub aliases: Vec<String>,
+
+    pub model: ModelIdentity,
+
+    #[serde(default)]
+    pub runtime: RuntimeParams,
+
+    #[serde(default)]
+    pub request_defaults: RequestDefaults,
+}
+
+impl AgentConfiguration {
+    /// Capabilities are derived, not stored: a multimodal model is one that has a projector,
+    /// an embedding model is one that was started with `embeddings`.
+    pub fn capabilities(&self) -> Vec<String> {
+        if self.runtime.embeddings {
+            vec!["embeddings".to_string()]
+        } else if self.model.mmproj_path.is_some() {
+            vec!["completion".to_string(), "multimodal".to_string()]
+        } else {
+            vec!["completion".to_string()]
+        }
+    }
+
+    /// The context size this agent's process is built with. `None` in the file means
+    /// "whatever the model was trained with".
+    pub fn effective_ctx_size(&self, meta: &GgufMeta) -> ContextSize {
+        match self.runtime.ctx_size {
+            Some(ctx) => {
+                if meta.n_ctx_train > 0 && Into::<u64>::into(&ctx) > meta.n_ctx_train {
+                    warn!(
+                        "agent '{}' requests ctx-size {} but the model was trained with {} - capping",
+                        self.agent,
+                        Into::<u64>::into(&ctx),
+                        meta.n_ctx_train
+                    );
+                    ContextSize::from(meta.n_ctx_train)
+                } else {
+                    ctx
+                }
+            }
+            None => ContextSize::from(meta.n_ctx_train),
+        }
+    }
+
+    /// Reads either the new nested format or a legacy flat file.
+    pub fn load_from_json_file(file: &Path) -> Result<Self> {
+        if !file.is_file()
+            || !file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"))
+                .unwrap_or(false)
+        {
+            return Err(Error::NotAJsonFile(file.to_path_buf()));
+        }
+
+        let data = std::fs::read(file).map_err(Error::IoError)?;
+        let value: serde_json::Value = serde_json::from_slice(&data).map_err(|e| {
+            Error::DeserializationError(format!("{}: {e}", file.display()))
+        })?;
+
+        let is_nested = value
+            .get("model")
+            .map(|model| model.is_object())
+            .unwrap_or(false);
+
+        if is_nested {
+            serde_json::from_value::<Self>(value).map_err(|e| {
+                Error::DeserializationError(format!("{}: {e}", file.display()))
+            })
+        } else {
+            let legacy = serde_json::from_value::<ModelConfiguration>(value).map_err(|e| {
+                Error::DeserializationError(format!("{} (legacy format): {e}", file.display()))
+            })?;
+            Ok(Self::from(legacy))
+        }
+    }
+}
+
+impl From<ModelConfiguration> for AgentConfiguration {
+    fn from(legacy: ModelConfiguration) -> Self {
+        Self {
+            agent: legacy.alias,
+            aliases: Vec::new(),
+            model: ModelIdentity {
+                model_path: legacy.model_path,
+                mmproj_path: legacy.mmproj_path,
+                model_draft: legacy.model_draft,
+            },
+            runtime: RuntimeParams {
+                ctx_size: Some(legacy.max_ctx_size),
+                slots: None,
+                n_gpu_layers: legacy.n_gpu_layers,
+                load_mode: legacy.load_mode,
+                flash_attn: legacy.flash_attn,
+                fit: legacy.fit,
+                batch_size: legacy.batch_size,
+                ubatch_size: legacy.ubatch_size,
+                cache_type_k: legacy.cache_type_k,
+                cache_type_v: legacy.cache_type_v,
+                cache_ram: legacy.cache_ram,
+                cache_reuse: legacy.cache_reuse,
+                spec_type: legacy.spec_type,
+                spec_draft_n_max: legacy.spec_draft_n_max,
+                prio: legacy.prio,
+                tensor_overrides: None,
+                jinja: legacy.jinja,
+                no_warmup: legacy.no_warmup,
+                no_context_shift: legacy.no_context_shift,
+                no_cont_batching: legacy.no_cont_batching,
+                no_cache_prompt: legacy.no_cache_prompt,
+                embeddings: legacy.embeddings,
+            },
+            request_defaults: RequestDefaults {
+                temperature: legacy.temp,
+                top_k: legacy.top_k,
+                top_p: legacy.top_p,
+                min_p: legacy.min_p,
+                repeat_penalty: legacy.repeat_penalty,
+                presence_penalty: legacy.presence_penalty,
+                seed: legacy.seed,
+                chat_template_kwargs: legacy.chat_template_kwargs,
+                reasoning: legacy.reasoning,
+                reasoning_effort: legacy.reasoning_effort,
+                reasoning_budget: legacy.reasoning_budget,
+            },
+        }
+    }
+}
+
+/// An agent configuration together with the metadata read from its weights.
+#[derive(Debug, Clone)]
+pub struct LoadedAgent {
+    pub configuration: AgentConfiguration,
+    pub meta: GgufMeta,
+}
+
+impl LoadedAgent {
+    pub fn ctx_size(&self) -> ContextSize {
+        self.configuration.effective_ctx_size(&self.meta)
+    }
+}
+
+/// Reads every `*.json` in `dir`. Files whose weights (or projector) are missing, or whose
+/// GGUF header cannot be read, are skipped with one warning line - an agent that cannot start
+/// must never be advertised.
+pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
+    let mut agents = Vec::new();
+    let mut json_files = Vec::new();
+
+    let read_dir = dir.read_dir().map_err(Error::IoError)?;
+    let mut paths: Vec<PathBuf> = read_dir
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        let configuration = match AgentConfiguration::load_from_json_file(&path) {
+            Ok(configuration) => configuration,
+            Err(error) => {
+                warn!("skipping {}: {error}", path.display());
+                continue;
+            }
+        };
+
+        let model_path = Path::new(&configuration.model.model_path);
+        if !model_path.is_file() {
+            warn!(
+                "skipping {}: model file '{}' not found",
+                path.display(),
+                configuration.model.model_path
+            );
+            continue;
+        }
+        if let Some(mmproj) = &configuration.model.mmproj_path
+            && !Path::new(mmproj).is_file()
+        {
+            warn!(
+                "skipping {}: mmproj file '{}' not found",
+                path.display(),
+                mmproj
+            );
+            continue;
+        }
+
+        let meta = match GgufMeta::read(model_path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                warn!(
+                    "skipping {}: cannot read gguf metadata of '{}': {error}",
+                    path.display(),
+                    configuration.model.model_path
+                );
+                continue;
+            }
+        };
+
+        json_files.push(path);
+        agents.push(LoadedAgent {
+            configuration,
+            meta,
+        });
+    }
+
+    Ok((agents, json_files))
+}
+
+/// Cached, process-wide lookup of the loaded agents is deliberately *not* provided here:
+/// the loader adapter owns the vector, so tests and the update tool can load a different
+/// directory without fighting a global.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_temp(name: &str, contents: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mai-agentcfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn legacy_flat_file_is_split_into_sections() {
+        let path = write_temp(
+            "legacy.json",
+            r#"{
+                "alias": "legacy-agent",
+                "model-path": "/nonexistent/model.gguf",
+                "max-ctx-size": 32768,
+                "vocab-type": 2, "n-vocab": 1, "n-ctx-train": 2,
+                "n-embd": 3, "n-params": 4, "size": 5,
+                "capabilities": ["completion"],
+                "mmproj-path": "/nonexistent/mmproj.gguf",
+                "n-gpu-layers": 99,
+                "load-mode": "mmap",
+                "cache-type-k": "q8_0",
+                "temp": 0.3,
+                "top-k": 20,
+                "top-p": 0.95,
+                "jinja": true
+            }"#,
+        );
+
+        let config = AgentConfiguration::load_from_json_file(&path).unwrap();
+        assert_eq!(config.agent, "legacy-agent");
+        assert_eq!(config.model.model_path, "/nonexistent/model.gguf");
+        assert_eq!(config.model.mmproj_path.as_deref(), Some("/nonexistent/mmproj.gguf"));
+        assert_eq!(config.runtime.ctx_size, Some(ContextSize::T32768));
+        assert_eq!(config.runtime.n_gpu_layers, Some(99));
+        assert_eq!(config.runtime.cache_type_k.as_deref(), Some("q8_0"));
+        assert!(config.runtime.jinja);
+        // sampling never belongs to the process identity
+        assert_eq!(config.request_defaults.temperature, Some(0.3));
+        assert_eq!(config.request_defaults.top_k, Some(20));
+        assert_eq!(config.request_defaults.top_p, Some(0.95));
+        // metadata is not carried over from the file
+        assert_eq!(config.capabilities(), vec!["completion", "multimodal"]);
+    }
+
+    #[test]
+    fn nested_file_is_read_directly() {
+        let path = write_temp(
+            "nested.json",
+            r#"{
+                "agent": "coder",
+                "model": { "model-path": "/nonexistent/m.gguf" },
+                "runtime": { "ctx-size": 131072, "cache-type-k": "q8_0", "slots": 2 },
+                "request-defaults": { "temperature": 1.0, "top_k": 20 }
+            }"#,
+        );
+
+        let config = AgentConfiguration::load_from_json_file(&path).unwrap();
+        assert_eq!(config.agent, "coder");
+        assert_eq!(config.runtime.ctx_size, Some(ContextSize::T131072));
+        assert_eq!(config.runtime.slots, Some(2));
+        assert_eq!(config.request_defaults.temperature, Some(1.0));
+        assert_eq!(config.capabilities(), vec!["completion"]);
+    }
+
+    #[test]
+    fn ctx_is_capped_to_the_trained_context() {
+        let config = AgentConfiguration {
+            agent: "x".into(),
+            aliases: Vec::new(),
+            model: ModelIdentity {
+                model_path: "/m".into(),
+                mmproj_path: None,
+                model_draft: None,
+            },
+            runtime: RuntimeParams {
+                ctx_size: Some(ContextSize::T262144),
+                ..Default::default()
+            },
+            request_defaults: RequestDefaults::default(),
+        };
+        let meta = GgufMeta {
+            arch: "test".into(),
+            n_layer: 1,
+            n_ctx_train: 4096,
+            n_embd: 1,
+            n_vocab: 1,
+            n_params: 1,
+            size: 1,
+            split_count: 1,
+        };
+        assert_eq!(config.effective_ctx_size(&meta), ContextSize::from(4096u64));
+    }
+}

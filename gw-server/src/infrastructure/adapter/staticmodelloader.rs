@@ -1,12 +1,12 @@
 use crate::{domain::ports::ModelLoaderOutPort, model::SecurityConfig};
 use async_trait::async_trait;
 use inference_backends::LlamaCppConfigArgs;
-use staticmodelconfig::{ContextSizeAwareAlias, ModelConfiguration};
+use staticmodelconfig::{ContextSizeAwareAlias, LoadedAgent, load_agents};
 use std::{error::Error, path::Path, sync::Arc};
-use tracing::error;
+use tracing::{error, info, warn};
 
 pub struct StaticModelLoader {
-    static_model_configuration_list: Vec<ModelConfiguration>,
+    loaded_agents: Vec<LoadedAgent>,
     security_config: Arc<dyn SecurityConfig>,
 }
 
@@ -15,11 +15,27 @@ impl StaticModelLoader {
         configurations_dir: &Path,
         security_config: Arc<dyn SecurityConfig>,
     ) -> Result<Arc<dyn ModelLoaderOutPort>, Box<dyn Error>> {
+        // `load_agents` reads both the nested agent format and the legacy flat files, derives all
+        // metadata from the GGUF headers, and skips anything that cannot start.
+        let (loaded_agents, _json_files) = load_agents(configurations_dir)?;
+
+        info!(
+            "loaded {} usable agent configuration(s) from '{}'",
+            loaded_agents.len(),
+            configurations_dir.display()
+        );
+
+        for agent in &loaded_agents {
+            if agent.configuration.runtime.tensor_overrides.is_some() {
+                warn!(
+                    "agent '{}': `tensor-overrides` is configured but not wired into the command line yet (see P3.1) - ignoring it",
+                    agent.configuration.agent
+                );
+            }
+        }
+
         Ok(Arc::new(Self {
-            static_model_configuration_list: ModelConfiguration::load_from_json_files(
-                configurations_dir,
-            )?
-            .0,
+            loaded_agents,
             security_config,
         }))
     }
@@ -27,8 +43,8 @@ impl StaticModelLoader {
 
 #[async_trait]
 impl ModelLoaderOutPort for StaticModelLoader {
-    fn get_static_model_configurations(&self) -> Vec<ModelConfiguration> {
-        self.static_model_configuration_list.clone()
+    fn get_loaded_agents(&self) -> Vec<LoadedAgent> {
+        self.loaded_agents.clone()
     }
 
     async fn get_model_configuration(&self, alias: &str) -> Result<Arc<LlamaCppConfigArgs>, ()> {
@@ -39,55 +55,61 @@ impl ModelLoaderOutPort for StaticModelLoader {
                 Err(_) => (alias.clone(), None),
             };
 
-        if let Some(model_configuration) = self
-            .static_model_configuration_list
+        let Some(agent) = self
+            .loaded_agents
             .iter()
-            .find(|&config| config.alias == model_key)
-        {
-            Ok(Arc::new(LlamaCppConfigArgs {
-                alias,
-                api_key: self
-                    .security_config
-                    .get_apikey()
-                    .map(|apikey| apikey.to_string()),
-                model_path: model_configuration.model_path.clone(),
-                mmproj_path: model_configuration.mmproj_path.clone(),
-                model_draft: model_configuration.model_draft.clone(),
-                prio: model_configuration.prio,
-                n_gpu_layers: model_configuration.n_gpu_layers,
-                jinja: model_configuration.jinja,
-                ctx_size: optional_context_size,
-                load_mode: model_configuration.load_mode,
-                no_warmup: model_configuration.no_warmup,
-                flash_attn: model_configuration.flash_attn.clone(),
-                fit: model_configuration.fit.clone(),
-                batch_size: model_configuration.batch_size,
-                ubatch_size: model_configuration.ubatch_size,
-                cache_type_k: model_configuration.cache_type_k.clone(),
-                cache_type_v: model_configuration.cache_type_v.clone(),
-                cache_ram: model_configuration.cache_ram,
-                cache_reuse: model_configuration.cache_reuse,
-                spec_type: model_configuration.spec_type.clone(),
-                spec_draft_n_max: model_configuration.spec_draft_n_max,
-                no_context_shift: model_configuration.no_context_shift,
-                no_cont_batching: model_configuration.no_cont_batching,
-                min_p: model_configuration.min_p,
-                temp: model_configuration.temp,
-                repeat_penalty: model_configuration.repeat_penalty,
-                presence_penalty: model_configuration.presence_penalty,
-                seed: model_configuration.seed,
-                top_k: model_configuration.top_k,
-                top_p: model_configuration.top_p,
-                chat_template_kwargs: model_configuration.chat_template_kwargs.clone(),
-                reasoning: model_configuration.reasoning.clone(),
-                reasoning_budget: model_configuration.reasoning_budget,
-                embeddings: model_configuration.embeddings,
-                no_cache_prompt: model_configuration.no_cache_prompt,
-                reasoning_effort: model_configuration.reasoning_effort.clone(),
-            }))
-        } else {
-            error!("no model-configuration found for alias '{model_key}'");
-            Err(())
-        }
+            .find(|agent| agent.configuration.agent == model_key)
+        else {
+            error!("no agent-configuration found for alias '{model_key}'");
+            return Err(());
+        };
+
+        let configuration = &agent.configuration;
+        let runtime = &configuration.runtime;
+        let defaults = &configuration.request_defaults;
+
+        Ok(Arc::new(LlamaCppConfigArgs {
+            alias,
+            api_key: self
+                .security_config
+                .get_apikey()
+                .map(|apikey| apikey.to_string()),
+            model_path: configuration.model.model_path.clone(),
+            mmproj_path: configuration.model.mmproj_path.clone(),
+            model_draft: configuration.model.model_draft.clone(),
+            prio: runtime.prio,
+            n_gpu_layers: runtime.n_gpu_layers,
+            jinja: runtime.jinja,
+            // the context size still comes from the alias suffix, exactly as before; the
+            // agent's `runtime.ctx-size` only bounds which suffixes are advertised
+            ctx_size: optional_context_size,
+            load_mode: runtime.load_mode,
+            no_warmup: runtime.no_warmup,
+            flash_attn: runtime.flash_attn.clone(),
+            fit: runtime.fit.clone(),
+            batch_size: runtime.batch_size,
+            ubatch_size: runtime.ubatch_size,
+            cache_type_k: runtime.cache_type_k.clone(),
+            cache_type_v: runtime.cache_type_v.clone(),
+            cache_ram: runtime.cache_ram,
+            cache_reuse: runtime.cache_reuse,
+            spec_type: runtime.spec_type.clone(),
+            spec_draft_n_max: runtime.spec_draft_n_max,
+            no_context_shift: runtime.no_context_shift,
+            no_cont_batching: runtime.no_cont_batching,
+            min_p: defaults.min_p,
+            temp: defaults.temperature,
+            repeat_penalty: defaults.repeat_penalty,
+            presence_penalty: defaults.presence_penalty,
+            seed: defaults.seed,
+            top_k: defaults.top_k,
+            top_p: defaults.top_p,
+            chat_template_kwargs: defaults.chat_template_kwargs.clone(),
+            reasoning: defaults.reasoning.clone(),
+            reasoning_budget: defaults.reasoning_budget,
+            embeddings: runtime.embeddings,
+            no_cache_prompt: runtime.no_cache_prompt,
+            reasoning_effort: defaults.reasoning_effort.clone(),
+        }))
     }
 }

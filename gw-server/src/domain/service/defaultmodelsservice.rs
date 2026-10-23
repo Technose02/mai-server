@@ -249,10 +249,12 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     fn get_models(&self) -> Arc<ModelList> {
         let handle = self.cached_model_list.get_or_init(|| {
-            let static_model_configurations = self.model_loader.get_static_model_configurations();
-            let mut model_list = ModelList::with_capacity(static_model_configurations.len());
+            let loaded_agents = self.model_loader.get_loaded_agents();
+            let mut model_list = ModelList::with_capacity(loaded_agents.len());
 
-            for base_configuration in static_model_configurations.iter().cloned() {
+            for agent in loaded_agents.iter() {
+                let max_ctx_size = agent.ctx_size();
+                let capabilities = agent.configuration.capabilities();
                 'inner: for ctx_size in [
                     ContextSize::T8192,
                     ContextSize::T16384,
@@ -261,14 +263,15 @@ impl ModelsServiceInPort for DefaultModelsService {
                     ContextSize::T131072,
                     ContextSize::T262144,
                 ] {
-                    if ctx_size > base_configuration.max_ctx_size {
+                    if ctx_size > max_ctx_size {
                         break 'inner;
                     }
-                    let mut base_configuration = base_configuration.clone();
-                    let caa = ContextSizeAwareAlias::from((base_configuration.alias, ctx_size));
-                    base_configuration.alias = caa.alias();
-                    trace!("adding model '{}' to list", base_configuration.alias);
-                    model_list.add_model_configuration(&base_configuration);
+                    let caa = ContextSizeAwareAlias::from((
+                        agent.configuration.agent.clone(),
+                        ctx_size,
+                    ));
+                    trace!("adding model '{}' to list", caa.alias());
+                    model_list.add_agent(caa.alias(), capabilities.clone(), &agent.meta);
                 }
             }
 
