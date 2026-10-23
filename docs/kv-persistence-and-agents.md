@@ -1,150 +1,242 @@
-# Per-agent KV isolation and persistence — design note
+# Final design: agents with fixed configurations (supersedes earlier notes)
 
-Companion to `docs/llamacpp-runtime-audit.md`. Question: N named agents (start with 4, grow to
-10–15+), each with a fixed model configuration and its own KV context, plus a default one for the
-chat — no agent evicting another, and nothing hard-coded to a particular N.
+Input (from the operator): every agent has an **arbitrary but fixed** model configuration —
+weights, context window, and inference parameters (`top-k`, `top-p`, …). Agents are not
+dynamic; their number is config, not code (start 4, grow to 10–15+). Disk is the operator's
+responsibility.
 
-All llama.cpp details below were read from build b11829 of the installed tree.
-
----
-
-## 1. Three numbers, not one
-
-Conflating these is what makes the problem look like it needs 15 live slots:
-
-| knob | meaning | bounded by | start | later |
-| --- | --- | --- | --- | --- |
-| **N** — `agents` | named contexts, each with its own saved state | disk (user-managed) | 4 | 15+ |
-| **S** — `slots` (`--parallel`) | KV containers *live in the process* | RAM | 1–2 | 2–4 |
-| **R** — `cache-ram-mib` | recently evicted slot states held in host RAM | RAM | 8192 | 8192–16384 |
-
-* `S ≥ N` → never any I/O, perfect isolation, memory = N × per-slot KV. Only viable for small N
-  and small `ctx-per-slot`.
-* `S < N` → the gateway becomes a **swap manager**: on activate, if the agent owns a live slot,
-  run; otherwise evict the LRU slot to disk (`save`) and `restore` the target. Memory = S ×
-  per-slot KV, disk = sum of saved states. This is what scales to 15+.
-* **`S = 1` is literally your original idea** ("persistence for the single slot the instance runs
-  in"): one slot, save on agent switch, restore on switch back. It is also the simplest correct
-  implementation — the only gateway state is "who owns the slot right now".
-
-Recommended default: **`S = 2`, `N` unbounded**. Two slots means the two most recent agents
-ping-pong without touching disk, everything else swaps through files. Raise `S` only if switching
-hurts.
+Verified against llama.cpp build b11829 in `/data0/inference/llama.cpp`.
 
 ---
 
-## 2. Hard limits and arithmetic (verified in b11829)
+## 1. The decisive consequence
 
-* `LLAMA_MAX_SEQ = 256`; `n_seq_max` (i.e. `--parallel`) is rejected above that. 15 or 30 is fine.
-* `n_ctx_seq = n_ctx / n_seq_max`, and `n_ctx` is **rounded down** to a multiple of `n_seq_max`
-  (`src/llama-context.cpp:192-401`). Log line: `initializing, n_slots = S, n_ctx_slot = …, kv_unified = …`.
-* Therefore **`-c` is the total pool**. More live slots = shallower per-agent context for the same
-  RAM. That is the sizing triangle: `agents × ctx-per-agent × live-slots` is what you cannot have.
-* With `--kv-unified`, the scheduler accepts up to 256 sequences sharing one pool
-  (`llama-context.cpp:1865`), and `--cache-idle-slots` (default on, requires `--cache-ram`) clears
-  idle slots into the RAM prompt cache when a new task needs room (`try_clear_idle_slots()`).
-  That is a free swap tier between "live" and "RAM-cached".
-* Saved slot files contain **only the used tokens**, not the allocated context. At ~13 KiB/token
-  for `flash-next`:
+Weights and context window are **construction-time** parameters of `llama-server`. Therefore:
 
-| agent context | `flash-next` cache | `swift15` cache | `kolibri` cache |
-| --- | --- | --- | --- |
-| 12 k tokens | ≈ 160 MiB | ≈ 400 MiB | ≈ 150 MiB |
-| 64 k tokens | ≈ 850 MiB | ≈ 2.2 GiB | ≈ 800 MiB |
-| 256 k tokens | ≈ 3.3 GiB | ≈ 8.7 GiB | ≈ 3.2 GiB |
+> Two agents that differ in weights — or only in `ctx-size`, `cache-type-k/v`, `-ngl` or
+> `--spec-type` — **cannot share a process**, no matter how many slots it has.
 
-So 15 agents at 12 k tokens cost ~2–6 GiB of disk, not 50 GiB — storage grows with *used*
-context. (Est. [I]; the save also writes context checkpoints and the MTP draft state, and
-`--ctx-checkpoints` defaults to 32 — measure the real size on an SWA model like `kolibri` before
-trusting these numbers, and consider `--ctx-checkpoints 0` when persisting.)
-
----
-
-## 3. Making the URL idea concrete (and safe)
-
-The URL carries an **agent name**, never a filename:
+Slots alone cannot implement this vision. What actually works is a two-level model:
 
 ```
-POST /agent/{agent}/v1/chat/completions   ->  { model, id_slot?, request-defaults }
-POST /chat/v1/chat/completions            ->  the "default" agent (unchanged)
+Agent   (N, unbounded, fixed config, has its own saved KV)
+  └── Group   (derived: identical identity + runtime  ==  one llama-server process)
+        └── Slot   (S per group, the KV containers inside that process)
 ```
+
+* **agent → agent, same group**: switch slot, no reload, no disk (if a slot is free).
+* **agent → agent, different group**: save dirty slots → kill → load target group → restore
+  the agent's KV. The reload is unavoidable; persistence saves the prefill.
+* **group → nothing**: only one group is resident at a time, so RAM is bounded by the **largest
+  group**, not by the sum of all groups. This is what makes 15+ agents affordable.
+
+**Groups are not configured — they are computed.** At load time the gateway hashes the identity
+fields (model path, `mmproj`, `model-draft`) plus the runtime fields (`ctx-size`, KV types,
+`n-gpu-layers`, `spec-*`, `tensor-overrides`, `slots`). Agents with the same hash share a
+process automatically. No manual grouping, no drift.
+
+---
+
+## 2. The one design decision that removes most reloads
+
+`ctx-size` is a process parameter, but *context usage* is per request. So do **not** give each
+agent its own context window; give the **group** the largest window any of its agents needs, and
+let each agent simply use less.
+
+| | agent-level `ctx` | group-level `ctx` |
+| --- | --- | --- |
+| "quick 32 k" + "deep 256 k" agent on the same weights | 2 groups → 57 s reload on every alternation | 1 group → slot switch, 0 s |
+| KV allocation | 0.4 + 3.3 GiB | 3.3 GiB (allocated once) |
+| enforcement of the smaller window | none exists at request time anyway | n/a — the agent just doesn't fill it |
+
+Recommendation: **`ctx-size` belongs to the group (i.e. to the model config), not to the agent.**
+An agent's "context window" is then a documented convention, not a process parameter. This is the
+single highest-leverage rule in the whole design: it collapses the group count to the number of
+distinct *(weights, kv-type, spec)* combinations — in practice one per model file.
+
+Same reasoning applies to `top-k`/`top-p`/`temperature`: they are already per-request fields in
+the OpenAI payload, so they never need to be process parameters. Putting them into the process
+identity (as `staticmodelconfig` does today) is what produced the 129-file, reload-per-toggle mess.
+
+---
+
+## 3. Final configuration shape
+
+One file per agent, one file for the host. The 129 alias variants become N agent files.
 
 ```jsonc
-// host-policy.json — no count is derived from the agents table
-"slots": { "count": 2, "ctx-total": 262144, "kv-unified": false,
-           "serialize-requests": true, "cache-idle-slots": true },
-
-"persistence": { "enabled": true, "dir": "/var/lib/mai-server/kv",
-                 "min-tokens": 4096, "max-total-gib": 40, "evict": "lru" },
-
-"agents": {
-  "default":  { "pin-slot": 0 },                 // always live, never evicted
-  "coder":    { "request-defaults": { "temperature": 0.3 } },
-  "research": {},
-  "writer":   { "model": "qwen3.8-27b-swift15" }
-  // … 15 or 30 more entries, same shape; only the user adds storage
+// host-policy.json  (per machine, not per agent)
+{
+  "backend": "vulkan",
+  "process": { "threads": 16, "threads-batch": 16, "timeout-seconds": 14400, "metrics": true },
+  "load":    { "load-mode": "auto", "fit": "off", "batch-size": 512, "ubatch-size": 128 },
+  "groups":  { "slots-default": 1, "cache-ram-mib": 8192, "cache-idle-slots": true,
+               "serialize-requests": true },
+  "persistence": { "enabled": true, "dir": "/var/lib/mai-server/kv",
+                   "min-tokens": 2048, "max-total-gib": 40, "evict": "lru" },
+  "memory-guard": { "reserve-gib": 8, "fail-closed": true }
 }
 ```
 
-* `pin-slot` is optional. Pinned agents need `count > max(pin)+1`; everything else is assigned at
-  activation and saved on eviction. With `S = 1` only `pin-slot: 0` makes sense.
-* The agent string is matched against `[a-z0-9_-]{1,32}` and used only as a **key**. The filename
-  is composed by the gateway (`<agent>.bin` under a per-model directory), never from input.
-* This also **replaces `/api/{n_parallel}/…`**, the existing path variable, which today is worse
-  than useless: it mutates `LlamaCppConfigArgs.parallel`, which is part of the process identity,
-  so it restarts the model.
+```jsonc
+// agents/coder.json   — arbitrary but fixed, exactly as the operator wants
+{
+  "agent": "coder",
+  "model": {
+    "path":   "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
+    "mmproj": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "cache-type-k": "q8_0", "cache-type-v": "q8_0",
+    "spec-type": ["ngram-simple"],
+    "tensor-overrides": ["ple.*=CPU"]
+  },
+  "request-defaults": { "temperature": 0.3, "top_k": 20, "top_p": 0.95 },
+  "kv": { "persist": true, "slots": 1 }
+}
+```
+
+* `runtime` → group hash (construction-time). `request-defaults` → injected into the payload,
+  never part of the identity.
+* `kv.slots` is per group (it is a `--parallel` value). If two agents in the same group disagree,
+  the hash simply separates them — the model stays consistent without special cases.
+* The last two files differ only in `request-defaults` or `runtime.spec-type`? Then they are
+  one group and switching is free. Differ in weights? Two groups, one reload.
+* `agent` is the routing key: `POST /agent/{agent}/v1/chat/completions`. The generic chat UI keeps
+  using a designated default agent. Clients never name a model or a `-max` suffix again.
+* `agent` is validated against `[a-z0-9_-]{1,32}` and used only as a **key**; filenames are
+  composed by the gateway (`<group-id>/<agent>.bin`). Never forward input into a path.
 
 ---
 
-## 4. Verified API details (b11829)
+## 4. Memory and disk
 
-* `--slot-save-path DIR` is mandatory; without it the endpoint answers `NOT_SUPPORTED`.
-* `POST /slots?id_slot=N&action=save|restore|erase`, JSON body `{"filename":"…"}`.
-* Filepath = `params.slot_save_path + filename` (plain concatenation — the value must end with `/`).
-* `fs_validate_filename()` rejects empty/over-long names and, by default, subdirectories →
-  **one `--slot-save-path` per model** (`…/kv/<model-id>/`) with flat `<agent>.bin`. Each model is
-  its own process, so this costs nothing and keeps N free of path-syntax constraints.
-* A **busy slot is deferred, not rejected** — the HTTP call blocks until idle. Client needs a timeout.
-* A save also writes **context checkpoints and the MTP draft state** (`save_slot_checkpoints`,
-  `save_slot_draft`) — so `swift15` keeps its speculative state across an agent switch.
-* Restore validates only `magic` + `LLAMA_STATE_SEQ_VERSION`. Model, quantization, `n_ctx`, KV
-  types and RoPE are **not** validated, and in a `Release` build `GGML_ASSERT` is compiled out —
-  a stale file can silently corrupt the KV state instead of failing. Biggest risk in the feature.
+Only one group is resident, so RAM = `max over groups` — not the sum:
 
----
+| group (agent's model) | weights | host-side | KV @ 256 k, q8 | S=1 total |
+| --- | --- | --- | --- | --- |
+| `Qwen3.8-Flash-Next` IQ4_XS | 87.2 GiB GTT | ≈ 26.8 GiB (`ple`) | ≈ 3.3 GiB | **≈ 117 GiB** |
+| `Kolibri-1` Q8_0 | 77.4 GiB GTT | — | ≈ 3.2 GiB | **≈ 81 GiB** |
+| `Swift-1.5-Qwen3.8-27B` IQ3_S | 11.3 GiB GTT | — | ≈ 8.7 GiB | **≈ 20 GiB** |
 
-## 5. What the gateway must add
+On a 124.9 GiB box that means: **`S = 1` for the 90 GB class, `S = 2` is fine for everything
+≤ 60 GiB.** A second slot for flash-next (120 GiB) does not fit — which is exactly the case the
+per-group `slots` field exists for.
 
-1. **A compatibility manifest beside every blob** (refuse restore on any mismatch):
-   ```json
-   { "cache-format": 1, "llama-build": "b11829-184f65360",
-     "model": "<path>", "model-bytes": 93671559680, "model-mtime-ns": 0,
-     "n-ctx-slot": 131072, "cache-type-k": "q8_0", "cache-type-v": "q8_0",
-     "flash-attn": "on", "n-tokens": 11842, "slot-owner": "coder", "saved": "…" }
-   ```
-   `n-ctx-slot` is in it on purpose: it changes when `S` or `ctx-total` changes, and that
-   invalidates every cache.
-2. **A slot table** `slots: Vec<Option<AgentId>>` + `activate(agent)`:
-   `owner==agent` → run; `free slot` → `restore(agent)` if a blob exists; `all busy` → `save(LRU)`,
-   `restore(target)`. Pinned agents are never chosen as eviction victims.
-3. **Save before kill.** `managed-process` today goes `cancel_sender → kill()`; it needs
-   `Saving → Stopping → Starting → Restoring`. A crash skips the save — that must be a no-op.
-4. **Only persist what pays off**: skip when `n_tokens < min-tokens` (4 k ≈ 20 s of prefill);
-   below that, re-prefill is cheaper than the I/O.
-5. **Budget + GC**: `max-total-gib`, LRU by mtime, per-model dirs, and a startup sweep that drops
-   blobs whose build/model/ctx no longer matches (after a llama.cpp rebuild: all of them).
-6. **Serialise requests** (single-user policy) so `S` slots stay deterministic and a save can find
-   an idle one.
+Disk is far cheaper than expected, because a saved slot contains **only the used tokens**:
+
+| agent context | flash-next | swift15 | kolibri |
+| --- | --- | --- | --- |
+| 2 k tokens | 26 MiB | 66 MiB | 24 MiB |
+| 12 k | 160 MiB | 400 MiB | 150 MiB |
+| 64 k | 850 MiB | 2.2 GiB | 800 MiB |
+| 256 k | 3.3 GiB | 8.7 GiB | 3.2 GiB |
+
+15 agents × 12 k ≈ 2–6 GiB. Even 15 agents at full 256 k ≈ 50–130 GiB, which is a disk-budget
+question, not an architecture question — as the operator intended.
+(Caveat: a save also writes context checkpoints and the MTP draft state; `--ctx-checkpoints`
+defaults to 32 and can inflate SWA models like `kolibri`. Measure before trusting the table.)
 
 ---
 
-## 6. Verdict
+## 5. What persistence actually buys (and what it cannot)
 
-* The isolation idea is right, and upstream already provides both tiers (idle-slot RAM cache,
-  slot files). Neither needs a new binary or a patch.
-* **Do not size slots by agent count.** Slots are RAM; agents are disk. Start `S=1` (your original
-  formulation), allow `S` to grow to 2–4, let `N` grow without limit.
-* What it never buys: faster *model* switching — a 93.7 GB model still takes ~57 s to load. It buys
-  the prefill after the load, and it buys agent contexts that survive each other.
-* Effort vs payoff: agent routing + `id_slot` + swap table (medium) > persistence with manifest and
-  save/kill ordering (medium, real risk) > raising `S` (trivial config change).
+For a cross-group switch, total wall time is:
+
+```
+reload + save_old + restore_new          vs          reload + prefill_old_context
+```
+
+| agent context | reload (Vulkan) | restore | prefill instead | persistence saves |
+| --- | --- | --- | --- | --- |
+| 2 k | 57 s (flash-next) | ~0.01 s | ~10 s | ~10 s |
+| 12 k | 57 s | 0.05 s | ~58 s | **~58 s** |
+| 64 k | 57 s | 0.3 s | ~5 min | **~5 min** |
+| 256 k | 57 s | 1–3 s | 20 min+ | **~20 min** |
+
+Two honest conclusions:
+
+1. **Persistence never makes a model switch cheap** — the 57 s (or ~30 s with `mmap`) reload is
+   fixed. It shortens the first prompt afterwards, proportionally to the agent's context length.
+2. For these hybrid models the blob is so small that saving is nearly free — so `min-tokens: 2048`
+   is a safe, aggressive default (earlier I suggested 4096; 2 k already pays for itself).
+
+The real time win for a 15-agent setup comes from **reducing the number of groups**, not from
+persistence. One group per model file (typically 3 live, not 27) plus group-level `ctx` means most
+agent switches are free slot switches.
+
+---
+
+## 6. Verified llama.cpp mechanics (b11829)
+
+* `--parallel N` up to `LLAMA_MAX_SEQ = 256`; `n_ctx_seq = n_ctx / n_seq_max`, `n_ctx` rounded
+  down. `-c` is the **total** pool.
+* `--kv-unified` accepts up to 256 sequences in one pool; `--cache-idle-slots` (default on,
+  requires `--cache-ram`) clears idle slots into the RAM prompt cache (`try_clear_idle_slots()`).
+* `--slot-save-path DIR` is mandatory for slot actions; `POST /slots?id_slot=N&action=save|restore|erase`
+  with body `{"filename":"…"}`. Filepath is `slot_save_path + filename` (plain concat → trailing `/`).
+* `fs_validate_filename()` rejects subdirectories → **one `--slot-save-path` per group**
+  (`…/kv/<group-id>/`), flat `<agent>.bin`.
+* A busy slot is **deferred, not rejected** — the HTTP call blocks until idle; use a timeout.
+* A save also writes context checkpoints and the MTP draft state — `swift15` keeps its speculation.
+* Restore validates only `magic` + `LLAMA_STATE_SEQ_VERSION`. Model, quant, `n_ctx`, KV types and
+  RoPE are **not** validated, and `GGML_ASSERT` is compiled out in `Release` — a stale blob can
+  silently corrupt KV. **A gateway-side manifest is mandatory.**
+
+---
+
+## 7. Implementation plan
+
+**P0 — correctness (no server impact, can start now)**
+1. Replace the metadata updater: read GGUF headers directly (no `localhost:11440`, no `remove(0)`).
+2. Filter agents whose files are missing at load time; advertise only loadable ones.
+3. Fail fast (503 + reason) instead of ~360 spawn attempts over 3 minutes.
+4. API key via `LLAMA_API_KEY` env instead of argv.
+5. Fix the env map: drop `GGML_HIP_ENABLE_UNIFIED_MEMORY`, `GGML_VK_NODES_PER_SUBMIT`,
+   `HIP_LAUNCH_BLOCKING`; keep `GGML_VK_VISIBLE_DEVICES`.
+6. Memory guard before spawn (weights + `slots`×KV + `cache-ram` + reserve vs `MemAvailable`).
+
+**P1 — agent routing and groups (the structural change)**
+7. `agents/*.json` schema; compute `GroupKey` from identity + runtime; group agents.
+8. `/agent/{agent}/v1/chat/completions`; inject `id_slot`, `request-defaults`; drop the
+   `-min/-tiny/…/-max` alias multiplication and `/api/{n_parallel}/…`.
+9. Move sampling/template fields out of the process identity into payload defaults.
+10. `ModelConfiguration` split: identity / runtime / request-defaults / capabilities (derived).
+
+**P2 — group switching with persistence**
+11. Slot table + `activate(agent)`: free slot → restore if a blob exists; busy → save LRU, restore.
+12. `Saving → Stopping → Starting → Restoring` in `managed-process` (today: `cancel → kill`).
+13. Manifest beside every blob (build, model path+size+mtime, `n-ctx-slot`, kv types, `n-tokens`);
+    refuse mismatches; startup sweep after a llama.cpp rebuild.
+14. `max-total-gib` + LRU mtime GC.
+
+**P3 — tuning and observability** (after one measurement window)
+15. `--metrics`, load-time and peak-GTT logging, `GGML_VK_PERF_LOGGER` diagnosis of prefill.
+16. `ngram-simple` for the MoE agents, `draft-mtp` for `swift15`; batch/ubatch matrix.
+
+---
+
+## 8. Risks, in order
+
+1. **Silent KV corruption on restore** (no model/ctx validation upstream) → manifest, fail closed.
+2. **Save/kill race** → graceful save with timeout, then kill; crash = skip save, never an error.
+3. **Group explosion**: if `ctx-size` is treated as agent-level, a 15-agent setup can degrade into
+   15 groups and 15 reloads. Enforce group-level `ctx`.
+4. **Reload thrash**: alternating between two large groups pays 57 s each time. The mitigation is
+   policy (one group per model, slots within it), not code.
+5. **Disk growth** on SWA models via checkpoints → measure, then `--ctx-checkpoints 0` if needed.
+
+---
+
+## 9. Verdict
+
+The vision is implementable without patching llama.cpp, and it is compatible with the
+single-user/single-resident-model reality — *because* only one group is live at a time.
+
+The design in one sentence: **agents carry the fixed configuration; groups are derived from it;
+slots serve the agents of the live group; the disk carries every agent's KV across group
+switches.** Keep `ctx-size` on the group, keep sampling params out of the process, and the
+number of reloads collapses to the number of distinct models per session instead of one per
+UI toggle. Persistence then covers exactly the case that remains: coming back to a long agent
+context after its model was unloaded.
