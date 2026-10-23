@@ -1,3 +1,22 @@
+//! HTTP surface and model-servicing policy for the gateway.
+//!
+//! # Layering
+//!
+//! * [`application`] — routers, request extraction, payload normalisation, DTOs.
+//! * [`domain`] — ports (traits) and services (policy): who gets started, when, and how long the
+//!   gateway waits for it.
+//! * [`infrastructure`] — adapters: the llama.cpp controller, the HTTP client that forwards
+//!   requests, the static configuration loader.
+//!
+//! # Two rules that shape everything
+//!
+//! 1. **The chat UI's API is frozen.** `/chat/v1/…`, `/api/{n_parallel}/…`, the `/model` and
+//!    `/stop` prompt commands, the context-suffixed aliases and the `/v1/models` payload must
+//!    keep working. Agent routes are additive. See `docs/PLAN.md` §3.1.
+//! 2. **At most one language model is resident.** Every route that serves a model goes through
+//!    the same [`domain::ports::ModelsServiceInPort`], so an agent request, a `/model` command
+//!    and a chat-UI document load all stop and start the *same* process.
+
 pub mod application;
 pub mod domain;
 pub mod infrastructure;

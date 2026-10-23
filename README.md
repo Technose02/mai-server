@@ -1,116 +1,261 @@
 # mai-server
 
-re-import static model configurations
+A single-user gateway for local inference. It owns the inference child processes
+(`llama-server`, later `sd-cli`), exposes an OpenAI-compatible HTTP API, and serves a chat UI
+under `/chat`.
 
-```shell
-cargo run -p staticmodelconfig --example update_static_config_files
+It is built for one machine, one operator, one request at a time — and specifically for a
+**unified-memory APU**, where "VRAM" and system RAM are the same pool.
+
+> **Branch:** `review/llamacpp-runtime-audit`. This is not `main`. It carries the measured
+> rework of how llama.cpp is configured and driven. See [`docs/PLAN.md`](docs/PLAN.md) for
+> what is done, what is next, and what is deliberately out of scope.
+
+---
+
+## Why the machine shape drives the design
+
+On a unified-memory APU (e.g. Ryzen AI MAX+ 395 / Radeon 8060S, `gfx1151`, 124.9 GiB) there is
+no separate VRAM. The model, the KV cache, the prompt cache, the desktop and the compiler all
+draw from one budget, and a GPU-resident buffer is not reclaimable by the kernel.
+
+Four consequences run through the whole codebase:
+
+| consequence | where it shows up |
+| --- | --- |
+| Weights are 12–94 GB, so **exactly one language model is resident** | one `llama-server` process, switching = stop + start |
+| `--ctx-size` sizes the KV cache **at process start** | context is part of the process identity, never a request parameter |
+| `--load-mode mmap` keeps the model pages reclaimable (`mlock` pins them) | `load-mode` defaults to `mmap`, not `mlock`, not `auto` |
+| Loading a 94 GB model takes minutes | **no wall-clock timeouts** on loading; progress is logged instead |
+
+---
+
+## Crates
+
+| crate | owns |
+| --- | --- |
+| `staticmodelconfig` | agent configuration files, GGUF metadata, the models payload. No processes, no HTTP. |
+| `inference-backends` | how a backend is turned into a child process: argv, env, readiness, the process identity (`group_key`) |
+| `managed-process` | the generic "one child process behind a state machine" helper (start/stop/restart, cancel channel) |
+| `gw-server` | the HTTP surface, routing, and the policy for which model is served when |
+
+Dependency direction is strictly `gw-server → {inference-backends, staticmodelconfig, managed-process}`
+and `inference-backends → managed-process`. `staticmodelconfig` depends only on
+`inference-backends` for the shared value types (`ContextSize`, `LoadMode`, `OnOffAutoValue`).
+
+## Request flow
+
+```
+client
+  │  POST /chat/v1/chat/completions            (chat UI, frozen API)
+  │  POST /api/{n}/v1/chat/completions         (OpenAI-compatible API, frozen)
+  │  POST /agent/{agent}/v1/chat/completions   (additive agent surface)
+  ▼
+gw-server::application::openairouter
+  ├─ normalize payload ................. inject `model` when missing, drop `max_tokens:-1`
+  ├─ resolve target .................... `/model …` command > agent route > payload `model`
+  ├─ apply request defaults ............ sampling / chat_template_kwargs / reasoning_effort
+  ├─ ensure the target is served ....... DefaultModelsService (see below)
+  └─ forward ........................... infrastructure::localllamacppclient
+                                          ▼
+                                        llama-server (one process)
 ```
 
-run with request-logger-middleware (will generate, use and log new random apikey)
+`DefaultModelsService` is the only place that decides to start or stop a backend. It waits
+until the running process **configuration** equals the requested one — not until the *name*
+matches, because several names can share one process.
 
-```shell
-cargo run --release -- -l
+---
+
+## Configuration: one file per agent
+
+Files live in `staticmodelconfig/static_config_files/*.json`. The path is compiled in
+(`env!("CARGO_MANIFEST_DIR")`), so **binary and configs must ship from the same tree**.
+
+```jsonc
+{
+  "agent": "qwen3.8-flash-next-thinking-iq4-xs-cq8",   // routing key, also the KV cache name
+  "model":  { "model-path": "…-00001-of-00003.gguf", "mmproj-path": "…mmproj-BF16.gguf" },
+  "runtime": {
+    "ctx-size": 262144,                 // upper bound for this agent
+    "n-gpu-layers": 99, "load-mode": "mmap", "flash-attn": "on",
+    "batch-size": 2048, "ubatch-size": 512,
+    "cache-type-k": "q8_0", "cache-type-v": "q8_0", "cache-reuse": 256,
+    "spec-type": "draft-mtp", "spec-draft-n-max": 3,     // optional
+    "jinja": true
+  },
+  "request-defaults": {                 // applied per request, never restarts anything
+    "temperature": 1.0, "top-k": 20, "top-p": 0.95, "min-p": 0.0,
+    "repeat-penalty": 1.0, "presence-penalty": 0.0,
+    "chat-template-kwargs": "{\"enable_thinking\":false}", "reasoning-effort": "high"
+  },
+  "capabilities": ["completion", "multimodal"],          // optional override
+  "vocab-type": 2                                        // optional override
+}
 ```
 
-run with pre-defined apikey and request-logger-middleware
+The three sections have different lifetimes, and that split is the point of the format:
 
-```shell
-cargo run --release -- -k <apikey> -l
-```
+| section | change requires | examples |
+| --- | --- | --- |
+| `model` | restart (new process, new KV) | weights, projector, draft model |
+| `runtime` | restart | `ctx-size`, `n-gpu-layers`, KV types, `spec-*`, batching |
+| `request-defaults` | **nothing** | temperature, top-k/top-p/min-p, penalty, template kwargs, reasoning effort |
 
+`capabilities` and `vocab-type` are the only stored metadata. Everything else — `n_params`,
+`size`, `n_embd`, `n_vocab`, `n_ctx_train`, `n_layer` — is read from the GGUF header at
+startup (`ggufmeta`), so it cannot drift from the weights.
 
-A Rust-based server for generative AI inference with multiple model backends.
+Old flat files (`alias`, `model-path`, `max-ctx-size`, …) are still readable; the loader
+converts them in memory. Files whose model or projector is missing are skipped with one log
+line and never advertised.
 
-TODO:
-- error-handling and logging
-- apikey for security-layer AND llama.cpp
-- reintegrate UI (clever dedicated routing needed)
+### The context size is carried by the alias
 
-## Overview
+The alias encodes *(model, context size)* — that is what it is for, and it is the only thing a
+client sends:
 
-mai-server is a modular, high-performance server architecture designed for serving large language models and other generative AI systems. The project combines:
-- A flexible gateway server (gw-server)
-- Multiple inference backends (including llama.cpp)
-- Process management utilities
+| alias | context | when to use |
+| --- | --- | --- |
+| `…-iq4-xs` | the agent's configured `ctx-size` | default |
+| `…-iq4-xs-max` | 262144 | full window |
+| `…-iq4-xs-large` | 131072 | half the KV cache |
+| `…-iq4-xs-small` | 32768 | small KV footprint |
+| `…-iq4-xs-40960` | 40960 | any custom value |
 
-The system is designed to support various model architectures and inference scenarios while maintaining a clean, maintainable codebase.
+Rules (`LoadedAgent::ctx_for`): a suffix can ask for **less** than the configured `ctx-size`,
+never more; a bare name means the configured maximum; the configured maximum itself is capped
+to the model's training context. The files advertise every hint up to the configured maximum,
+so the models page lists one entry per context size — 529 entries for 95 agents.
 
-## Architecture
+Changing the context size restarts the process, because llama.cpp allocates the KV cache at
+load. It cannot grow afterwards; an agent fills the window up to its ceiling and stops there
+(context shift is off by default in this llama.cpp build).
 
-### Core Components
+### What triggers a restart
 
-**1. gw-server**
-- HTTP gateway for client requests
-- Supports multiple model types and configurations
-- Includes TLS integration (Let's Encrypt)
-- Modular design with pluggable backends
+`LlamaCppConfigArgs::group_key()` is the process identity: model paths, `ctx-size`, GPU layers,
+load mode, flash-attn, fit, batching, KV types, cache sizes, speculative decoding, embeddings
+and the reasoning *process* flags. Everything the gateway can apply to a request body
+(sampling, `chat_template_kwargs`, `reasoning_effort`) is excluded.
 
-**2. inference-backends**
-- **llama.cpp backend**: Integration with llama.cpp for efficient LLM inference
-  - Supports quantized models (Q8_0, etc.)
-  - Handles model loading and execution
-  - Configurable through JSON files
-- **ComfyUI backend**: For image generation workflows
+Two names that resolve to the same key share one process. Changing `temperature`, or switching
+between `…-iq4-xs` and `…-iq4-xs-max` when both mean 262144, costs nothing.
 
-**3. managed-process**
-- Process management utilities
-- Handles external process execution and monitoring
-- Supports both local and remote processes
+---
 
-## Key Features
+## HTTP surface
 
-- **Modular Design**: Easy to add new backends or modify existing ones
-- **Performance**: Optimized for high-throughput inference
-- **Flexibility**: Supports multiple model types and configurations
-- **Security**: Built-in TLS with automatic certificate management
-- **Extensibility**: Well-structured codebase for future development
+The chat UI's API is **frozen**: routes, payloads and alias names must keep working.
+Agents are added beside it, never instead of it.
 
-## Getting Started
+| surface | status |
+| --- | --- |
+| `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | frozen |
+| `POST /api/{n_parallel}/v1/{*path}`, `POST /api/v1/{*path}` | frozen |
+| `GET /v1/models` (chat-ui alias) | frozen |
+| `/model <name>` and `/stop` prompt commands | frozen |
+| `POST /agent/{agent}/v1/chat/completions` | **new, additive** |
+| `ANY /agent/{agent}/v1/{*path}` | **new, additive** |
+| admin: `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the agent policy (see gaps) |
 
-### Prerequisites
-- Rust 1.70+
-- Cargo
-- Git
-- Docker (optional, for some backend components)
+An unknown agent is answered with `404` without touching any process. A request for a model
+that cannot be resolved is answered with `503`.
 
-### Installation
+---
+
+## Running
+
 ```bash
-# Clone the repository
-git clone https://github.com/yourusername/mai-server.git
+# production-ish: TLS, domain certificate, Vulkan backend, keys from .env
+./run_vulkan.sh          # or ./run_rocm.sh
 
-# Navigate to project root
-cd mai-server
+# local: plain HTTP on 11434, no TLS
+./run_local_vulkan.sh    # or ./run_local_rocm.sh
 
-# Build the project
-cargo build --release
+# direct
+cargo run --release -p gw-server -- --api-key <key> --vulkan
 ```
 
-### Configuration
-The system uses JSON configuration files for model definitions. Key files include:
-- `gw-server/http/*.json`: Model configurations
-- `inference-backends/examples/cli_controlled.rs`: Example usage
+The accelerator is a **startup flag** (`--vulkan` / `--rocm`), not an agent property: both
+builds must come from the same llama.cpp commit, because KV caches and the models payload refer
+to that build.
 
-## Usage
+### Flags
 
-### Running the Server
+`--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
+`-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
+`--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
+`--no-default-embedding-startup` · `--no-chatui-model-ensure` · `--chat-pwa`
+
+### Environment
+
+| variable | meaning | default |
+| --- | --- | --- |
+| `MAI_SERVER_APIKEY` / `MAI_SERVER_NO_APIKEY` | client key (`.env`) | — |
+| `LLAMACPP_EXECDIR_LLM` | directory containing `build-vulkan/` / `build-rocm/` | `/data0/inference/llama.cpp` |
+| `DEFAULT_CHAT_LLM` | model served when the chat UI opens | `qwen3.8-27b-thinking-swift15-…` |
+| `LLAMACPP_LLM_PORT` / `LLAMACPP_EMBEDDINGS_PORT` | backend ports | 11440 / 11441 |
+| `LLAMACPP_THREADS` / `LLAMACPP_THREADS_BATCH` | CPU threads for tokenization and host-side ops | physical core count (16 here) |
+
+Backend environment is intentionally minimal (`gw-server/src/main.rs::environment_args`):
+Vulkan gets `GGML_VK_VISIBLE_DEVICES=0` and `RADV_PERFTEST=nogttspill`; ROCm gets nothing,
+because every variable that used to be set there was a no-op or harmful (see the audit).
+
+---
+
+## Operational behaviour worth knowing
+
+* **One language model at a time.** Asking for another agent or model stops the current
+  process and starts the next. Two concurrent requests for different models cannot both win;
+  the later one wins and the earlier one waits for its turn.
+* **No load timeout.** A 93.7 GB model may need minutes. While waiting, the gateway logs
+  `waiting for languagemodel backend '…' for 40s (state: Starting)` every 10 s. It gives up only
+  when the name cannot be resolved or the backend died four times in a row for the same target.
+* **Measured on this machine** (flash-next IQ4_XS, 262144 ctx, q8 KV, Vulkan): load 66 s,
+  prefill ≈ 371 t/s at 9.5 k tokens, decode ≈ 21 t/s, GTT ≈ 67 GiB, `VmLck` 0,
+  `MemAvailable` ≈ 55 GiB with the model resident.
+* **Prompt cache** lives in host RAM (`--cache-ram 4096`, overridable per agent). `cache-reuse`
+  is silently disabled by llama.cpp for multimodal models.
+* **`--timeout`** passed to `llama-server` is 60000 *seconds*: an idle read/write timeout, not a
+  generation limit.
+
+---
+
+## Development
+
 ```bash
-# Start the server
-cargo run --release --bin gw-server
+cargo check --workspace --all-targets
+cargo test  --workspace --lib          # 30 unit tests (9 staticmodelconfig, 18 gw-server, 3 sd)
+cargo test  -p gw-server --test chat_ui_integration   # 25 tests, frozen-API guard
+
+# inspect what the gateway will derive from a model
+cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
 ```
 
-### Connecting Clients
-Clients can connect via HTTP to the gateway server, which routes requests to appropriate backends based on model configuration.
+Documentation map:
 
-## Contributing
+| file | content |
+| --- | --- |
+| [`docs/PLAN.md`](docs/PLAN.md) | decisions, phases, API compatibility contract, measured results |
+| [`docs/llamacpp-runtime-audit.md`](docs/llamacpp-runtime-audit.md) | the audit that started this: findings with evidence |
+| [`docs/kv-persistence-and-agents.md`](docs/kv-persistence-and-agents.md) | agent/group/slot design, KV persistence |
+| [`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) | **regions not yet examined in depth, and why they matter** |
 
-Contributions are welcome! Please follow these steps:
-1. Fork the repository
-2. Create a new branch for your feature/fix
-3. Make your changes
-4. Submit a pull request
+---
+
+## Known gaps
+
+Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewed-areas.md).
+
+1. `localllamacppclient` (650 lines) — resumable streams, keepalive, `X-Conversation-Id` — has
+   not been reviewed; the UI's "stuck after 503" symptom lives there.
+2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
+   can panic a task and leave the state machine wedged.
+3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
+4. KV persistence across process restarts (P2) is designed but not implemented.
+5. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
 
 ## License
-MIT License - see LICENSE file for details
 
-## Contact
-For questions or support, please open an issue on GitHub.
+MIT — see [`LICENSE`](LICENSE).

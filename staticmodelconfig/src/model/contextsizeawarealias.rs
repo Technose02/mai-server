@@ -1,3 +1,18 @@
+//! Alias ⇄ (model, context size) encoding.
+//!
+//! The alias is the only thing a client sends, so it also carries the context size the process
+//! should be built with: `…-max` = 262144, `…-large` = 131072, `…-moderate` = 65536,
+//! `…-small` = 32768, `…-tiny` = 16384, `…-min` = 8192, `…-<digits>` = that value.
+//!
+//! Parsing is deliberately permissive: if the part after the last `-` is neither a known hint nor
+//! a number, the whole string is the model name (`…-iq4-xs` stays one name). Consequence: a name
+//! that happens to end in a number (`…-fast-0`) parses as a custom context of 0, which llama.cpp
+//! reads as "use the model's own context".
+//!
+//! This module only *decodes*. Whether a requested size is allowed is decided by
+//! `LoadedAgent::ctx_for`: a request may ask for less than the agent's configured maximum, never
+//! more.
+
 use inference_backends::ContextSize;
 
 const CTX_SIZE_HINT_T262144: &str = "max";

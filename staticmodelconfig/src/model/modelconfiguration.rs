@@ -1,3 +1,13 @@
+//! **Legacy (v1) model configuration — read-only.**
+//!
+//! The flat layout (`alias`, `model-path`, `max-ctx-size`, `vocab-type`, `n-params`, …) that all
+//! files used before the agent rework. It is kept so that a checkout with old files still loads;
+//! `AgentConfiguration` converts it in memory.
+//!
+//! Do not add fields here. Anything that changes a process belongs in `runtime`, anything that
+//! changes one request belongs in `request-defaults`, and model metadata is derived from the
+//! GGUF header.
+
 use crate::{Error, Result};
 use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
 use serde::{Deserialize, Serialize};

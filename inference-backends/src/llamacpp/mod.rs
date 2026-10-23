@@ -1,3 +1,12 @@
+//! The `llama-server` backend: command line, child process, readiness detection.
+//!
+//! A process counts as ready when its stderr contains `listening on http`; until then the
+//! gateway only knows it is `Starting`. The child is spawned with `kill_on_drop`, so a panic in
+//! the owning task terminates it — which also means the state machine must be told; see
+//! `managed_process`.
+//!
+//! Nothing here decides *whether* to restart; that is `LlamaCppConfigArgs::group_key`'s job.
+
 use managed_process::{BackendController, ProcessProtocol, RunBackendProcess};
 use std::process::Stdio;
 use tokio::{

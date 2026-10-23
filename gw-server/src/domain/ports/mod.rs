@@ -1,3 +1,12 @@
+//! Ports: the interfaces between the application layer and the adapters.
+//!
+//! [`ModelsServiceInPort`] is where model life-cycle policy lives conceptually: routers ask
+//! "make sure this is served" and never start a process themselves. That is what guarantees the
+//! single-language-model invariant across the frozen API and the agent surface.
+//!
+//! [`ModelLoaderOutPort`] hides whether configurations come from disk, a database or a test
+//! double.
+
 use crate::application::model::StableDiffusionPromptDto;
 use async_trait::async_trait;
 use axum::{

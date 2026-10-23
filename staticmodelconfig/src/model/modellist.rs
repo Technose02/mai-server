@@ -1,3 +1,12 @@
+//! The payload of the models endpoint.
+//!
+//! This is a published contract: the chat UI lists its entries as selectable models and sends
+//! the ids back verbatim. Keep the shape stable — additive fields are fine, renamed or removed
+//! ones are not (see `docs/PLAN.md` §3.1).
+//!
+//! Entries are produced from `LoadedAgent`s, so the metadata in them comes from the GGUF header
+//! while `capabilities` and `vocab_type` come from the agent file's overrides.
+
 use super::ggufmeta::GgufMeta;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};

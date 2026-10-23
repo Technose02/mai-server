@@ -1,0 +1,178 @@
+# Unreviewed areas and open risks
+
+Companion to `docs/PLAN.md`. Purpose: list the parts of the codebase that were **not** examined
+in depth during the llama.cpp rework, say why each one might conflict with the new concepts, and
+name the concrete thing to check.
+
+Method: code that was read closely — `staticmodelconfig` (config loader, GGUF reader, alias
+codec, model list), `inference-backends/llamacpp`, `managed-process` (state machine),
+`gw-server` routers, `ModelsServiceInPort`, the payload normalisation and the process-lifecycle
+paths. Everything below was read only structurally (signatures, call sites, greps).
+
+---
+
+## 1. `infrastructure::adapter::localllamacppclient` (650 lines) — highest priority
+
+Forwards requests to `llama-server`, relays SSE, emits keepalives, and implements resumable
+streams keyed by `X-Conversation-Id`. It was **not** reviewed.
+
+Why it matters now: the UI's "never stops processing" symptom after a 503 points here, not at
+model loading. Observed in the same session:
+
+```
+POST /chat/v1/streams/lookup            -> 503 in 7.7 s
+POST /chat/v1/chat/completions          -> 503 in 180.4 s   (the old load timeout)
+GET  /chat/v1/stream/m/conv_id=…        -> 404               (UI's resume probe)
+```
+
+The gateway now waits instead of failing, so the trigger is gone. The *handling* is still
+unverified: what happens to a registered stream when the upstream answers 5xx **before** headers,
+whether a stream is unregistered on every failure path, and whether the 3 s
+`pool_idle_timeout` can hand a stale connection to a long generation. Also 20 `unwrap()` and
+6 `expect()` in this file.
+
+Check: stream registration/unregistration on error paths; keepalive frames vs. SSE framing;
+whether `X-Conversation-Id` survives a model switch (it should not be resumed against a new
+process).
+
+## 2. Process-lifecycle panics
+
+`inference-backends/src/llamacpp/mod.rs` uses `cmd.spawn().unwrap()`,
+`proc_handle.kill().await.unwrap()` and `notifier.send(...).await.unwrap()`; the state manager
+has 11 `unwrap()`s, and `BackendController::start/stop/read_state` unwrap their channel sends.
+
+Why it matters: a panic in the supervisor task closes the controller channel, after which every
+`start`/`read_state` panics too — one failed spawn wedges the gateway instead of answering 503.
+Not observed, but it is the failure mode that matters most for a long-running single-user
+service.
+
+Check: replace the spawn/kill sends with logged errors; decide whether a dead controller should
+be fatal (process exit) or recoverable.
+
+## 3. The admin surface bypasses the agent policy
+
+`PUT /admin/llamacpp/{llm,embedding}` accepts a full `LlamaCppRunConfigDto` — including `env`
+and the sampling arguments. Two consequences under the new model:
+
+* sampling pushed there no longer triggers a restart (it is not part of `group_key`), so it
+  silently has no effect on an already-running process;
+* `env` *is* part of `LlamaCppRunConfig`'s equality but not of `group_key`, so an env-only change
+  restarts, while a sampling-only change does not.
+
+Check: decide whether this endpoint stays as a debug tool, is restricted to agent names, or is
+removed.
+
+## 4. `ensure_any_languagemodel_is_served` semantics changed
+
+It now accepts `Starting` and `Stopping` as "something is being served". That is what stopped the
+restart storm (36 spawns in 9 s), but it means: opening the chat UI while a *different* model is
+loading will not switch to the configured default. Intended — but the UI may display a model chip
+that does not match what is actually running.
+
+Check: whether the UI should learn the running model from `/props` instead of from its own state.
+
+## 5. There is no timeout at all now
+
+The wait loop ends only on success, an unresolvable name, or 4 consecutive deaths. A *hang* (wedged
+GPU, mmap thrash that never finishes, driver stall) waits forever. That is the requested behaviour,
+but it has no escape hatch.
+
+Suggestion (not implemented): `LLAMACPP_MODEL_LOAD_TIMEOUT_SECS`, default `0` = disabled, only
+consulted when set.
+
+## 6. `AgentConfiguration.aliases` is unused
+
+The field exists ("additional names for this agent") but nothing reads it. Either implement
+alias→agent resolution (which would also solve old names after a rename) or delete it before it
+becomes a trap.
+
+## 7. Schema fields that are accepted but not wired
+
+| field | state |
+| --- | --- |
+| `runtime.slots` | parsed, unused — belongs to the KV-slot work (P2) |
+| `runtime.tensor-overrides` | parsed; the loader logs a warning and does **not** emit `--override-tensor` |
+| `runtime.prio` | wired |
+| `aliases` | unused (see above) |
+
+`tensor-overrides` is the interesting one: on Vulkan the `qwen4exp` per-layer embedding table
+(`ple.*`) stays host-side, and `-ot 'ple.*=CPU'` would make that placement explicit instead of
+implicit (P3.1). Ten lines in `LlamaCppConfigArgs::apply`.
+
+## 8. Overrides kept only for payload stability
+
+`capabilities` and `vocab-type` are stored because they cannot be derived (`vocab_type` is
+llama.cpp's own enum) and because removing them would change `/v1/models`. Note that 8 embedding
+configs still advertise `["completion"]` — pre-existing wrongness, preserved deliberately. If the
+UI ever stops reading those fields, drop them.
+
+## 9. `ContextSize::from(u64)` does not know 262144
+
+`From<u64>` maps 8192…131072 but falls through to `Custom` for 262144, and `alias()` renders a
+custom value as `-262144` rather than `-max`. Harmless today (the advertised list uses the
+explicit `T262144` variant, and both spellings resolve to the same process), but any new code
+that derives an alias from a number will produce the ugly form.
+
+## 10. The configuration directory is a compile-time constant
+
+`gw-server/src/main.rs` resolves `CARGO_MANIFEST_DIR/../staticmodelconfig/static_config_files`.
+Two checkouts exist (`mai-server` and `mai-server-vibe`), so a binary always reads the configs of
+the tree it was built in. Deploy = binary **and** configs from one tree; a stale binary keeps
+reading an old directory.
+
+Check: is that acceptable, or should the path be a runtime argument with the compile-time value
+as fallback?
+
+## 11. Startup cost of metadata derivation
+
+95 agent files → 27 unique GGUF files → header parse, including a walk of the tokenizer array (for
+`n_vocab`) and the tensor-info table (for `n_params`). Not measured precisely. If startup becomes
+noticeable, cache the derived metadata next to the model, keyed by file size + mtime.
+
+## 12. `physical_core_count()` reads sysfs
+
+`/sys/devices/system/cpu/*/topology/thread_siblings_list`, capped by
+`available_parallelism()`. Under a cpuset/container restriction this may over-report. A wrong value
+here only costs throughput, not correctness — but it silently changes the spawned command line.
+
+## 13. Stable-diffusion paths are unreviewed
+
+`defaultstablediffusionservice`, `stablediffusionjobresolver`, the ComfyUI backend and the whole
+`stablediffusioncpp` config surface were not reviewed. One surprising coupling *is* visible from
+the chat path: `openairouter` calls `stable_diffusion_service.abort_all()` on **every** chat
+completion request.
+
+Check: whether aborting image jobs on every chat message is intended.
+
+## 14. Test coverage gaps
+
+The integration tests use mock services. Nothing spawns a real `llama-server`, so the following
+are only verified by hand:
+
+* alias context suffix → `--ctx-size` on the real command line (verified with `bge-m3`, 1.2 GB:
+  `-small` → `--ctx-size 8192`, bare name → same process, no second spawn);
+* crash-loop guard;
+* the readiness comparison across two names in one group.
+
+A cheap automated test could reuse the `bge-m3` trick — it loads in ~2 s.
+
+## 15. UI-side behaviour (outside this repo)
+
+* `GET /chat/tools` answers `403` (seen in devtools) — the UI probes it; unclear whether expected.
+* After a 503 the UI shows "Server Error" but keeps its stream state until the resume probe
+  finishes, which is why it looks like "still processing".
+* The model list contains 529 entries (95 agents × context hints). If that is too much for the
+  model picker, the fix is UI-side filtering, not removing the mechanism.
+
+---
+
+## Deliberately not changed (so nobody "fixes" them by accident)
+
+* The context suffix is the transport for context size; a suffix may ask for **less** than the
+  configured maximum, never more.
+* Sampling, `chat_template_kwargs` and `reasoning_effort` stay out of the process identity.
+* `reasoning` and `reasoning_budget` stay **in** it — llama.cpp only accepts them as process
+  flags.
+* The frozen chat-UI surface: routes, alias names, `/v1/models` payload.
+* `ensure_any` not overriding a starting backend.
+* No wall-clock timeout on model loading.

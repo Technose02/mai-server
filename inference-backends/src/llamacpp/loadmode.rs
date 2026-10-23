@@ -1,3 +1,13 @@
+//! How the model file is loaded into memory.
+//!
+//! `auto` is llama.cpp's default and resolves to `mmap` for discrete GPUs — but *not* on an
+//! integrated GPU: every backend reports `mmap_support = false` for an iGPU
+//! (`ggml-vulkan.cpp`, `ggml-cuda.cu`), so `auto` silently means "read into buffers".
+//!
+//! `mlock` reads into anonymous memory and pins it. On a unified-memory machine those pages can
+//! never be reclaimed and the OOM killer becomes the only relief valve. `mmap` keeps them
+//! file-backed and reclaimable, which is what the gateway defaults to.
+
 use std::fmt::Display;
 
 use serde::{Deserialize, Serialize, de::Visitor};

@@ -14,6 +14,7 @@ DONE P1.2/1.4 process identity = group key; sampling/template applied per reques
 DONE P1.3a additive agent routes live; existing API untouched (25 integration tests)
 DONE P1.1b 34 deprecated configs deleted (model/mmproj path gone): 129 -> 95 files, 0 unusable
 DONE P1.1c 95 configs migrated to the nested schema; legacy reader still supported
+DONE      docs: new README, crate/module rustdoc, docs/unreviewed-areas.md
 NEXT P1.3b agents/ directory (3 files) + GET /agents; /v1/models stays byte-identical
 BLOCKED   P2 end-to-end save/restore and the rest of P3 need the model unloaded
 ```

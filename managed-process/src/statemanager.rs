@@ -1,3 +1,15 @@
+//! The state machine behind `BackendController`.
+//!
+//! All transitions are driven by three inputs: a `StartProcess` request, a `StopProcess`
+//! request, and a `ProcessFinished` report from the backend. The interesting rules:
+//!
+//! * a start request whose config equals the current (or the queued next) config is a no-op —
+//!   this is what makes "same process, different request" cheap;
+//! * a start request that differs while running queues the new config and cancels the current
+//!   process, so a burst of switches collapses into the last one;
+//! * a backend that dies without a queued successor leaves the state at `Stopped`, which is what
+//!   the gateway's wait loop watches to notice a crash loop.
+
 use crate::{ProcessProtocol, ProcessState, RunBackendProcess};
 use std::{
     fmt::Debug,

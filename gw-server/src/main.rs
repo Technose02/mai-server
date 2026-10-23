@@ -1,3 +1,18 @@
+//! Gateway startup: configuration directory, accelerator selection, TLS, routers.
+//!
+//! Everything host-shaped lives here for now (the plan is a `host-policy.json`):
+//!
+//! * `AcceleratorBackend` — which `llama-server` binary and which environment it gets. Both
+//!   backends are first-class; `--rocm` / `--vulkan` is a startup switch.
+//! * `LlamaCppBackendConfig` — ports and exec directories, all overridable by flag or env.
+//! * `physical_core_count()` — `--threads` / `--threads-batch` default to physical cores, not SMT
+//!   siblings: on a unified-memory APU an over-subscribed CPU side competes with the GPU for
+//!   bandwidth.
+//!
+//! The configuration directory is resolved at **compile time**
+//! (`CARGO_MANIFEST_DIR/../staticmodelconfig/static_config_files`), so a binary always reads the
+//! configs of the tree it was built in.
+
 use axum::routing::Router;
 use axum_server::tls_rustls::RustlsConfig;
 use gw_server::{
