@@ -25,7 +25,7 @@ Four consequences run through the whole codebase:
 | --- | --- |
 | Weights are 12–94 GB, so **exactly one language model is resident** | one `llama-server` process, switching = stop + start |
 | `--ctx-size` sizes the KV cache **at process start** | context is part of the process identity, never a request parameter |
-| `--load-mode mmap` keeps the model pages reclaimable (`mlock` pins them) | `load-mode` defaults to `mmap`, not `mlock`, not `auto` |
+| `--load-mode mlock` is the safe default; `mmap` is opt-in | `mmap` stalls on the ROCm path while copying a 93.7 GB mapping into device buffers; `mlock` loads it in ~73 s |
 | Loading a 94 GB model takes minutes | **no wall-clock timeouts** on loading; progress is logged instead |
 
 ---
@@ -212,9 +212,18 @@ because every variable that used to be set there was a no-op or harmful (see the
 * **No load timeout.** A 93.7 GB model may need minutes. While waiting, the gateway logs
   `waiting for languagemodel backend '…' for 40s (state: Starting)` every 10 s. It gives up only
   when the name cannot be resolved or the backend died four times in a row for the same target.
-* **Measured on this machine** (flash-next IQ4_XS, 262144 ctx, q8 KV, Vulkan): load 66 s,
-  prefill ≈ 371 t/s at 9.5 k tokens, decode ≈ 21 t/s, GTT ≈ 67 GiB, `VmLck` 0,
-  `MemAvailable` ≈ 55 GiB with the model resident.
+* **Measured on this machine** (ROCm, 262144 ctx):
+  * `swift15` IQ3_S: load 3–8 s, decode **18.7 t/s at temp 1.0, 22.2 t/s at temp 0.0**;
+  * `flash-next` IQ4_XS (93.7 GB): load ~60 s, decode ≈ 21 t/s, GTT ≈ 67 GiB;
+  * switching `swift15 → flash-next`, including the answer: 74 s.
+* **Decode speed depends on sampling, not only on the backend.** Speculative decoding
+  (`draft-mtp`) accepts more draft tokens when the sampler is deterministic: measured draft
+  acceptance 0.44 at `temperature 1.0` vs 0.60 at `0.0`. GPU-bound decode is otherwise
+  identical across `mlock`/`mmap` and 8/32 vs 16/16 threads.
+* **Leftover backends are reaped at startup.** A gateway killed by a signal leaves its children
+  behind (they hold the ports and the GTT pool); the next start kills any `llama-server` that
+  uses its own binary *and* one of its own ports, and refuses to start on a port that is still
+  taken, with a clear message instead of a silent exit.
 * **Prompt cache** lives in host RAM (`--cache-ram 4096`, overridable per agent). `cache-reuse`
   is silently disabled by llama.cpp for multimodal models.
 * **`--timeout`** passed to `llama-server` is 60000 *seconds*: an idle read/write timeout, not a

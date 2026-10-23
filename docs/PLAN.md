@@ -68,7 +68,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D3 | Sampling/template params leave the process identity, become payload defaults | already per-request in the API and already forwarded verbatim |
 | D4 | Slots are **RAM**, agents are **disk**; never size slots by agent count | 15 × 256 k would be ~50 GiB KV; `S = 1` for the 90 GB class, `S = 2` ≤ 60 GiB |
 | D5 | Only one group resident → RAM = **max over groups** | makes 15+ agents affordable on 124.9 GiB |
-| D6 | `--load-mode mlock` → **explicit `mmap`** (not `auto`) | 26.8 GiB anonymous pinned memory is unreclaimable; and `auto` is *not* mmap on this box — both backends report `mmap_support = false` for integrated GPUs (`ggml-vulkan.cpp:15416`, `ggml-cuda.cu:5524`), so `auto` silently means "read into buffers" |
+| D6 | **`mlock` is the default** (D6 revised after measurement) | `mmap` does free ~30 GiB of pinned host memory on Vulkan, but on the **ROCm** path it hangs inside `load_tensors` for the 93.7 GB model (>120 s, no progress, memory not exhausted) while `mlock` loads it in 73 s. Decode is identical either way. `mmap` remains opt-in per agent, documented as experimental for very large models |
 | D7 | `-ngl` stays explicit, `--fit off` written out | `--fit` aborts when `-ngl` is set, so it is dormant today; activating it could *reduce* offload |
 | D8 | **Both backends first-class.** Backend is a *process*-level property, flipped by `--rocm`/`--vulkan` | operator uses both; ROCm PP is 1.2–1.5× faster, Vulkan TG far faster → the better choice depends on prompt/output ratio |
 | D9 | No extra slots / `--kv-unified` for *concurrency* | single-user requirement |
@@ -82,6 +82,8 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D17 | **The existing HTTP API is frozen; agents are additive** | the chat UI depends on `/chat/v1/…`, `/api/{n_parallel}/…`, `/model` + `/stop`, the ctx-suffixed aliases and the `/v1/models` payload. Agents get new routes only; nothing is removed or renamed |
 | D18 | Agents share the **single** language-model controller | invariant: at most one LLM process. An agent request stops the running model exactly like a model switch does today |
 | D19 | **The ctx suffix in the alias is the transport for the context size** — kept, not removed | that is what the alias is for: `…-max`, `…-32768`, bare name. The agent's `runtime.ctx-size` is the *upper bound*; a suffix may ask for less, never more, and a bare name means the configured maximum. Reload on a ctx change is inherent (KV is allocated at process start) |
+| D21 | **Reap orphaned backends at startup + refuse a busy port explicitly** | `kill_on_drop` never runs on `SIGTERM`, so a stopped gateway leaves `llama-server` children holding ports and GTT. Orphans are re-parented to `systemd --user`, not PID 1 |
+| D22 | **Decode speed is reported together with its sampling** | MTP draft acceptance depends on the sampler: 0.60 at `temp 0.0` vs 0.44 at `1.0` (22.2 vs 18.7 t/s) |
 | D20 | **No wall-clock timeouts on model loading.** Removed the 3-minute waits (4 sites) and the 60 s embedding wait | a 93.7 GB load legitimately exceeds 3 min. The wait now ends only on success, on an unresolvable name, or after 4 consecutive backend deaths for the same target; progress is logged every 10 s |
 
 ---

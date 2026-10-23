@@ -168,6 +168,81 @@ impl AcceleratorBackend {
 const LLAMACPP_THREADS_ENV: &str = "LLAMACPP_THREADS";
 const LLAMACPP_THREADS_BATCH_ENV: &str = "LLAMACPP_THREADS_BATCH";
 
+/// Kills `llama-server` processes from a previous gateway run that were left behind.
+///
+/// `kill_on_drop(true)` does not help when the gateway is terminated by a signal that skips
+/// destructors (`SIGTERM`, `SIGKILL`): the child keeps running and keeps the port, the GTT pool
+/// and its memory. The next start then dies with an unhelpful "exit status 1" (the port is
+/// taken) or thrashes the machine (an old model still holds RAM).
+///
+/// Detection is deliberately narrow: a process is reaped only if its `argv[0]` is exactly the
+/// backend command we are about to use **and** its command line carries one of our own backend
+/// ports. Orphans cannot be found by `ppid == 1` alone - on a systemd user session they are
+/// re-parented to `systemd --user`, not to init.
+fn reap_orphaned_backends(command: &str, ports: &[u16]) -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut killed = 0;
+
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if pid == std::process::id() as i32 {
+            continue;
+        }
+
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let cmdline = String::from_utf8_lossy(&cmdline);
+        let tokens: Vec<&str> = cmdline.split('\0').collect();
+        let argv0 = tokens.first().copied().unwrap_or_default();
+        if argv0 != command {
+            continue;
+        }
+
+        // only a process that serves one of *our* ports is a leftover gateway backend
+        let uses_our_port = tokens.windows(2).any(|pair| {
+            pair[0] == "--port" && pair[1].parse::<u16>().is_ok_and(|port| ports.contains(&port))
+        });
+        if !uses_our_port {
+            continue;
+        }
+
+        warn!("killing orphaned backend pid {pid} ('{argv0}') left behind by a previous run");
+        let _ = std::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status();
+        killed += 1;
+    }
+
+    killed
+}
+
+/// Waits until every port can be bound, so a reaped process has actually let go of it.
+fn wait_for_free_ports(host: &str, ports: &[u16], timeout: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        let all_free = ports.iter().all(|port| {
+            std::net::TcpListener::bind((host, *port)).map(|listener| drop(listener)).is_ok()
+        });
+        if all_free {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Number of physical cores (SMT siblings folded) used for `--threads` / `--threads-batch`.
 /// On a unified-memory APU an over-subscribed CPU side competes with the iGPU for bandwidth.
 fn physical_core_count() -> i8 {
@@ -301,6 +376,17 @@ async fn create_app(
         backend_config.embeddings_port,
         security_config.clone(),
     );
+    // a previous run killed by a signal leaves its children alive; they hold the ports, the GTT
+    // pool and their memory, so the next start would fail or thrash
+    let backend_ports = [backend_config.llm_port, backend_config.embeddings_port];
+    let reaped = reap_orphaned_backends(accelerator_backend.llamacpp_command(), &backend_ports);
+    if reaped > 0 {
+        info!("reaped {reaped} orphaned backend process(es) from a previous run");
+        if !wait_for_free_ports("localhost", &backend_ports, std::time::Duration::from_secs(15)) {
+            warn!("backend ports are still in use after reaping - start may fail");
+        }
+    }
+
     let llamacpp_llm_backend_controller = LlamaCppControllerAdapter::create_adapter(
         backend_config.llm_port,
         Some(LLAMACPP_LLM_TIMEOUT_SECS),

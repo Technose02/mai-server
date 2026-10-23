@@ -68,6 +68,26 @@ impl RunBackendProcess for LlamaCppBackend {
 
         process_config.apply_args(&mut cmd);
 
+        // A port that is already bound makes llama-server exit with status 1 and (usually) no
+        // output at all - indistinguishable from a crash. Say it plainly instead.
+        if let Err(error) = std::net::TcpListener::bind((self.host.as_str(), self.port)) {
+            error!(
+                "refusing to start a backend on {}:{} - the port is already in use ({error}); \
+                 another gateway or llama-server is still running",
+                self.host, self.port
+            );
+            tokio::spawn(async move {
+                let _ = notifier
+                    .send(LlamaCppProtocol::ProcessFinished(None))
+                    .await;
+            });
+            return;
+        }
+
+        if let Some(available_gib) = mem_available_gib() {
+            info!("spawning backend with {available_gib:.1} GiB RAM available");
+        }
+
         // provide std-streams
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -127,4 +147,21 @@ impl RunBackendProcess for LlamaCppBackend {
             }
         });
     }
+}
+
+/// `MemAvailable` from `/proc/meminfo`, in GiB.
+///
+/// Informational only: the gateway deliberately does not refuse to load a model because memory
+/// looks tight. It logs the number so that a slow load or a thrashing machine can be explained
+/// afterwards instead of guessed at.
+fn mem_available_gib() -> Option<f64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib = meminfo
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<f64>()
+        .ok()?;
+    Some(kib / 1024.0 / 1024.0)
 }

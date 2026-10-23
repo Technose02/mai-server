@@ -415,12 +415,19 @@ impl LlamaCppConfigArgs {
             cmd.arg(n_gpu_layers.to_string());
         }
 
-        // Load mode: explicit mmap. `auto` is not usable on this class of hardware - every
-        // backend reports `mmap_support = false` for an integrated GPU (ggml-vulkan.cpp:15416,
-        // ggml-cuda.cu:5524), so `auto` silently resolves to "read into buffers". `mlock`
-        // additionally pins those buffers, which the kernel can then never reclaim.
-        cmd.arg("--load-mode");
-        cmd.arg(self.load_mode.unwrap_or(LoadMode::Mmap).as_ref());
+        // Load mode: only when the agent asks for one, otherwise llama.cpp's default (`auto`).
+        // On an integrated GPU `auto` resolves to "read into buffers" (both backends report
+        // `mmap_support = false`), so `mmap` has to be requested explicitly.
+        //
+        // `mlock` is the safe choice for a model whose weights are a large fraction of RAM: with
+        // `mmap` the ROCm path stalls inside `load_tensors` while copying a 93.7 GB mapping into
+        // device buffers (>120 s without progress, machine not out of memory), whereas `mlock`
+        // loads the same model in ~73 s. `mmap` remains available per agent, but see
+        // docs/unreviewed-areas.md before using it on a very large model.
+        if let Some(load_mode) = self.load_mode {
+            cmd.arg("--load-mode");
+            cmd.arg(load_mode.as_ref());
+        }
 
         if self.jinja {
             cmd.arg("--jinja");

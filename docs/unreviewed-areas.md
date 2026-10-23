@@ -35,6 +35,46 @@ Check: stream registration/unregistration on error paths; keepalive frames vs. S
 whether `X-Conversation-Id` survives a model switch (it should not be resumed against a new
 process).
 
+## 1b. **Known issue: `mmap` stalls on the ROCm path for very large models**
+
+Measured twice, reproducible:
+
+| load mode | backend | flash-next 93.7 GB, ctx 262144 |
+| --- | --- | --- |
+| `mmap` | Vulkan | ~66 s, works |
+| `mmap` | ROCm | **hangs in `load_tensors`**: >120 s, no output after `loading model`, RSS plateau, 56 GB still free — not an OOM |
+| `mlock` | ROCm | **73 s**, works |
+| `mlock` | Vulkan | 74 s, works |
+
+The load mode is therefore **not** a per-model property that can be chosen once: it is
+backend-dependent for big models. Defaults are back to `mlock`; `mmap` stays available per agent
+and should be treated as experimental until this is understood upstream. Decode speed is the same
+in all four combinations (measured), so nothing is lost.
+
+## 1c. Orphaned backends (partially fixed)
+
+A gateway terminated by `SIGTERM`/`SIGKILL` leaves its `llama-server` children alive: they keep
+the ports, the GTT allocations and their memory. The next start then fails with "exit status 1"
+and no output, or the machine thrashes because an old 94 GB model still holds RAM. This actually
+happened during the audit (an orphaned embedding backend blocked port 11441 and killed the
+embeddings at every start).
+
+Now mitigated, not solved: `reap_orphaned_backends()` kills processes whose `argv[0]` is our
+backend command **and** whose command line serves one of our ports; a port preflight refuses to
+spawn with a clear message. Note that orphans are re-parented to `systemd --user`, *not* to
+PID 1 — a `ppid == 1` check finds nothing on this machine.
+
+Not solved: a graceful shutdown path. `PR_SET_PDEATHSIG` would be the clean fix but is a footgun
+under tokio (the signal is tied to the *thread* that forked, and blocking-pool threads are
+reaped). If a shutdown hook is added later, that is the place.
+
+## 1d. Decode speed varies with sampling, not with the flags
+
+`--spec-draft-sampling greedy` (default) means the draft is greedy while the target samples; the
+acceptance rate — and therefore throughput — depends on temperature: 22.2 t/s at `temp 0.0` vs
+18.7 t/s at `1.0` for `swift15`, with draft acceptance 0.60 vs 0.44. A "slow" report is
+meaningless without the sampling parameters and the machine state.
+
 ## 2. Process-lifecycle panics
 
 `inference-backends/src/llamacpp/mod.rs` uses `cmd.spawn().unwrap()`,
