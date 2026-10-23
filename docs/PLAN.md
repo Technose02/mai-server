@@ -3,7 +3,17 @@
 Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measurements) ·
 `docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files).
 
-Branch: `review/llamacpp-runtime-audit`. Status: planning complete, nothing implemented.
+Branch: `review/llamacpp-runtime-audit`. **Status: planning final — P0 implementation starting now.**
+
+```
+DONE      audit, agent/group/slot design, target file shape, this plan
+NEXT      P0.1  load-mode mmap everywhere (was mlock)      -> memory headroom
+          P0.2  --fit off written out next to -ngl
+          P0.3  threads <= 16, explicit --cache-ram 4096
+          P0.4  backend parity in environment_args()
+          then  cargo check + commit; P1.1 (agents/*.json schema) after review
+BLOCKED   P2 end-to-end save/restore and all of P3 need one maintenance window
+```
 
 ---
 
@@ -48,7 +58,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D3 | Sampling/template params leave the process identity, become payload defaults | already per-request in the API and already forwarded verbatim |
 | D4 | Slots are **RAM**, agents are **disk**; never size slots by agent count | 15 × 256 k would be ~50 GiB KV; `S = 1` for the 90 GB class, `S = 2` ≤ 60 GiB |
 | D5 | Only one group resident → RAM = **max over groups** | makes 15+ agents affordable on 124.9 GiB |
-| D6 | `--load-mode mlock` → `auto` (mmap) | 26.8 GiB anonymous pinned memory is unreclaimable; the same model on mmap leaves ~109 GiB available |
+| D6 | `--load-mode mlock` → **explicit `mmap`** (not `auto`) | 26.8 GiB anonymous pinned memory is unreclaimable; and `auto` is *not* mmap on this box — both backends report `mmap_support = false` for integrated GPUs (`ggml-vulkan.cpp:15416`, `ggml-cuda.cu:5524`), so `auto` silently means "read into buffers" |
 | D7 | `-ngl` stays explicit, `--fit off` written out | `--fit` aborts when `-ngl` is set, so it is dormant today; activating it could *reduce* offload |
 | D8 | **Both backends first-class.** Backend is a *process*-level property, flipped by `--rocm`/`--vulkan` | operator uses both; ROCm PP is 1.2–1.5× faster, Vulkan TG far faster → the better choice depends on prompt/output ratio |
 | D9 | No extra slots / `--kv-unified` for *concurrency* | single-user requirement |
@@ -77,8 +87,9 @@ the only routing key.
 
 ### P0 — runtime settings that matter now (G3 + G4, tiny, no schema change)
 
-- [ ] **P0.1 — `--load-mode auto`** everywhere instead of `mlock` (mmap; model pages become
-      reclaimable). *Accept:* `VmLck` ≈ 0 for the model, `MemAvailable` rises by ~20 GiB.
+- [ ] **P0.1 — `--load-mode mmap`** everywhere instead of `mlock`, and instead of `auto` (which
+      resolves to non-mmap on an iGPU). Model pages become file-backed and reclaimable.
+      *Accept:* `VmLck` ≈ 0 for the model, `MemAvailable` rises by ~20 GiB.
 - [ ] **P0.2 — `--fit off` written explicitly** next to the existing `-ngl`. *Accept:* arg dump
       shows the intent; no behaviour change.
 - [ ] **P0.3 — `--threads` / `--threads-batch` ≤ 16** (was 8 / 32) and `--cache-ram` set
