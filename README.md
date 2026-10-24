@@ -263,16 +263,11 @@ cargo test  -p gw-server --test chat_ui_integration   # 31 tests, frozen-API + p
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
 ```
 
-> **Building on this machine is not free.** With the 93.7 GB model resident, `--all-targets` (it
-> compiles 30 example binaries, 24 of them `sd-cli` image generators) next to rust-analyzer is
-> enough for the kernel to OOM-kill the model — that happened twice. While a model serves, skip
-> `--all-targets` and run cargo inside a memory cap:
-> `systemd-run --user --pipe --wait --property=MemoryHigh=1500M --property=MemoryMax=2500M --property=Nice=19 cargo …`
-> — then a runaway build is the victim, not the model. Full rules: [`AGENTS.md`](AGENTS.md) §1, §4.
->
-> One test really was heavy: `inference-backends::run_krea2_job_works` execs the real `sd-cli` and
-> renders an image (~16 s, ~0.9 GiB + GPU). It is `#[ignore]`d now — `-- --ignored` runs it on
-> purpose. `cargo test --workspace` used to mean "render an image while the model is loaded".
+> **One inference process at a time.** With the 93.7 GB model resident about 17 GiB is left: builds
+> and the whole mock-based test suite fit comfortably, another inference process does not. What
+> actually happened here: `cargo test --workspace` execed `sd-cli` (a real krea-2 render) next to the
+> model and the kernel killed the model — that test is `#[ignore]`d now. Measure the headroom and act
+> on it; the ladder plus the two hard rules are in [`AGENTS.md`](AGENTS.md) §1.
 
 Documentation map:
 

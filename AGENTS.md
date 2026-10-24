@@ -20,42 +20,47 @@ memory of this one. Never commit it, never delete it.
 
 ---
 
-## 1. The machine is the constraint
+## 1. One real backend at a time
 
 Ryzen AI MAX+ 395 / Radeon 8060S, 124.9 GiB unified memory, **no separate VRAM** (GTT is the pool,
-~115 GiB). The resident language model (93.7 GiB weights, mlock'ed, ~110 GiB GPU-side) leaves
-~17 GiB `available` and it **eats swap**. A second large consumer does not slow the machine down,
-it makes the kernel choose a victim — and the model, at `oom_score_adj=100`, is the biggest target.
+~115 GiB). The resident language model (93.7 GiB weights, mlock'ed, ~110 GiB GPU-side) leaves about
+17 GiB `available`. That is the whole constraint: **a second inference process does not fit**, and
+when the pool runs out the kernel takes the largest victim — the model, at `oom_score_adj=100`.
 
-> Happened twice: `cargo check/test` (default `-j`, plus rust-analyzer) → global OOM →
-> `Out of memory: Killed process … (llama-server)`. Nobody started a server; compiling was enough.
+Two rules, and both are about **processes**, not about builds:
 
-### Rules
+1. **Never start a second gateway or `llama-server` while one serves a model.** The gateway *reaps*
+   orphans by binary + backend port, so with the default 11440/11441 a second instance **kills the
+   live model**. Probing the live surface needs spare ports (`--llamacpp-llm-port 11999
+   --llamacpp-embeddings-port 11998`), `--no-default-embedding-startup` and
+   `--no-chatui-model-ensure`.
+2. **Never exec a real inference backend next to a resident model**: the 24 `sd-cli` examples
+   (`cargo run -p inference-backends --example …`) and the `#[ignore]`d `run_krea2_job_works`
+   (`cargo test -p inference-backends --lib -- --ignored`). sd-cli loads krea-2 *on top of* the LLM
+   in the same pool — that is what OOM-killed the machine twice (`Out of memory: Killed process …
+   (llama-server)`, sd-cli in the dump), not compiling.
 
-* **Never start the gateway or `llama-server`** from this tree while another instance serves a
-  model. The gateway *reaps* orphans by binary + backend port: with default ports 11440/11441 a
-  second instance **kills the live model**. Any probe must use unused backend ports
-  (`--llamacpp-llm-port 11999 --llamacpp-embeddings-port 11998`), `--no-default-embedding-startup`
-  and `--no-chatui-model-ensure`.
-* **Cheap commands only while the model is resident, and capped.** Run cargo through a cgroup so an
-  over-budget rustc is killed instead of the model:
-  `systemd-run --user --pipe --wait --working-directory=$PWD --property=MemoryHigh=1500M --property=MemoryMax=2500M --property=Nice=19 cargo …`
-  Measured with the 93.7 GB model resident (`available` 16-18 GiB, swap nearly full): the whole gate
-  set (§ 4) is green this way. Check `free -h` + swap first.
-* **Never** `--all-targets`, `cargo bench`, `cargo run`, or `cargo test --workspace --all-targets`
-  while a model serves. `--all-targets` compiles 30 example binaries (24 of them `sd-cli` image
-  generators); examples are *compile-only* for us — none is run by a test.
-* There **is** one heavy test: `inference-backends`' `run_krea2_job_works` — a `#[tokio::test]` that
-  execs the real `sd-cli` and renders an image on the GPU (~16 s, ~0.9 GiB host RSS plus GPU
-  allocations). It was seen running in the OOM dump. It now carries `#[ignore]`; run it deliberately
-  with `cargo test -p inference-backends --lib -- --ignored`. `cargo test --workspace` runs every lib
-  target, so an accidental `--workspace --lib` next to a resident model used to mean "render an image
-  while the 93.7 GB model is loaded". Everything else is mock-based (including
-  `chat_ui_integration.rs`), and the `sd-cli` / `llama-server` example binaries are never run by a
-  test.
-* Everything expensive goes into the offline script (§ 4) and runs with the model **stopped**.
-* Recommended, not yet done: give the model a negative `oom_score_adj` in `run_*.sh`
-  (`printf -- -900 > /proc/$!/oom_score_adj`) so a build kills the build, not the model.
+Compiling and testing are **not** the problem — the workspace is mock-based
+(`chat_ui_integration.rs` included: "mocks (zero RAM, no llama-server processes)"),
+`cargo check --workspace --all-targets` is seconds when warm, and the gate set in § 4 runs with the
+93.7 GB model resident. So the rules are **conditional on the headroom you measure**, not on fear:
+
+```bash
+free -g | awk 'NR==2{a=$7} NR==3{printf "available %d GiB, swap used %d/%d GiB\n", a, $3-$4, $2}'
+```
+
+| available | do freely | needs care | never |
+| --- | --- | --- | --- |
+| **≥ 40 GiB** (no large model loaded) | everything: `--all-targets`, examples, `-- --ignored`, a second gateway on spare ports | a big sd-cli model — it wants tens of GiB for itself | a second gateway on the **default** ports (reaper, rule 1) |
+| **12-40 GiB** | `cargo check --workspace --all-targets`, every mock test, the § 4 gates | `cargo run --release` (link peak), `cargo bench` | any second inference process: sd-cli example, `-- --ignored`, another gateway |
+| **< 12 GiB** or swap ≥ 90 % | check / test the crates you touched, `-j 4` | the integration test (link peak + 20 s) | the above, and any probe — finish the edit and tell the operator instead |
+
+The ladder rests on two measured facts: the gate set costs ~1-2 GiB peak with the model resident, and
+**sd-cli + krea-2 was fatal at 17 GiB available** — "exec a real backend" therefore only ever happens
+in the top row, which in practice means *after the LLM has been stopped*.
+
+Optional hardening: `printf -- -900 > /proc/$!/oom_score_adj` in `run_*.sh`, so an accidental second
+backend kills itself instead of the model.
 
 ## 2. Step discipline
 
@@ -94,10 +99,10 @@ it makes the kernel choose a victim — and the model, at `oom_score_adj=100`, i
 * Production runs from a **different checkout** (`/data0/dev/rust/mai-server`). Nothing here
   affects it until the operator restarts from the right tree. The operator starts/stops services.
 
-## 4. Verification — run it yourself, capped
+## 4. Verification
 
-There is no hand-over script and no session-end ceremony. Each step is verified in the session that
-made it, with the commands above (`systemd-run … MemoryMax=2500M Nice=19`), in this shape:
+No hand-over script and no session-end ceremony: verify in the session that made the change, with
+plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 30 examples excluded
@@ -107,9 +112,8 @@ cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
 ```
 
 Commit only after those are green, and report what was verified. Something that needs a second live
-gateway (startup log, port behaviour, a real request) is a step of its own: spare ports
-(`--llamacpp-llm-port 11999 --llamacpp-embeddings-port 11998`), `--no-default-embedding-startup`,
-`--no-chatui-model-ensure`, and a reaper-safe check first that no such process exists.
+gateway (the startup log, port behaviour, a real request) is a step of its own, with rule 1 of § 1
+applied: spare ports, `--no-default-embedding-startup`, `--no-chatui-model-ensure`.
 
 ## 5. Current open decisions
 
