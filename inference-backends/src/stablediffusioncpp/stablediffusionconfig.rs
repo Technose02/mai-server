@@ -608,6 +608,11 @@ mod test {
         assert!(StableDiffusionCppConfig::init_locally(path_to_executable).is_ok())
     }
 
+    /// Renders a real image with the real `sd-cli` on the GPU (~16 s, ~0.9 GiB host RSS plus GPU
+    /// allocations). Not a unit test: with a large language model resident on this unified-memory
+    /// machine it competes with it for the same pool and was observed to contribute to an OOM kill.
+    /// Run it explicitly when you want it: `cargo test -p inference-backends --lib -- --ignored`.
+    #[ignore = "spawns real sd-cli and renders an image (GPU + ~0.9 GiB); not a unit test"]
     #[tokio::test]
     pub async fn run_krea2_job_works() {
         let path_to_executable: PathBuf = VALID_PATH_TO_EXECUTABLE.into();
