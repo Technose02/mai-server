@@ -263,17 +263,18 @@ cargo test  -p gw-server --test chat_ui_integration   # 31 tests, frozen-API + p
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
 ```
 
-> **One inference process at a time.** With the 93.7 GB model resident about 17 GiB is left: builds
-> and the whole mock-based test suite fit comfortably, another inference process does not. What
-> actually happened here: `cargo test --workspace` execed `sd-cli` (a real krea-2 render) next to the
-> model and the kernel killed the model — that test is `#[ignore]`d now. Measure the headroom and act
-> on it; the ladder plus the two hard rules are in [`AGENTS.md`](AGENTS.md) §1.
+> **What the machine allows is a number, not a prohibition.** Everything (weights, KV cache, the
+> desktop, rustc, a second backend) draws from one unified pool, so what you may start depends on the
+> memory that is actually free: `free -g`. Compiling and the whole mock-based test suite cost ~1-2 GiB
+> and are always fine; a process that loads a large model needs that model's size to be free. One
+> non-memory rule: a gateway reaps orphaned backends by binary + backend port, so never give a probe
+> ports another instance serves. Details and the ladder: [`AGENTS.md`](AGENTS.md) §1.
 
 Documentation map:
 
 | file | content |
 | --- | --- |
-| [`AGENTS.md`](AGENTS.md) | **rules for working in this tree**: resource limits (building can OOM-kill the model), the verification commands and their memory cap, step discipline |
+| [`AGENTS.md`](AGENTS.md) | **how to work in this tree**: what the free memory allows, the verification gates, step discipline |
 | [`docs/PLAN.md`](docs/PLAN.md) | decisions, phases, API compatibility contract, measured results |
 | [`docs/llamacpp-runtime-audit.md`](docs/llamacpp-runtime-audit.md) | the audit that started this: findings with evidence |
 | [`docs/kv-persistence-and-agents.md`](docs/kv-persistence-and-agents.md) | agent/group/slot design, KV persistence |

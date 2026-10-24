@@ -20,47 +20,50 @@ memory of this one. Never commit it, never delete it.
 
 ---
 
-## 1. One real backend at a time
+## 1. Free memory decides — not process names
 
 Ryzen AI MAX+ 395 / Radeon 8060S, 124.9 GiB unified memory, **no separate VRAM** (GTT is the pool,
-~115 GiB). The resident language model (93.7 GiB weights, mlock'ed, ~110 GiB GPU-side) leaves about
-17 GiB `available`. That is the whole constraint: **a second inference process does not fit**, and
-when the pool runs out the kernel takes the largest victim — the model, at `oom_score_adj=100`.
+~115 GiB). Weights, KV cache, the desktop, rustc and any second backend draw from that one pool; when
+it runs out the kernel picks a victim by size and `oom_score_adj`, and the resident model is normally
+the biggest thing there.
 
-Two rules, and both are about **processes**, not about builds:
+Nothing in this section is conditional on *whether* a `gw-server`/`llama-server` is running. It is
+conditional on **how much memory is free** and **how much the thing you want to start needs**. Two
+independent checks:
 
-1. **Never start a second gateway or `llama-server` while one serves a model.** The gateway *reaps*
-   orphans by binary + backend port, so with the default 11440/11441 a second instance **kills the
-   live model**. Probing the live surface needs spare ports (`--llamacpp-llm-port 11999
-   --llamacpp-embeddings-port 11998`), `--no-default-embedding-startup` and
-   `--no-chatui-model-ensure`.
-2. **Never exec a real inference backend next to a resident model**: the 24 `sd-cli` examples
-   (`cargo run -p inference-backends --example …`) and the `#[ignore]`d `run_krea2_job_works`
-   (`cargo test -p inference-backends --lib -- --ignored`). sd-cli loads krea-2 *on top of* the LLM
-   in the same pool — that is what OOM-killed the machine twice (`Out of memory: Killed process …
-   (llama-server)`, sd-cli in the dump), not compiling.
+**A. Port identity — always, regardless of memory.** A gateway reaps orphaned backends by *binary +
+backend port*: a second instance whose `--llamacpp-llm-port` / `--llamacpp-embeddings-port` match a
+live one **terminates that live backend**. So a probe never uses the ports another instance serves
+(default 11440/11441) — it takes spare ones (`--llamacpp-llm-port 11999
+--llamacpp-embeddings-port 11998`). Free RAM does not make this safe; it is an identity problem.
 
-Compiling and testing are **not** the problem — the workspace is mock-based
-(`chat_ui_integration.rs` included: "mocks (zero RAM, no llama-server processes)"),
-`cargo check --workspace --all-targets` is seconds when warm, and the gate set in § 4 runs with the
-93.7 GB model resident. So the rules are **conditional on the headroom you measure**, not on fear:
+**B. Headroom — the ladder below.** Add up what the new process will load (its model, its KV cache)
+and compare with `available`.
+
+Sizes to plan with on this machine: flash-next IQ4_XS 93.7 GB weights / ~110 GiB GPU-side, `swift15`
+~10 GB, `bge-m3` 1.2 GB, `sd-cli` + krea-2 measured **fatal at 17 GiB available**.
 
 ```bash
 free -g | awk 'NR==2{a=$7} NR==3{printf "available %d GiB, swap used %d/%d GiB\n", a, $3-$4, $2}'
 ```
 
-| available | do freely | needs care | never |
-| --- | --- | --- | --- |
-| **≥ 40 GiB** (no large model loaded) | everything: `--all-targets`, examples, `-- --ignored`, a second gateway on spare ports | a big sd-cli model — it wants tens of GiB for itself | a second gateway on the **default** ports (reaper, rule 1) |
-| **12-40 GiB** | `cargo check --workspace --all-targets`, every mock test, the § 4 gates | `cargo run --release` (link peak), `cargo bench` | any second inference process: sd-cli example, `-- --ignored`, another gateway |
-| **< 12 GiB** or swap ≥ 90 % | check / test the crates you touched, `-j 4` | the integration test (link peak + 20 s) | the above, and any probe — finish the edit and tell the operator instead |
+| available | builds and mock tests | starting something that loads weights |
+| --- | --- | --- |
+| **≥ 40 GiB** | everything, including `--all-targets`, examples, `cargo test … -- --ignored` | yes if it fits with margin: a second gateway with a small model, an `sd-cli` example, `run_krea2_job_works` — spare ports per rule A, and leave ≥ ~10 GiB spare |
+| **12-40 GiB** | everything except a release link | only small ones that fit twice over (`bge-m3` 1.2 GB, `swift15` ~10 GB with care); nothing from the 90 GB class, no sd-cli |
+| **< 12 GiB** or swap ≥ 90 % | check / test the crates you touched, `-j 4` | nothing — finish the edit, run the cheap gates, tell the operator what you wanted to measure |
 
-The ladder rests on two measured facts: the gate set costs ~1-2 GiB peak with the model resident, and
-**sd-cli + krea-2 was fatal at 17 GiB available** — "exec a real backend" therefore only ever happens
-in the top row, which in practice means *after the LLM has been stopped*.
+Compiling is *never* the constraint: the workspace is mock-based (`chat_ui_integration.rs`: "mocks
+(zero RAM, no llama-server processes)"), `cargo check --workspace --all-targets` is seconds when warm,
+and the whole gate set in § 4 costs ~1-2 GiB peak — measured green with 16 GiB available.
 
-Optional hardening: `printf -- -900 > /proc/$!/oom_score_adj` in `run_*.sh`, so an accidental second
-backend kills itself instead of the model.
+What **was** fatal: `cargo test --workspace --lib` execing `sd-cli` (krea-2) at 17 GiB available,
+which is why that test is `#[ignore]`d. Note that `cargo test --workspace` reaches every crate's tests
+and `cargo run -p … --example …` runs a real generator — both are ordinary commands whose cost is a
+model, so the ladder is what makes them safe, not a ban.
+
+Optional hardening: `printf -- -900 > /proc/$!/oom_score_adj` in `run_*.sh`, so a process that
+overreaches kills itself instead of the model.
 
 ## 2. Step discipline
 
@@ -111,9 +114,10 @@ cargo test  -q -p gw-server --bin gw-server           # 7   (--lib does NOT run 
 cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
 ```
 
-Commit only after those are green, and report what was verified. Something that needs a second live
-gateway (the startup log, port behaviour, a real request) is a step of its own, with rule 1 of § 1
-applied: spare ports, `--no-default-embedding-startup`, `--no-chatui-model-ensure`.
+Commit only after those are green, and report what was verified. A step that needs a **second live
+gateway** (the startup log, port behaviour, a real request) is fine whenever the ladder allows it:
+spare backend ports (rule A of § 1), and `--no-default-embedding-startup` / `--no-chatui-model-ensure`
+unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
