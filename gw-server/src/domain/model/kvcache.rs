@@ -1,0 +1,378 @@
+//! The KV-cache **manifest**, the **config key** and the blob **file naming** — the pure,
+//! I/O-free half of persistence (`docs/kv-cache-profiles.md` §6-§8).
+//!
+//! This module defines what a cache entry *is*; the store
+//! ([`crate::infrastructure::kv_cache_store`]) is the code that walks directories, locks,
+//! deletes and (from 2.4) tells llama.cpp to write blobs. Nothing here touches the filesystem:
+//! the manifest is a serde struct, the key a hash, the names string helpers — all of it
+//! testable without a disk.
+//!
+//! # Why the manifest exists
+//!
+//! A `.slot` blob is restorable or garbage depending on facts it does not carry: which llama.cpp
+//! build wrote it, which model weights it belongs to, which ctx/KV configuration produced it.
+//! Upstream validates a magic and a version and `GGML_ASSERT` is compiled out in Release builds,
+//! so restoring a stale blob can silently corrupt the KV state — the sidecar manifest is what
+//! lets the gateway (and only the gateway) decide *before* handing the file to llama.cpp.
+//!
+//! # Why `fnv` and not `DefaultHasher`
+//!
+//! The key must survive a toolchain update: `DefaultHasher` makes no stability promise across
+//! Rust versions, so a compiler upgrade would orphan every cache on disk. FNV-1a/64 is a fixed
+//! algorithm over fixed bytes — this function will return the same value forever, or it is a bug.
+
+use serde::{Deserialize, Serialize};
+
+/// The value of the manifest `format` field this build writes (§8). A manifest that parses but
+/// carries a different number describes a layout this code does not understand: its blob is
+/// deleted, never restored.
+pub const KV_CACHE_MANIFEST_FORMAT: u64 = 1;
+
+/// Extension of the blob files llama.cpp writes (`--slot-save-path` + this name).
+pub const KV_CACHE_SLOT_EXTENSION: &str = ".slot";
+
+/// Suffix of the sidecar that carries [`KvCacheManifest`] for one blob.
+pub const KV_CACHE_MANIFEST_SUFFIX: &str = ".manifest.json";
+
+/// The sidecar of one blob (§8). Field names are the JSON keys; restore is allowed only when
+/// `format`, `llama_build`, `config_key`, `model_path`, `model_bytes`, `model_mtime_ns`,
+/// `ctx_size`, `cache_type_k/v` and `flash_attn` all match the configuration being started —
+/// the startup sweep (design §12) is the pre-spawn application of the same rules.
+///
+/// `profile` is **advisory**: it records which profile saved the blob, but the blob is found by
+/// file name, and the sweep never deletes over a profile disagreement.
+///
+/// Every field is required on parse: a manifest missing a field is "unparseable" (§12) and its
+/// blob goes with it. Fail-closed is the only safe direction against a half-written sidecar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvCacheManifest {
+    /// layout version of this manifest, [`KV_CACHE_MANIFEST_FORMAT`] for what this build writes
+    pub format: u64,
+    /// llama.cpp build that saved the blob, in `llama_build_info()` form (`b<build>-<commit>`)
+    pub llama_build: String,
+    /// [`kv_cache_config_key`] of the configuration this blob belongs to
+    pub config_key: String,
+    /// url name of the profile that saved it — advisory only, see the struct doc
+    pub profile: String,
+    /// model file the blob belongs to, canonical path at save time (and the path the config key
+    /// hashes)
+    pub model_path: String,
+    /// size of that model file at save time
+    pub model_bytes: u64,
+    /// mtime of that model file at save time, ns since the epoch
+    pub model_mtime_ns: u64,
+    /// effective ctx size the process ran with (the `-min`/`-max` alias value, not the request one)
+    pub ctx_size: u64,
+    /// `--cache-type-k` value, e.g. `q8_0`
+    pub cache_type_k: String,
+    /// `--cache-type-v` value
+    pub cache_type_v: String,
+    /// flash-attn state as started (`on` / `off`)
+    pub flash_attn: String,
+    /// tokens in the slot at save time
+    pub n_tokens: u64,
+    /// when the blob was written
+    pub saved_at: chrono::DateTime<chrono::Utc>,
+    /// last save **or restore** — the age rule measures use, not creation (§13)
+    pub last_used_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The config key of one KV-cache entry (§6): FNV-1a/64 over
+/// `model_path \0 ctx_size \0 cache_type_k \0 cache_type_v \0 flash_attn`
+/// printed as 16 lowercase hex chars.
+///
+/// * The parts are joined by a single NUL, no trailing separator.
+/// * `model_path` is the **canonical** path string — the same string [`KvCacheManifest::model_path`]
+///   carries, so re-hashing a manifest's own fields reproduces its `config_key` (that is what the
+///   sweep's corruption rule checks).
+/// * Deliberately **not** hashed: llama.cpp build, model size/mtime, mmproj, sampling, threads.
+///   Those belong to the manifest — when they differ the file is stale *for the same key* and gets
+///   deleted, instead of breeding one file per build.
+pub fn kv_cache_config_key(
+    model_path: &str,
+    ctx_size: u64,
+    cache_type_k: &str,
+    cache_type_v: &str,
+    flash_attn: &str,
+) -> String {
+    use std::hash::Hasher;
+    let mut hasher = fnv::FnvHasher::default();
+    for (index, part) in [
+        model_path.as_bytes(),
+        ctx_size.to_string().as_bytes(),
+        cache_type_k.as_bytes(),
+        cache_type_v.as_bytes(),
+        flash_attn.as_bytes(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        if index > 0 {
+            hasher.write(&[0u8]);
+        }
+        hasher.write(part);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// The name a blob gets on disk: `<file_stem>__<config_key>.slot` (§7). `file_stem` must come
+/// from `Profile::file_stem` — a constant, never from request data.
+pub fn slot_file_name(file_stem: &str, config_key: &str) -> String {
+    format!("{file_stem}__{config_key}{KV_CACHE_SLOT_EXTENSION}")
+}
+
+/// The sidecar name that belongs to a blob name: `X.slot` → `X.manifest.json`.
+pub fn manifest_file_name(slot_file_name: &str) -> Option<String> {
+    Some(format!(
+        "{}{KV_CACHE_MANIFEST_SUFFIX}",
+        slot_file_name.strip_suffix(KV_CACHE_SLOT_EXTENSION)?
+    ))
+}
+
+/// The blob name a sidecar belongs to: `X.manifest.json` → `X.slot`.
+pub fn slot_file_name_for_manifest(manifest_file_name: &str) -> Option<String> {
+    Some(format!(
+        "{}{KV_CACHE_SLOT_EXTENSION}",
+        manifest_file_name.strip_suffix(KV_CACHE_MANIFEST_SUFFIX)?
+    ))
+}
+
+/// True for `<16 lowercase hex>`, the shape [`kv_cache_config_key`] produces.
+fn is_config_key(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Parse a blob name back into `(file_stem, config_key)`; `None` for anything that is not
+/// `<stem>__<16 hex>.slot` with a non-empty stem and exactly one `__` separator. A name the
+/// gateway would never write (`slot_file_name` is the only writer) is corrupt by construction.
+pub fn parse_slot_file_name(name: &str) -> Option<(&str, &str)> {
+    let inner = name.strip_suffix(KV_CACHE_SLOT_EXTENSION)?;
+    let (stem, key) = inner.split_once("__")?;
+    if stem.is_empty() || key.contains("__") || !is_config_key(key) {
+        return None;
+    }
+    Some((stem, key))
+}
+
+#[cfg(test)]
+mod kvcache_tests {
+    use super::*;
+
+    /// Independent implementation of FNV-1a/64 (offset basis, prime, xor-then-multiply per byte)
+    /// — the point is that the key is *this algorithm over these bytes*, not whatever the crate
+    /// or the toolchain happens to do.
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in bytes {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn key_of_path(model: &str) -> String {
+        kv_cache_config_key(model, 4096, "q8_0", "q8_0", "on")
+    }
+
+    #[test]
+    fn the_config_key_is_fnv1a64_over_the_nul_joined_fields() {
+        let model = "/data0/models/UD-IQ4_XS-00001-of-00003.gguf";
+        let expected = fnv1a64(format!("{model}\0{}\0q8_0\0q8_0\0on", 4096u64).as_bytes());
+        assert_eq!(key_of_path(model), format!("{expected:016x}"));
+        // a second, independent property of the shape: 16 lowercase hex chars, always
+        let key = key_of_path("/any/path");
+        assert_eq!(key.len(), 16, "{key}");
+        assert_eq!(key.to_lowercase(), key, "never uppercase: {key}");
+        assert!(key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    }
+
+    #[test]
+    fn the_config_key_is_stable_for_a_repeated_call() {
+        assert_eq!(
+            key_of_path("/data0/models/m.gguf"),
+            key_of_path("/data0/models/m.gguf")
+        );
+    }
+
+    #[test]
+    fn every_hashed_input_moves_the_key() {
+        let base = key_of_path("/m.gguf");
+        assert_ne!(
+            base,
+            kv_cache_config_key("/other.gguf", 4096, "q8_0", "q8_0", "on"),
+            "model path"
+        );
+        // ctx size is the *effective* one: a 32k and a 262k cache are different KV shapes (§6)
+        assert_ne!(
+            base,
+            kv_cache_config_key("/m.gguf", 32768, "q8_0", "q8_0", "on"),
+            "ctx size"
+        );
+        assert_ne!(
+            base,
+            kv_cache_config_key("/m.gguf", 4096, "f16", "q8_0", "on"),
+            "cache type k"
+        );
+        assert_ne!(
+            base,
+            kv_cache_config_key("/m.gguf", 4096, "q8_0", "f16", "on"),
+            "cache type v"
+        );
+        assert_ne!(
+            base,
+            kv_cache_config_key("/m.gguf", 4096, "q8_0", "q8_0", "off"),
+            "flash attn"
+        );
+    }
+
+    #[test]
+    fn the_joined_fields_cannot_bleed_into_each_other() {
+        // "a\0b" and "ab" with a shifted split — the NUL separator is what keeps these apart
+        assert_ne!(
+            kv_cache_config_key("/a", 1, "b", "q8_0", "on"),
+            kv_cache_config_key("/a", 1, "bq8", "_0", "on"),
+        );
+    }
+
+    #[test]
+    fn a_manifest_round_trips_through_json_with_the_documented_shape() {
+        let saved_at = chrono::DateTime::parse_from_rfc3339("2026-10-23T05:12:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let last_used_at = chrono::DateTime::parse_from_rfc3339("2026-10-24T09:31:11Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let manifest = KvCacheManifest {
+            format: KV_CACHE_MANIFEST_FORMAT,
+            llama_build: "b11829-184f65360".into(),
+            config_key: "3f9a1c77bd2e4a01".into(),
+            profile: "default".into(),
+            model_path: "/data0/models/UD-IQ4_XS-00001-of-00003.gguf".into(),
+            model_bytes: 93682584224,
+            model_mtime_ns: 1756425600000000000,
+            ctx_size: 262144,
+            cache_type_k: "q8_0".into(),
+            cache_type_v: "q8_0".into(),
+            flash_attn: "on".into(),
+            n_tokens: 11842,
+            saved_at,
+            last_used_at,
+        };
+        let json = serde_json::to_string(&manifest).unwrap();
+        // the §8 shape: every field named, timestamps UTC with a Z
+        for field in [
+            "\"format\":1",
+            "\"llama_build\":\"b11829-184f65360\"",
+            "\"config_key\":\"3f9a1c77bd2e4a01\"",
+            "\"profile\":\"default\"",
+            "\"model_bytes\":93682584224",
+            "\"ctx_size\":262144",
+            "\"n_tokens\":11842",
+        ] {
+            assert!(json.contains(field), "{field} missing from {json}");
+        }
+        assert!(
+            json.contains("\"saved_at\":\"2026-10-23T05:12:00"),
+            "{json}"
+        );
+        assert!(
+            json.contains("Z\"") || json.contains("+00:00"),
+            "timestamps must be UTC: {json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<KvCacheManifest>(&json).unwrap(),
+            manifest
+        );
+    }
+
+    #[test]
+    fn a_manifest_missing_any_field_is_unparseable_not_defaulted() {
+        // fail-closed: the sweep must see a half-written sidecar as *bad*, not as "empty strings
+        // are fine" — that is how the manifest-first write protocol survives a crash
+        let complete = serde_json::json!({
+            "format": 1,
+            "llama_build": "b11829-184f65360",
+            "config_key": "3f9a1c77bd2e4a01",
+            "profile": "default",
+            "model_path": "/m.gguf",
+            "model_bytes": 1,
+            "model_mtime_ns": 1,
+            "ctx_size": 1,
+            "cache_type_k": "q8_0",
+            "cache_type_v": "q8_0",
+            "flash_attn": "on",
+            "n_tokens": 1,
+            "saved_at": "2026-10-23T05:12:00Z",
+            "last_used_at": "2026-10-23T05:12:00Z"
+        });
+        assert!(serde_json::from_value::<KvCacheManifest>(complete.clone()).is_ok());
+        for field in [
+            "format",
+            "config_key",
+            "model_bytes",
+            "ctx_size",
+            "last_used_at",
+        ] {
+            let mut broken = complete.clone();
+            broken.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<KvCacheManifest>(broken).is_err(),
+                "a manifest without '{field}' must not parse"
+            );
+        }
+        // a garbage timestamp is unparseable too — no silent epoch fallback
+        let mut broken = complete.clone();
+        broken["last_used_at"] = serde_json::json!("yesterday");
+        assert!(serde_json::from_value::<KvCacheManifest>(broken).is_err());
+        // unknown extra fields are tolerated (a format bump is what guards the layout, not serde)
+        let mut extra = complete.clone();
+        extra["who_written_by_a_newer_gateway"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<KvCacheManifest>(extra).is_ok());
+    }
+
+    #[test]
+    fn file_names_follow_the_stem_double_underscore_key_shape() {
+        assert_eq!(
+            slot_file_name("p0", "3f9a1c77bd2e4a01"),
+            "p0__3f9a1c77bd2e4a01.slot"
+        );
+        assert_eq!(
+            manifest_file_name("p0__3f9a1c77bd2e4a01.slot").as_deref(),
+            Some("p0__3f9a1c77bd2e4a01.manifest.json")
+        );
+        assert_eq!(
+            slot_file_name_for_manifest("p0__3f9a1c77bd2e4a01.manifest.json").as_deref(),
+            Some("p0__3f9a1c77bd2e4a01.slot")
+        );
+    }
+
+    #[test]
+    fn blob_name_parsing_accepts_only_what_the_gateway_writes() {
+        assert_eq!(
+            parse_slot_file_name("p0__3f9a1c77bd2e4a01.slot"),
+            Some(("p0", "3f9a1c77bd2e4a01"))
+        );
+        assert_eq!(
+            parse_slot_file_name("p12__0000000000000000.slot"),
+            Some(("p12", "0000000000000000"))
+        );
+        for name in [
+            "p0__3f9a1c77bd2e4a0.slot",       // 15 hex chars
+            "p0__3f9a1c77bd2e4a0aa.slot",     // 17 hex chars
+            "p0__3F9A1C77BD2E4A01.slot",      // uppercase never written
+            "p0__3f9a1c77bd2e4g01.slot",      // not hex
+            "__3f9a1c77bd2e4a01.slot",        // empty stem
+            "p0__3f9a1c77bd2e4a01.slot.slot", // wrong extension position
+            "p0_3f9a1c77bd2e4a01.slot",       // single underscore
+            "p0__a__3f9a1c77bd2e4a01.slot",   // second separator
+            "p0__3f9a1c77bd2e4a01",           // no extension
+            "3f9a1c77bd2e4a01.slot",          // no separator at all
+            ".slot",                          // nothing
+        ] {
+            assert_eq!(parse_slot_file_name(name), None, "'{name}' must not parse");
+        }
+    }
+}

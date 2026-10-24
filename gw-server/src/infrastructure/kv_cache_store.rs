@@ -1,10 +1,15 @@
 //! The KV-cache **store**: the directory blobs will live in, the lock that keeps a second gateway
-//! out of it, and the report of the filesystem underneath it.
+//! out of it, the report of the filesystem underneath it, and the startup **sweep** that deletes
+//! everything under that lock which could not be restored (§12).
 //!
-//! Phase **2.2** of `docs/kv-cache-profiles.md` §11 — deliberately the *only* thing this module
-//! does. It creates one directory, holds one `flock`, and measures one `statfs`. It does not scan,
-//! sweep, name, write or delete a single blob (2.3-2.5, phase 3), and nothing here changes what the
-//! spawned `llama-server` is asked to do (`--slot-save-path` arrives in 2.4).
+//! Phase **2.2 + 2.3** of `docs/kv-cache-profiles.md`. 2.2: one directory created, one `flock`
+//! held, one `statfs` reported. 2.3: [`KvCacheStore::sweep`] applies the §12 rule table to every
+//! `*.slot` / `*.manifest.json` pair in the directory — missing / unparseable / unknown-format
+//! manifests, foreign llama.cpp builds, changed or missing model files, self-inconsistent
+//! manifests, and entries idle past `--kv-cache-max-age-days` — always **before the first
+//! spawn**, which the ordering in `main` guarantees (the store is opened before any controller
+//! exists, and its lock is what makes deleting safe). It still never *writes* a blob:
+//! `--slot-save-path` arrives in 2.4, saving and restoring in phase 3.
 //!
 //! # Why the lock exists (design D27)
 //!
@@ -22,18 +27,28 @@
 //! budget fits at all, are properties of the mount, not of the flags — so they are measured,
 //! printed, and warned about once at startup instead of being discovered by a failed save at 3 am.
 
+use crate::domain::model::{
+    KV_CACHE_MANIFEST_FORMAT, KV_CACHE_MANIFEST_SUFFIX, KV_CACHE_SLOT_EXTENSION, KvCacheManifest,
+    kv_cache_config_key, parse_slot_file_name,
+};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     error::Error,
-    ffi::{CString, OsStr},
+    ffi::{CString, OsStr, OsString},
     fmt,
     fs::{self, File, OpenOptions},
     io,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawFd},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::AsRawFd,
+    },
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Name of the instance lock inside the cache directory. A dot-file on purpose: the 2.3 sweep will
-/// walk `*.slot` and must never consider the lock an orphaned blob.
+/// Name of the instance lock inside the cache directory. A dot-file on purpose: the sweep walks
+/// `*.slot` / `*.manifest.json` and must never consider the lock a blob or a sidecar.
 pub const KV_CACHE_LOCK_FILE_NAME: &str = ".lock";
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -170,6 +185,19 @@ impl FsReport {
 
 fn gib(bytes: u64) -> f64 {
     bytes as f64 / GIB as f64
+}
+
+/// Sizes the way the sweep reports them: GiB above a GiB, MiB above a MiB, bytes below that
+/// (a manifest is a few hundred bytes, a blob is 1-16 GiB — one unit fits neither).
+fn format_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= GIB {
+        format!("{:.1} GiB", gib(bytes))
+    } else if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 /// `statfs(2)` on a path that must exist.
@@ -366,6 +394,401 @@ impl KvCacheStore {
 
     pub fn fs(&self) -> &FsReport {
         &self.fs
+    }
+
+    // -----------------------------------------------------------------------
+    // the startup sweep (design §12)
+    // -----------------------------------------------------------------------
+
+    /// Apply the §12 rule table to every `*.slot` / `*.manifest.json` in the directory and delete
+    /// what fails it. Safe to call only while this value is alive — the `flock` is what guarantees
+    /// no other writer (gateway instance or llama.cpp child) can be racing these deletions, and
+    /// `main` calls this before any controller exists, so no backend of this run can be running
+    /// either ("never delete anything while a backend is running").
+    ///
+    /// The rules, in table order, first match wins per blob:
+    ///
+    /// 1. manifest missing, unreadable, unparseable, or `format` unknown → delete blob (+ sidecar)
+    /// 2. `llama_build` ≠ current build → delete (never restorable across builds); skipped with a
+    ///    note in the report when this run could not determine the current build — keeping a stale
+    ///    blob beats deleting every blob the sweep cannot match
+    /// 3. model file gone, or its size/mtime differ from the manifest → delete (weights moved)
+    /// 4. `config_key` inconsistent — with the manifest's own fields, or with the file name →
+    ///    delete (corrupt); a name that is not `<stem>__<key>.slot` is corrupt too, since
+    ///    [`slot_file_name`](crate::domain::model::slot_file_name) is the only writer
+    /// 5. `max(blob mtime, last_used_at)` older than the policy's max age → delete (unused)
+    /// 6. manifest whose blob is gone (never existed, or was deleted above) → delete the manifest
+    ///
+    /// Deletions are ordered by file name; an I/O error that is not "file is gone" (an
+    /// unremovable file, a directory that cannot be read) aborts the sweep with the error — the
+    /// next start simply sweeps again, deletion is idempotent.
+    pub fn sweep(&self, policy: &SweepPolicy<'_>) -> io::Result<SweepReport> {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let max_age_secs =
+            i64::try_from(policy.max_age_days.saturating_mul(86_400)).unwrap_or(i64::MAX);
+
+        let mut blobs: Vec<PathBuf> = Vec::new();
+        let mut manifests: BTreeSet<OsString> = BTreeSet::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            let Some(name) = path.file_name().map(|n| n.to_os_string()) else {
+                continue;
+            };
+            // byte-level suffix tests, so even a non-UTF-8 file name cannot go unnoticed here
+            if name
+                .as_bytes()
+                .ends_with(KV_CACHE_SLOT_EXTENSION.as_bytes())
+            {
+                blobs.push(path);
+            } else if name
+                .as_bytes()
+                .ends_with(KV_CACHE_MANIFEST_SUFFIX.as_bytes())
+            {
+                manifests.insert(name);
+            }
+        }
+        blobs.sort();
+
+        let mut deleted: Vec<SweepDeletion> = Vec::new();
+        let mut surviving: Vec<(String, u64)> = Vec::new();
+        let mut saw_any_blob = false;
+
+        for blob in blobs {
+            saw_any_blob = true;
+            let name = blob
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_default();
+            let meta = fs::metadata(&blob)?;
+            let manifest_name =
+                swap_file_suffix(&name, KV_CACHE_SLOT_EXTENSION, KV_CACHE_MANIFEST_SUFFIX);
+            let manifest_present = manifest_name
+                .as_deref()
+                .is_some_and(|m| manifests.contains(m));
+
+            let reason = self.evaluate_blob(
+                &name,
+                &meta,
+                manifest_name.as_deref(),
+                manifest_present,
+                policy,
+                now_secs,
+                max_age_secs,
+            )?;
+
+            let Some(reason) = reason else {
+                surviving.push((name.to_string_lossy().into_owned(), meta.len()));
+                continue;
+            };
+
+            let blob_name = name.to_string_lossy().into_owned();
+            deleted.push(SweepDeletion {
+                name: blob_name.clone(),
+                bytes: meta.len(),
+                reason,
+            });
+            fs::remove_file(&blob)?;
+            // the sidecar goes with its blob ("delete blob (+ manifest)") — counted separately so
+            // the summary's file count is the file count
+            if let Some(manifest_name) = manifest_name.filter(|m| manifests.remove(m.as_os_str())) {
+                let sidecar = self.dir.join(&manifest_name);
+                let bytes = fs::metadata(&sidecar).map(|m| m.len()).unwrap_or(0);
+                remove_file_if_present(&sidecar)?;
+                deleted.push(SweepDeletion {
+                    name: manifest_name.to_string_lossy().into_owned(),
+                    bytes,
+                    reason: format!("sidecar of '{blob_name}'"),
+                });
+            }
+        }
+
+        // rule 6: whatever sidecar is left whose blob is not there (never was, or just went)
+        for manifest_name in manifests {
+            let Some(blob_name) = swap_file_suffix(
+                &manifest_name,
+                KV_CACHE_MANIFEST_SUFFIX,
+                KV_CACHE_SLOT_EXTENSION,
+            ) else {
+                continue;
+            };
+            if self.dir.join(&blob_name).metadata().is_ok() {
+                continue;
+            }
+            let path = self.dir.join(&manifest_name);
+            let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            remove_file_if_present(&path)?;
+            deleted.push(SweepDeletion {
+                name: manifest_name.to_string_lossy().into_owned(),
+                bytes,
+                reason: format!(
+                    "manifest without a blob - '{}' is not there",
+                    blob_name.to_string_lossy()
+                ),
+            });
+        }
+
+        // surviving blobs, counted per file stem for the startup line
+        let mut remaining_by_stem: BTreeMap<String, usize> = BTreeMap::new();
+        let mut remaining_bytes = 0u64;
+        for (name, bytes) in &surviving {
+            remaining_bytes += bytes;
+            *remaining_by_stem
+                .entry(
+                    parse_slot_file_name(name)
+                        .map(|(stem, _)| stem.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                )
+                .or_insert(0) += 1;
+        }
+
+        Ok(SweepReport {
+            deleted,
+            remaining_blobs: surviving.len(),
+            remaining_bytes,
+            remaining_by_stem: remaining_by_stem.into_iter().collect(),
+            build_rule_skipped: saw_any_blob && policy.current_build.is_none(),
+        })
+    }
+
+    /// The §12 rules for one blob, as the first matching deletion reason or `None` to keep it.
+    /// `manifest_name`/`manifest_present` come from the walk (the sidecar name is derived from
+    /// the blob name byte-wise, so it exists even for names this code would never write).
+    fn evaluate_blob(
+        &self,
+        name: &OsStr,
+        meta: &fs::Metadata,
+        manifest_name: Option<&OsStr>,
+        manifest_present: bool,
+        policy: &SweepPolicy<'_>,
+        now_secs: i64,
+        max_age_secs: i64,
+    ) -> io::Result<Option<String>> {
+        let blob_name = name.to_string_lossy().into_owned();
+        let manifest_display = manifest_name
+            .map(|m| m.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("{blob_name}{KV_CACHE_MANIFEST_SUFFIX}"));
+
+        // rule 1: a blob without a readable, current-format manifest is never restorable — this
+        // is also what makes the manifest-first write protocol (§8) survive a crash: the
+        // half-written blob has no manifest and goes.
+        if !manifest_present {
+            return Ok(Some(format!(
+                "no manifest '{manifest_display}' - a blob without a manifest is never restorable"
+            )));
+        }
+        let contents = match fs::read(self.dir.join(manifest_name.unwrap())) {
+            Ok(contents) => contents,
+            Err(source) => {
+                return Ok(Some(format!(
+                    "manifest '{manifest_display}' cannot be read ({source}) - treated as unparseable, never restorable"
+                )));
+            }
+        };
+        let manifest: KvCacheManifest = match serde_json::from_slice(&contents) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                return Ok(Some(format!(
+                    "manifest '{manifest_display}' is not a readable manifest ({error})"
+                )));
+            }
+        };
+        if manifest.format != KV_CACHE_MANIFEST_FORMAT {
+            return Ok(Some(format!(
+                "manifest '{manifest_display}' declares format {}, this gateway understands format {} - never restorable",
+                manifest.format, KV_CACHE_MANIFEST_FORMAT
+            )));
+        }
+
+        // rule 2: build identity — a blob is not restorable across llama.cpp builds. When this
+        // run cannot determine the build (the binary did not answer `--version`), the rule stays
+        // silent: keeping one stale blob is recoverable, deleting every blob is not.
+        if let Some(current_build) = policy.current_build {
+            if manifest.llama_build != current_build {
+                return Ok(Some(format!(
+                    "saved by llama.cpp '{}', this run starts '{current_build}' - never restorable",
+                    manifest.llama_build
+                )));
+            }
+        }
+
+        // rule 3: the weights the blob belongs to must still be the same bytes
+        match fs::metadata(&manifest.model_path) {
+            Err(_) => {
+                return Ok(Some(format!(
+                    "model file '{}' is gone - the weights this blob was saved from are no longer there",
+                    manifest.model_path
+                )));
+            }
+            Ok(model) => {
+                if model.len() != manifest.model_bytes {
+                    return Ok(Some(format!(
+                        "model file changed since the blob was saved: {} -> {} bytes",
+                        manifest.model_bytes,
+                        model.len()
+                    )));
+                }
+                let mtime_ns = model
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64);
+                if mtime_ns != Some(manifest.model_mtime_ns) {
+                    return Ok(Some(match mtime_ns {
+                        Some(actual) => format!(
+                            "model file mtime changed since the blob was saved: {} -> {} ns",
+                            manifest.model_mtime_ns, actual
+                        ),
+                        None => format!(
+                            "model file '{}' has no readable mtime - the manifest's claim cannot be checked",
+                            manifest.model_path
+                        ),
+                    }));
+                }
+            }
+        }
+
+        // rule 4: the manifest must be consistent with itself, and with the name it sits in
+        let expected_key = kv_cache_config_key(
+            &manifest.model_path,
+            manifest.ctx_size,
+            &manifest.cache_type_k,
+            &manifest.cache_type_v,
+            &manifest.flash_attn,
+        );
+        if expected_key != manifest.config_key {
+            return Ok(Some(format!(
+                "manifest config_key '{}' does not match its own fields (they hash to '{expected_key}') - corrupt",
+                manifest.config_key
+            )));
+        }
+        match parse_slot_file_name(&blob_name) {
+            Some((_, key)) if key == manifest.config_key => {}
+            Some((_, key)) => {
+                return Ok(Some(format!(
+                    "file name key '{key}' disagrees with the manifest config_key '{}' - corrupt",
+                    manifest.config_key
+                )));
+            }
+            None => {
+                return Ok(Some(format!(
+                    "file name '{blob_name}' is not '<stem>__<key>.slot' - this gateway never writes such a name"
+                )));
+            }
+        }
+
+        // rule 5: age measured from last *use* — max(blob mtime, last_used_at); a future-dated
+        // manifest (clock skew) simply never trips the comparison
+        let blob_mtime_secs = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        let last_use_secs = blob_mtime_secs
+            .unwrap_or(i64::MIN)
+            .max(manifest.last_used_at.timestamp());
+        let idle_secs = now_secs.saturating_sub(last_use_secs);
+        if idle_secs > max_age_secs {
+            return Ok(Some(format!(
+                "unused for {} days (limit {} days, measured from last use)",
+                idle_secs / 86_400,
+                policy.max_age_days
+            )));
+        }
+
+        Ok(None)
+    }
+}
+
+/// `X.slot` ↔ `X.manifest.json` at the byte level, so a name this code would never write still
+/// gets its documented counterpart name (and then fails the rules it deserves to fail).
+fn swap_file_suffix(name: &OsStr, remove: &str, append: &str) -> Option<OsString> {
+    let bytes = name.as_bytes();
+    let stem = bytes.strip_suffix(remove.as_bytes())?;
+    let mut out = Vec::with_capacity(stem.len() + append.len());
+    out.extend_from_slice(stem);
+    out.extend_from_slice(append.as_bytes());
+    Some(OsString::from_vec(out))
+}
+
+fn remove_file_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// What one startup sweep should enforce. `current_build` is the identity of the llama.cpp binary
+/// this run will spawn, in `llama_build_info()` form (`b<build>-<commit>`); `None` means this run
+/// could not read it and the `llama_build` rule will be skipped (reported, never guessed at).
+#[derive(Clone, Copy, Debug)]
+pub struct SweepPolicy<'a> {
+    /// `--kv-cache-max-age-days`: entries whose last use is older than this are deleted
+    pub max_age_days: u64,
+    /// the current llama.cpp build, `None` = unknown (skip the build rule)
+    pub current_build: Option<&'a str>,
+}
+
+/// One file the sweep removed, with the reason the startup log shows.
+#[derive(Clone, Debug)]
+pub struct SweepDeletion {
+    /// bare file name (blobs and sidecars live in the store directory; the log adds no path)
+    pub name: String,
+    pub bytes: u64,
+    pub reason: String,
+}
+
+impl SweepDeletion {
+    pub fn display_size(&self) -> String {
+        format_bytes(self.bytes)
+    }
+}
+
+/// The outcome of one sweep: what went, what stayed, and the line for the startup log.
+#[derive(Clone, Debug)]
+pub struct SweepReport {
+    /// one entry per deleted file, blob and sidecar counted separately, in deletion order
+    pub deleted: Vec<SweepDeletion>,
+    pub remaining_blobs: usize,
+    pub remaining_bytes: u64,
+    /// surviving blobs per file stem (`p0`, `p1`, …), sorted
+    pub remaining_by_stem: Vec<(String, usize)>,
+    /// true when blobs were looked at but the current build was unknown, so rule 2 did not run
+    pub build_rule_skipped: bool,
+}
+
+impl SweepReport {
+    pub fn deleted_bytes(&self) -> u64 {
+        self.deleted.iter().map(|d| d.bytes).sum()
+    }
+
+    /// The `info` summary of §11/§12: deleted files and bytes, remaining blobs and bytes, the
+    /// per-profile remainder, and the honesty note when the build rule stood down.
+    pub fn summary_line(&self) -> String {
+        let per_profile = if self.remaining_by_stem.is_empty() {
+            "none".to_string()
+        } else {
+            self.remaining_by_stem
+                .iter()
+                .map(|(stem, count)| format!("{stem}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "kv-cache sweep: deleted {} file(s) ({}); {} blob(s) / {} remaining ({}){}",
+            self.deleted.len(),
+            format_bytes(self.deleted_bytes()),
+            self.remaining_blobs,
+            format_bytes(self.remaining_bytes),
+            per_profile,
+            if self.build_rule_skipped {
+                " - llama_build rule skipped (this run could not read a llama.cpp build)"
+            } else {
+                ""
+            }
+        )
     }
 }
 
@@ -723,5 +1146,516 @@ mod kv_cache_store_tests {
         // available > total cannot happen from statfs, but must not underflow either
         assert_eq!(fs_report(MAGIC_EXT, GIB, 2 * GIB).used_percent(), 0);
         assert_eq!(fs_report(MAGIC_EXT, 0, 0).used_percent(), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // the startup sweep (design §12)
+    //
+    // Real files in a real store directory: plant what a previous run (or a crash, or a
+    // curious operator) could have left, sweep, assert what survived and what the log said.
+    // -----------------------------------------------------------------------
+
+    use crate::domain::model::{
+        KV_CACHE_MANIFEST_FORMAT, KvCacheManifest, kv_cache_config_key, manifest_file_name,
+        slot_file_name,
+    };
+
+    const TEST_BUILD: &str = "b11829-184f65360";
+
+    fn sweep_policy<'a>(current_build: Option<&'a str>) -> SweepPolicy<'a> {
+        SweepPolicy {
+            max_age_days: 6,
+            current_build,
+        }
+    }
+
+    /// a fake model file below the temp root — deliberately **outside** the store directory,
+    /// like a real GGUF is
+    fn write_model(base: &Path, bytes: usize) -> PathBuf {
+        let model = base.join("model.gguf");
+        fs::write(&model, vec![b'x'; bytes]).unwrap();
+        model
+    }
+
+    fn size_and_mtime_ns(path: &Path) -> (u64, u64) {
+        let meta = fs::metadata(path).unwrap();
+        (
+            meta.len(),
+            meta.modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64,
+        )
+    }
+
+    /// a manifest that is true about `model` right now — size, mtime, and the config key over
+    /// exactly those fields
+    fn honest_manifest(model: &Path) -> KvCacheManifest {
+        let (model_bytes, model_mtime_ns) = size_and_mtime_ns(model);
+        let model_path = model.to_string_lossy().into_owned();
+        let config_key = kv_cache_config_key(&model_path, 4096, "q8_0", "q8_0", "on");
+        KvCacheManifest {
+            format: KV_CACHE_MANIFEST_FORMAT,
+            llama_build: TEST_BUILD.to_string(),
+            config_key,
+            profile: "default".to_string(),
+            model_path,
+            model_bytes,
+            model_mtime_ns,
+            ctx_size: 4096,
+            cache_type_k: "q8_0".to_string(),
+            cache_type_v: "q8_0".to_string(),
+            flash_attn: "on".to_string(),
+            n_tokens: 4096,
+            saved_at: chrono::Utc::now(),
+            last_used_at: chrono::Utc::now(),
+        }
+    }
+
+    fn plant_blob(dir: &Path, name: &str, bytes: usize) -> PathBuf {
+        let blob = dir.join(name);
+        fs::write(&blob, vec![b'k'; bytes]).unwrap();
+        blob
+    }
+
+    fn plant_manifest(dir: &Path, blob_name: &str, manifest: &KvCacheManifest) -> PathBuf {
+        let path = dir.join(manifest_file_name(blob_name).unwrap());
+        fs::write(&path, serde_json::to_vec(manifest).unwrap()).unwrap();
+        path
+    }
+
+    /// a fresh store plus the honest manifest matching it, as a correct entry looks after 3.x
+    fn plant_valid_entry(dir: &Path, stem: &str, model: &Path) -> (PathBuf, PathBuf) {
+        let manifest = honest_manifest(model);
+        let name = slot_file_name(stem, &manifest.config_key);
+        let blob = plant_blob(dir, &name, 4096);
+        let sidecar = plant_manifest(dir, &name, &manifest);
+        (blob, sidecar)
+    }
+
+    fn names(report: &SweepReport) -> Vec<&str> {
+        report.deleted.iter().map(|d| d.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_empty_store_sweeps_quietly_and_reports_zero_everything() {
+        let base = TempPath::new("sweep-empty");
+        let store = KvCacheStore::open(base.path()).unwrap();
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(report.deleted.is_empty(), "{:?}", report.deleted);
+        assert_eq!(report.remaining_blobs, 0);
+        assert_eq!(report.remaining_bytes, 0);
+        assert!(!report.build_rule_skipped);
+        let line = report.summary_line();
+        println!("{line}");
+        assert!(line.contains("deleted 0 file(s)"), "{line}");
+        assert!(line.contains("0 blob(s)"), "{line}");
+        assert!(line.contains("(none)"), "{line}");
+    }
+
+    #[test]
+    fn a_valid_entry_survives_with_both_files_and_shows_up_under_its_stem() {
+        let base = TempPath::new("sweep-valid");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let model = write_model(base.path(), 8192);
+        let (blob, sidecar) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(report.deleted.is_empty(), "{:?}", report.deleted);
+        assert_eq!(report.remaining_blobs, 1);
+        assert_eq!(report.remaining_bytes, 4096);
+        assert_eq!(report.remaining_by_stem, vec![("p0".to_string(), 1)]);
+        assert!(
+            blob.exists() && sidecar.exists(),
+            "a valid entry must not be touched"
+        );
+        let line = report.summary_line();
+        println!("{line}");
+        assert!(line.contains("p0: 1"), "{line}");
+    }
+
+    #[test]
+    fn a_blob_without_a_manifest_and_a_manifest_without_a_blob_both_go() {
+        let base = TempPath::new("sweep-orphans");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let orphan_blob = plant_blob(&dir, "p0__0000000000000000.slot", 1024);
+        let orphan_manifest = {
+            let path = dir.join("p1__1111111111111111.manifest.json");
+            fs::write(&path, b"{}").unwrap();
+            path
+        };
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert_eq!(report.remaining_blobs, 0);
+        assert_eq!(report.deleted.len(), 2, "{:?}", report.deleted);
+        assert!(!orphan_blob.exists());
+        assert!(!orphan_manifest.exists());
+        let blob_reason = &report
+            .deleted
+            .iter()
+            .find(|d| d.name.ends_with(".slot"))
+            .unwrap()
+            .reason;
+        assert!(blob_reason.contains("never restorable"), "{blob_reason}");
+        assert!(blob_reason.contains("no manifest"), "{blob_reason}");
+        let manifest_reason = &report
+            .deleted
+            .iter()
+            .find(|d| d.name.ends_with(".manifest.json"))
+            .unwrap()
+            .reason;
+        assert!(
+            manifest_reason.contains("manifest without a blob"),
+            "{manifest_reason}"
+        );
+    }
+
+    #[test]
+    fn an_unparseable_or_unknown_format_manifest_takes_the_blob_and_its_sidecar() {
+        let base = TempPath::new("sweep-bad-manifest");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+
+        let garbage_name = slot_file_name("p0", "2222222222222222");
+        plant_blob(&dir, &garbage_name, 10);
+        fs::write(
+            dir.join(manifest_file_name(&garbage_name).unwrap()),
+            b"this is not even json",
+        )
+        .unwrap();
+
+        let future_name = slot_file_name("p1", "3333333333333333");
+        plant_blob(&dir, &future_name, 10);
+        let mut from_the_future = honest_manifest(&model);
+        from_the_future.format = KV_CACHE_MANIFEST_FORMAT + 1;
+        // the format-99 manifest must otherwise be perfectly valid, so the only rule that can
+        // fire is the format check (its key/config still match)
+        from_the_future.config_key = kv_cache_config_key(
+            &from_the_future.model_path,
+            from_the_future.ctx_size,
+            &from_the_future.cache_type_k,
+            &from_the_future.cache_type_v,
+            &from_the_future.flash_attn,
+        );
+        let future_sidecar = plant_manifest(&dir, &future_name, &from_the_future);
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert_eq!(report.remaining_blobs, 0, "both entries are untrustworthy");
+        // 4 files: two blobs + two sidecars, the sidecars logged as "sidecar of …"
+        assert_eq!(report.deleted.len(), 4, "{:?}", report.deleted);
+        assert!(
+            names(&report)
+                .iter()
+                .all(|n| n.starts_with("p0__") || n.starts_with("p1__"))
+        );
+        let reasons: String = report
+            .deleted
+            .iter()
+            .map(|d| d.reason.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(reasons.contains("not a readable manifest"), "{reasons}");
+        assert!(reasons.contains("declares format 2"), "{reasons}");
+        assert!(!future_sidecar.exists());
+    }
+
+    #[test]
+    fn a_blob_from_another_llama_build_is_never_restorable() {
+        let base = TempPath::new("sweep-build");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut manifest = honest_manifest(&model);
+        manifest.llama_build = "b99999-123456789".to_string();
+        let name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &name, 10);
+        plant_manifest(&dir, &name, &manifest);
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists(), "another build's blob must not survive");
+        let reason = &report.deleted[0].reason;
+        assert!(reason.contains("b99999-123456789"), "{reason}");
+        assert!(reason.contains(TEST_BUILD), "{reason}");
+        assert!(!report.build_rule_skipped);
+    }
+
+    #[test]
+    fn an_unknown_current_build_skips_the_build_rule_instead_of_deleting_everything() {
+        let base = TempPath::new("sweep-build-unknown");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut manifest = honest_manifest(&model);
+        manifest.llama_build = "b99999-123456789".to_string();
+        let name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &name, 10);
+        plant_manifest(&dir, &name, &manifest);
+
+        let report = store.sweep(&sweep_policy(None)).unwrap();
+        assert!(
+            blob.exists(),
+            "with no build to compare against, the sweep must keep, not clear the store"
+        );
+        assert!(report.deleted.is_empty(), "{:?}", report.deleted);
+        assert!(report.build_rule_skipped);
+        assert!(
+            report.summary_line().contains("llama_build rule skipped"),
+            "{}",
+            report.summary_line()
+        );
+    }
+
+    #[test]
+    fn a_missing_or_changed_model_file_deletes_the_entry() {
+        // the model file is gone
+        let base = TempPath::new("sweep-model-gone");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let model = write_model(base.path(), 8192);
+        let (blob, _) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
+        fs::remove_file(&model).unwrap();
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        assert!(
+            report.deleted[0].reason.contains("is gone"),
+            "{:?}",
+            report.deleted
+        );
+
+        // the weights changed size
+        let base = TempPath::new("sweep-model-size");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let model = write_model(base.path(), 8192);
+        let (blob, _) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
+        fs::write(&model, vec![b'y'; 9000]).unwrap();
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        assert!(
+            report.deleted[0].reason.contains("8192 -> 9000 bytes"),
+            "{:?}",
+            report.deleted
+        );
+
+        // same size, new mtime — recorded honestly, then falsified by rewriting in place
+        let base = TempPath::new("sweep-model-mtime");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let model = write_model(base.path(), 8192);
+        let (blob, _) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
+        let file = OpenOptions::new().write(true).open(&model).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        assert!(
+            report.deleted[0].reason.contains("mtime changed"),
+            "{:?}",
+            report.deleted
+        );
+    }
+
+    #[test]
+    fn a_manifest_lying_about_itself_or_its_file_name_is_corrupt() {
+        // config_key does not match the manifest's own fields
+        let base = TempPath::new("sweep-lie-fields");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut manifest = honest_manifest(&model);
+        manifest.config_key = "dead000000000001".to_string();
+        let name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &name, 10);
+        plant_manifest(&dir, &name, &manifest);
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        assert!(
+            report.deleted[0]
+                .reason
+                .contains("does not match its own fields"),
+            "{:?}",
+            report.deleted
+        );
+
+        // internally consistent manifest, but filed under a different key — unreachable garbage
+        let base = TempPath::new("sweep-lie-name");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let manifest = honest_manifest(&model);
+        let wrong_name = slot_file_name("p0", "4444444444444444");
+        let blob = plant_blob(&dir, &wrong_name, 10);
+        plant_manifest(&dir, &wrong_name, &manifest);
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        assert!(
+            report.deleted[0]
+                .reason
+                .contains("disagrees with the manifest config_key"),
+            "{:?}",
+            report.deleted
+        );
+
+        // a name this gateway would never write, with an otherwise-valid manifest behind it
+        let base = TempPath::new("sweep-lie-shape");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let manifest = honest_manifest(&model);
+        let blob = plant_blob(&dir, "my_backup.slot", 10);
+        fs::write(
+            dir.join("my_backup.manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        assert!(
+            report.deleted[0]
+                .reason
+                .contains("this gateway never writes such a name"),
+            "{:?}",
+            report.deleted
+        );
+    }
+
+    /// backdate a blob's mtime so the age rule has something real to measure
+    fn age_blob(blob: &Path, days: i64) {
+        let file = OpenOptions::new().write(true).open(blob).unwrap();
+        let when = SystemTime::now() - std::time::Duration::from_secs(86_400 * days as u64);
+        file.set_modified(when).unwrap();
+    }
+
+    fn utc_days_ago(days: i64) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now() - chrono::Duration::days(days)
+    }
+
+    #[test]
+    fn the_age_rule_measures_the_time_since_last_use_not_since_creation() {
+        // old blob, recent last_used_at → used lately, stays
+        let base = TempPath::new("sweep-age-used-recently");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let (blob, _) = plant_valid_entry(&dir, "p0", &model);
+        age_blob(&blob, 30);
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(blob.exists(), "a restored entry is young, not 30 days old");
+        assert!(report.deleted.is_empty(), "{:?}", report.deleted);
+
+        // blob old **and** last_used_at long past → idle past the limit; a fresh blob mtime alone
+        // would shield it (max(mtime, last_used_at) is the point of the rule)
+        let base = TempPath::new("sweep-age-stale-use");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut manifest = honest_manifest(&model);
+        manifest.last_used_at = utc_days_ago(30);
+        let name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &name, 10);
+        plant_manifest(&dir, &name, &manifest);
+        age_blob(&blob, 30);
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert!(!blob.exists());
+        let reason = &report.deleted[0].reason;
+        assert!(reason.contains("unused for 30 days"), "{reason}");
+        assert!(reason.contains("limit 6 days"), "{reason}");
+
+        // a one-day-old entry with max_age_days = 0 goes (the flag means exactly this)
+        let base = TempPath::new("sweep-age-zero");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut manifest = honest_manifest(&model);
+        manifest.last_used_at = utc_days_ago(1);
+        let name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &name, 4096);
+        plant_manifest(&dir, &name, &manifest);
+        age_blob(&blob, 1);
+        let report = store
+            .sweep(&SweepPolicy {
+                max_age_days: 0,
+                current_build: Some(TEST_BUILD),
+            })
+            .unwrap();
+        assert!(
+            !blob.exists(),
+            "an age limit of 0 days deletes any entry older than a second"
+        );
+        assert_eq!(report.remaining_blobs, 0);
+    }
+
+    #[test]
+    fn the_sidecar_of_a_deleted_blob_is_counted_once_and_the_summary_adds_up() {
+        let base = TempPath::new("sweep-summary");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        // two valid entries (p0, p2)
+        plant_valid_entry(&dir, "p0", &model);
+        plant_valid_entry(&dir, "p2", &model);
+        // one manifest-only entry (deleted, with its sidecar) → 2 files
+        let doomed_name = slot_file_name("p1", "5555555555555555");
+        plant_blob(&dir, &doomed_name, 2048);
+        let doomed_sidecar = dir.join(manifest_file_name(&doomed_name).unwrap());
+        fs::write(&doomed_sidecar, b"{}").unwrap();
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert_eq!(report.remaining_blobs, 2);
+        assert_eq!(report.remaining_bytes, 8192);
+        assert_eq!(report.deleted.len(), 2, "{:?}", report.deleted);
+        assert_eq!(report.remaining_by_stem.len(), 2);
+        let line = report.summary_line();
+        println!("{line}");
+        assert!(line.contains("deleted 2 file(s)"), "{line}");
+        assert!(line.contains("2 blob(s) / 8192 B remaining"), "{line}");
+        assert!(line.contains("p0: 1, p2: 1"), "{line}");
+        let sidecar_reason = report
+            .deleted
+            .iter()
+            .find(|d| d.name.ends_with(".manifest.json"))
+            .map(|d| d.reason.clone())
+            .unwrap();
+        assert!(
+            sidecar_reason.starts_with("sidecar of 'p1__"),
+            "{sidecar_reason}"
+        );
+    }
+
+    #[test]
+    fn the_sweep_ignores_everything_that_is_neither_blob_nor_sidecar() {
+        let base = TempPath::new("sweep-ignores");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        // the lock, a half-written sidecar tmp (the §8 write protocol's crash leftover), a
+        // non-UTF-8 name, and a blob-shaped file without any claim to be one
+        fs::write(dir.join("X.manifest.json.tmp"), b"half written").unwrap();
+        fs::write(
+            dir.join(OsStr::from_bytes(b"ba\xffd.slot")),
+            b"non-utf8 name",
+        )
+        .unwrap();
+        let model = write_model(base.path(), 8192);
+        let (blob, sidecar) = plant_valid_entry(&dir, "p0", &model);
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        // the non-UTF-8 blob has no readable manifest → gone as "no manifest"; its sidecar name
+        // does not exist, nothing else goes; the .tmp and the lock stay (not in any rule)
+        assert_eq!(report.remaining_blobs, 1, "{:?}", report.deleted);
+        assert!(blob.exists() && sidecar.exists());
+        assert!(dir.join("X.manifest.json.tmp").exists());
+        assert!(dir.join(KV_CACHE_LOCK_FILE_NAME).exists());
+        assert_eq!(
+            report.deleted.len(),
+            1,
+            "only the non-UTF-8 blob goes: {:?}",
+            report.deleted
+        );
+        assert!(
+            report.deleted[0].reason.contains("never restorable"),
+            "{:?}",
+            report.deleted
+        );
     }
 }

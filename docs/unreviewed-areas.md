@@ -335,6 +335,61 @@ to be inert for every request path.
 
 ---
 
+## 18. Findings from the startup sweep (P2 step 2.3)
+
+The §12 sweep (`KvCacheStore::sweep`), the manifest type / config key / naming
+(`domain::model::kvcache`), and the build identity (`main::llama_build_identity`).
+
+**a. A llama.cpp checkout can hold three disagreeing build identities — only the binary answers
+the question.** Measured in `/data0/inference/llama.cpp/build/`: git HEAD `184f65360`, generated
+`common/build-info.cpp` stamped `11783/339f3242c`, and the `llama-server` binary there reporting
+`build 10087, commit 1f66c3ce1` via `--version`. The production `build-rocm/` binary reports
+`11829/184f65360`, matching the audit. So the sweep's current build comes from executing the
+configured binary with `--version` (D32), exactly like the spawn resolves it
+(`command` relative to `execdir`); the tree and the CMake stamp are never consulted.
+
+**b. `--version` writes to stderr and exits before anything heavy exists.** In `common/arg.cpp`
+the handler calls `llama_print_build_info()` (default stream `stderr`) and `exit(0)` during
+argument parsing — no model, no socket, no GPU init. Measured cost inside the startup sequence:
+44 ms from the store line to the build line. `parse_build_identity` accepts stdout or stderr.
+
+**c. An unreadable build skips exactly one rule (fail-open on deletion).** If the binary cannot be
+executed or its output is unparseable, rules 1/3/4/5/6 still run and rule 2 stands down with a
+`warn` and a note in the summary (measured with `--llamacpp-execdir /nonexistent`: foreign-build
+blob kept, summary says `llama_build rule skipped`). Deleting every blob because the comparison is
+impossible would be the worse failure. The flip side is recorded here on purpose: **for the
+duration of a run whose binary is unreadable, a stale blob for the real build can survive one
+restart cycle.**
+
+**d. Two sweep behaviours go slightly beyond the §12 letter, deliberately.** (1) A blob whose file
+name is not `<stem>__<16 lowercase hex>.slot`, or whose key disagrees with its manifest's
+`config_key`, is deleted as corrupt — the table only names "config_key not consistent with the
+manifest's own fields", but such a blob is unreachable by the (profile, key) lookup and would age
+out silently otherwise. (2) A non-UTF-8 file name ending in `.slot` is a blob whose manifest name
+cannot be read, so it goes via rule 1. Both are unit-tested; the design §12 status block carries
+the same list.
+
+**e. `X.manifest.json.tmp` is not swept.** The §8 write protocol leaves one behind if the process
+dies between its write and the rename. It matches neither `*.slot` nor `*.manifest.json` (suffix is
+`.tmp`), so the sweep ignores it, and nothing in 2.3 deletes beyond the table. It is a few hundred
+bytes; if 3.3's writer leaves corpses in practice the fix belongs there (write-and-rename is
+already crash-safe for the *real* manifest — the leftover costs nothing but a directory entry).
+
+**f. Sweep failure is not fatal and not retried until the next start.** An I/O error that is not
+"file gone" (unremovable file, unreadable directory) aborts the sweep with a `warn`; the store
+stays claimed and persistence stays on. Rationale: deletions are idempotent and every surviving
+stale blob is only ever *unusable*, never unsafe — restoring is phase 3's job and re-applies the
+same manifest rules there. Not exercised by a live process (hard to plant an unlinkable file in a
+plain directory); the error propagation is code-path-reviewed only.
+
+**g. Age is `max(blob mtime, last_used_at)` — a fresh mtime shields an old manifest.** Rewriting
+(or `touch`-ing) a blob makes it young again regardless of what its `last_used_at` claims; that is
+the design's own formula (§12), and the test suite pins it (`the_age_rule_measures_the_time_since_
+last_use_not_since_creation` covers both shield directions). `last_used_at` only starts meaning
+something when 3.3/3.4 write and refresh it; until then the blob mtime is the whole age signal.
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the

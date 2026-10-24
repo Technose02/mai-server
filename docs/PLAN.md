@@ -29,11 +29,22 @@ DONE P2.2  the cache directory is created + canonicalised, `flock(.lock)` is hel
           overlay warning, fs-bound budget). A directory this run cannot use warns and switches
           persistence off **for that run** (D30) — the gateway serves anyway. Report line, budget
           line, contention, tmpfs warning **and** the live `404` for a disabled profile measured
-          from real processes (design §11). Still inert: no sweep (2.3), no `--slot-save-path`
+          from real processes (design §11). Was inert: no sweep (came in 2.3), no `--slot-save-path`
           (2.4), nothing saved or restored (phase 3).
           Green: 51 lib (+1 ignored) + 10 bin + 31 integration
-NEXT      Phase 2.3: the startup sweep of `*.slot` + manifests (docs/kv-cache-profiles.md §12) —
-          orphans, build/model mismatch, age from last use. Runs before the first spawn.
+DONE P2.3  the startup sweep is live and complete: the manifest type (§8), the fnv1a64 config key
+          (§6) and the `<stem>__<key>.slot` naming (§7) landed together with the full §12 rule
+          table — manifest missing/unparseable/unknown-format, foreign llama_build, model file gone
+          or changed in size/mtime, config_key inconsistent (with its own fields or its file name),
+          effective age `max(blob mtime, last_used_at)` over `--kv-cache-max-age-days`, and
+          manifests without a blob. It runs under the store lock, before the first spawn; the
+          current build is read from the llama-server binary itself (`--version`), and an
+          unreadable build skips that one rule instead of clearing the store (D31, D32). Measured
+          from real processes: all six deletion reasons logged live, valid entries survived, the
+          unknown-build run kept everything. Green: 70 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 2.4: pass `--slot-save-path <store dir>` to the spawned llama-server
+          (`LlamaCppBackend.slot_save_path`, `inference-backends`) — the first flag llama.cpp
+          sees from the KV feature
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
@@ -113,6 +124,8 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D28 | **A defined but disabled profile is a `404` at route time** — it is not routed and then silently excluded from persistence. `--kv-cache-profiles` is the one gate for both the URL surface and the set of profiles KV persistence may write (P2.1) | "routes fine, keeps its context, never persists it, nothing says so" is the failure mode to avoid; enabling is one flag (`docs/kv-cache-profiles.md` §4-5, unreviewed-areas §16c). Cost: `slot-3` goes from 200 to 404 at the default of 3 |
 | D29 | **Verification stays in the session that made the change, run under a systemd cgroup cap** (`MemoryHigh=1500M MemoryMax=2500M Nice=19`); the one heavy test in the workspace (`run_krea2_job_works`, which execs the real `sd-cli` and renders an image) is `#[ignore]`d | compiling next to the resident 93.7 GB model OOM-killed it twice — the ignored test was visible in the OOM dump. The cap makes a runaway *build* the victim instead of the model, so the normal loop survives: measured green with the model resident |
 | D30 | **An unusable KV-cache directory disables persistence for that run and never stops the gateway** — lock held by another process, path not creatable, `statfs` failing: one `warn` with the path and the reason, the policy line marks the location `off for this run`, and everything else behaves like `none`. The `flock` is held by the value that opened it, for the whole lifetime of the process (P2.2) | serving a model does not depend on the cache (invariant 4), and a probe instance must be startable while the real gateway runs — refusing to boot would mean an operator cannot look at a second UI. Losing persistence is a visible, survivable state; a gateway that will not start is not. Measured: a second instance on the same directory logged the reason and served requests (docs/kv-cache-profiles.md §11) |
+| D31 | **The manifest type, the config key and the file naming land together with the 2.3 sweep, which implements the complete §12 rule table** — not the manifest-free subset (age, orphan blob, blob without manifest) the phase plan left open | six of the eight rules are *about* manifest fields, so a subset sweep would be throwaway code; rule 1 ("manifest missing → delete blob") is what makes the §8 crash protocol work at all; and nothing writes blobs before 2.4/3.3, so an enabled full-rule sweep only ever touches files planted by something else — exactly the files §12 wants gone (P2.3) |
+| D32 | **The current llama.cpp build identity comes from the binary that will be spawned** — `llama-server --version`, parsed to `b<build>-<commit>` (`llama_build_info()` form) — and an unreadable build **skips the `llama_build` sweep rule with a warning**, it never mass-deletes (P2.3) | measured on this machine: one checkout held git HEAD `184f65360`, a stamped `build/common/build-info.cpp` of 11783/339f3242c, and a binary reporting 10087/1f66c3ce1 — the source tree and the CMake stamp are not evidence about the *binary*, and it is the binary that writes and reads blobs. `--version` exits before any model or socket exists (44 ms measured). Fail-open on deletion: keeping one stale blob costs a disk slot, deleting every blob the sweep cannot match destroys the whole cache |
 
 ---
 

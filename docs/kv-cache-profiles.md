@@ -224,16 +224,17 @@ ensure_served(profile, model_alias):
 
 ## 10. CLI and environment
 
-> **Status P2.2:** the five flags and their env vars are parsed, validated and logged once at
-> startup, and `--kv-cache-persistence-location` now has a real effect: startup creates the
+> **Status P2.3:** the five flags and their env vars are parsed, validated and logged once at
+> startup, and `--kv-cache-persistence-location` now has two real effects: startup creates the
 > directory (missing parents included), canonicalises it, takes `flock(.lock)` for the life of the
-> process and prints the filesystem report (§11). A directory it cannot use — a second instance
-> holding the lock, an unwritable path — warns and turns persistence off **for that run**; the
-> gateway starts regardless (D30). Still inert: `--kv-cache-max-gb` bounds nothing yet (3.4
-> evicts), `max-age-days` sweeps nothing yet (2.3), `min-tokens` skips nothing yet (3.4), and no
-> `--slot-save-path` is passed (2.4). `--kv-cache-profiles` gates the `/{profile}/…` routes, a
-> defined-but-disabled profile being a `404` (D28). Relative locations resolve against the
-> executable's directory, never the cwd.
+> process, prints the filesystem report (§11), and **sweeps** the directory (§12) before anything
+> is spawned. `--kv-cache-max-age-days` is the sweep's age bound: entries whose
+> `max(blob mtime, last_used_at)` is older than N days are deleted. A directory it cannot use — a
+> second instance holding the lock, an unwritable path — warns and turns persistence off **for that
+> run**; the gateway starts regardless (D30). Still inert: `--kv-cache-max-gb` bounds nothing yet
+> (3.4 evicts), `min-tokens` skips nothing yet (3.4), and no `--slot-save-path` is passed (2.4).
+> `--kv-cache-profiles` gates the `/{profile}/…` routes, a defined-but-disabled profile being a
+> `404` (D28). Relative locations resolve against the executable's directory, never the cwd.
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
@@ -255,14 +256,22 @@ profiles should set an explicit absolute path.
 
 ## 11. Startup sequence (`gw-server/src/main.rs`)
 
-> **Status P2.2:** steps 1, 2 (except the sweep) and the effective-policy line are live, implemented
-> in `infrastructure::kv_cache_store` (directory + `flock` + filesystem report) and called from
-> `main` before any controller exists. Steps 2.4-2.5 (sweep → live in 2.3) and 3-4 (`slot_save_path`,
-> policy state in the service) are the pending ones.
+> **Status P2.3:** steps 1, 2 and the effective-policy line are live — `infrastructure::kv_cache_store`
+> (directory + `flock` + filesystem report + the §12 sweep) with the manifest type / config key /
+> naming in `domain::model::kvcache`, all called from `main` before any controller exists. Steps
+> 3-4 (`slot_save_path`, policy state in the service) are the pending ones.
 >
 > **Deviation:** the report uses **`statfs(2)`, not `statvfs(2)`** — glibc's `struct statvfs` has no
 > `f_type` field, and the mount type is the point of the check. Sizes come from `f_blocks`/`f_bavail`
 > × `f_frsize` (fallback `f_bsize`), i.e. the same numbers `statvfs` would give.
+>
+> **Deviation (D32):** the sweep's *current build* — the value `llama_build` is compared against —
+> comes from running the very `llama-server` binary (`<execdir>/<command> --version`, parsed to
+> `b<build>-<commit>`, the `llama_build_info()` form). Neither the source tree nor the CMake stamp
+> is trusted: measured on this machine, `build/` held git HEAD `184f65360`, a stamped
+> `build-info.cpp` of `11783/339f3242c`, and a binary reporting `10087/1f66c3ce1` — three identities
+> in one directory. If the binary does not answer, the sweep warns and skips the `llama_build` rule;
+> it is the one rule no other source can answer at startup.
 >
 > Measured on this machine (a second gateway on spare ports, `--no-default-embedding-startup
 > --no-chatui-model-ensure`, no model loaded):
@@ -285,26 +294,59 @@ profiles should set an explicit absolute path.
 >      reboot; move them to a disk-backed filesystem if the context must outlive a restart
 > INFO kv-cache policy: location='/dev/shm/gw-kv-2-2', budget=64 GiB / effective 52 GiB (62.4 GiB
 >      available, 10.0 GiB reserve), …
+> # P2.3, a planted store: orphan blob, foreign-build entry, 29-day-old entry, orphan manifest,
+> # one valid entry — every deletion one info line, then the summary; the valid entry untouched:
+> INFO kv-cache sweep: current llama.cpp build 'b11829-184f65360' (from './build-rocm/bin/llama-server' in '/data0/inference/llama.cpp')
+> INFO kv-cache sweep: deleted 'p0__0000000000000000.slot' (2048 B) - no manifest 'p0__0000000000000000.manifest.json' - a blob without a manifest is never restorable
+> INFO kv-cache sweep: deleted 'p1__06b2543a6dc32d0e.slot' (3072 B) - saved by llama.cpp 'b99999-123456789', this run starts 'b11829-184f65360' - never restorable
+> INFO kv-cache sweep: deleted 'p1__06b2543a6dc32d0e.manifest.json' (384 B) - sidecar of 'p1__06b2543a6dc32d0e.slot'
+> INFO kv-cache sweep: deleted 'p2__ce32737e8fc2420e.slot' (1024 B) - unused for 29 days (limit 6 days, measured from last use)
+> INFO kv-cache sweep: deleted 'p2__ce32737e8fc2420e.manifest.json' (382 B) - sidecar of 'p2__ce32737e8fc2420e.slot'
+> INFO kv-cache sweep: deleted 'p1__1111111111111111.manifest.json' (2 B) - manifest without a blob - 'p1__1111111111111111.slot' is not there
+> INFO kv-cache sweep: deleted 6 file(s) (6912 B); 1 blob(s) / 4096 B remaining (p0: 1)
+> # and with --llamacpp-execdir pointing at nothing: keep, do not clear (D32)
+> WARN cannot read the llama.cpp build of './build-rocm/bin/llama-server' in '/nonexistent' - the sweep cannot match blobs to a build, so it keeps entries it cannot verify instead of deleting them
+> INFO kv-cache sweep: deleted 0 file(s) (0 B); 2 blob(s) / 7168 B remaining (p0: 1, p1: 1) - llama_build rule skipped (this run could not read a llama.cpp build)
 > ```
 > Killing the owner released the lock immediately (the next start took it), and `.lock` stayed on
-> disk — a zero-byte dot-file, outside the `*.slot` glob the 2.3 sweep walks.
+> disk — a zero-byte dot-file, outside the `*.slot` / `*.manifest.json` sets the sweep walks.
 
 ```
 1. parse flags/env
 2. if location != none:
-     resolve + create directory
-     flock(.lock) exclusive, non-blocking
+     resolve + create directory                                [live P2.2]
+     flock(.lock) exclusive, non-blocking                      [live P2.2]
          held → warn "another instance uses this cache directory", disable persistence for this run
-     statvfs → log: path, mount type, total/available, usage %
+     statvfs → log: path, mount type, total/available, usage % [live P2.2, statfs(2)]
          f_type == TMPFS_MAGIC or OVERLAYFS → warn "not persistent across reboots"
      sweep (rule set in §12) → log: deleted N files (M MiB), remaining K files / S MiB, per profile
+                                                                 [live P2.3]
      log effective policy: location, budget (max / avail-bound), reserve, max-age, min-tokens, profiles
-3. create controllers, passing slot_save_path = Some(abs path) when persistence is enabled
-4. create DefaultModelsService with the KV policy + profile state
-5. build the router (per-profile nests + stateless default)
+                                                                 [live P2.1]
+3. create controllers, passing slot_save_path = Some(abs path) when persistence is enabled      [2.4]
+4. create DefaultModelsService with the KV policy + profile state                              [3.x]
+5. build the router (per-profile nests + stateless default)                             [live, no KV state]
 ```
 
 ## 12. Startup sweep rules
+
+> **Status P2.3 — live.** The rules below are implemented as written, in this order, first match
+> winning per blob (`KvCacheStore::sweep`, under the store lock, before the first spawn), plus four
+> elaborations the table leaves open:
+>
+> * **"corrupt" includes the file name**: `config_key` must equal the key embedded in
+>   `<stem>__<key>.slot` (a blob filed under the wrong key is unreachable garbage), and a name that
+>   does not parse as that shape is corrupt too — `slot_file_name` is the only writer (§7).
+> * **an unknown current build skips rule 2** with a warning instead of deleting everything it
+>   cannot match (D32); every other rule still runs.
+> * **the manifest's `profile` field is never a deletion reason** — it is advisory (§8); the file
+>   stem only groups the summary's remaining counts.
+> * **deletion counts per file** — a blob and its sidecar are two files in "deleted N files
+>   (M MiB)", the sidecar's line reading `sidecar of '<blob>'`. A blob whose name is not valid
+>   UTF-8 has no readable manifest counterpart by definition and goes via rule 1.
+> * `X.manifest.json.tmp` (the §8 write protocol's crash leftover) matches neither `*.slot` nor
+>   `*.manifest.json` and is **not swept** — a few hundred bytes; recorded in
+>   `docs/unreviewed-areas.md` §18 rather than deleting beyond the table.
 
 For every `*.slot` in the directory:
 
@@ -392,17 +434,19 @@ the removed routes); no KV code yet.
 
 **Phase 2 — persistence plumbing (inert by default).**
 
-> **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28) and 2.2
+> **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28), 2.2
 > written (directory created + canonicalised, `flock(.lock)`, filesystem report with the tmpfs/overlay
-> warning, fs-bound budget in the policy line). 2.3-2.5 pending, so no file is swept and no
-> `--slot-save-path` is passed.
+> warning, fs-bound budget in the policy line) and 2.3 written (the §12 sweep — manifest type, config
+> key and naming landed with it, D31; current build read from the binary itself, D32). 2.4-2.5
+> pending, so no `--slot-save-path` is passed and nothing is saved.
 Flags/env, path resolution + lock + statvfs report + startup sweep, `--slot-save-path` in the
 spawn, `kvcachestore` + `kvslotclient`, manifest type/key, policy struct.
 *Accept:* with `--kv-cache-persistence-location none` nothing changes; with a path, the startup
 report appears and llama.cpp gets `--slot-save-path`; sweep deletes a planted stale file.
-(2.1-2.2 half measured: `none` → `location=disabled`, no directory touched; a path → the report
-above, with `flock` excluding a second instance. The `--slot-save-path` and sweep halves wait for
-2.3-2.5.)
+(2.1-2.3 measured: `none` → `location=disabled`, no directory touched; a path → the report above,
+with `flock` excluding a second instance, **and** a planted store swept live — all six deletion
+reasons in the log, the valid entry untouched, and an unreadable llama.cpp build keeping everything
+it could not match. The `--slot-save-path` half waits for 2.4-2.5.)
 
 **Phase 3 — save/restore + dirty + eviction.**
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile

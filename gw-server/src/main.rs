@@ -32,13 +32,18 @@ use gw_server::{
         LlamaCppControllerAdapter, LocalLlamaCppClientAdapter, StableDiffusionConfigRunnerAdapter,
         StaticModelLoader,
     },
-    infrastructure::kv_cache_store::KvCacheStoreStatus,
+    infrastructure::kv_cache_store::{KvCacheStoreStatus, SweepPolicy},
     model::{ApplicationConfig, SecurityConfig},
 };
 use rand::Rng;
 use rustls::pki_types::{IpAddr, Ipv4Addr};
 use std::{
-    borrow::Cow, collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc,
+    borrow::Cow,
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
 };
 use tracing::{info, warn};
 
@@ -100,10 +105,11 @@ impl Default for LlamaCppBackendConfig {
 
 /// KV-cache persistence policy (`docs/kv-cache-profiles.md` §10).
 ///
-/// **Phase 2.1 parsed and reported it; phase 2.2 gave it a directory.** With a location set, startup
-/// creates it, holds `flock(.lock)` for the life of the process and reports the filesystem underneath
-/// (`infrastructure::kv_cache_store`). Everything else is still inert: no sweep (2.3), no
-/// `--slot-save-path` in the spawn (2.4), nothing saved or restored (phase 3). The one field that
+/// **Phase 2.1 parsed and reported it; 2.2 gave it a directory; 2.3 gave it the startup sweep.**
+/// With a location set, startup creates it, holds `flock(.lock)` for the life of the process,
+/// reports the filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
+/// before anything is spawned. Still inert: no `--slot-save-path` in the spawn (2.4), nothing saved
+/// or restored (phase 3), and `max_gb`/`min_tokens` bound nothing yet (3.4). The one field that
 /// already affects requests is `profiles`, which gates the `/{profile}/…` routes: a defined but
 /// disabled profile is a `404`, so the url surface and the set of profiles persistence may write are
 /// the same set (unreviewed-areas §16c).
@@ -117,7 +123,7 @@ pub struct KvCacheConfig {
     /// (`min(max_gb, available − reserve)`) is computed from the 2.2 `statfs` report and printed in
     /// the startup line; step 3.4 is the first code that acts on it
     pub max_gb: u64,
-    /// startup sweep: delete entries unused for longer than this, in days
+    /// startup sweep (live as of 2.3): entries whose last use is older than this are deleted
     pub max_age_days: u64,
     /// contexts shorter than this are never persisted
     pub min_tokens: usize,
@@ -303,16 +309,100 @@ fn log_kv_cache_store(store: &KvCacheStoreStatus) {
     }
 }
 
+/// The identity of the llama.cpp build this run will spawn, in the manifest's `llama_build` form
+/// (`b<build>-<commit>` — what `llama_build_info()` in llama.cpp's `common/build-info.cpp`
+/// produces). Asked of **the binary itself** with `--version`, never inferred: a checkout can hold
+/// a source tree, a stamp and a binary that all disagree (measured on this machine: `build/` had
+/// git HEAD 184f65360, a stamped `build-info.cpp` of 11783/339f3242c, and a binary reporting
+/// 10087/1f66c3ce1), and it is the binary that will write and read the blobs. Same resolution as
+/// the spawn: `command` relative to `execdir`.
+///
+/// `None` = could not be determined (no binary, unparseable output). The sweep then skips its
+/// `llama_build` rule rather than deleting every blob it cannot match.
+fn llama_build_identity(command: &str, execdir: &str) -> Option<String> {
+    let output = Command::new(command)
+        .current_dir(execdir)
+        .arg("--version")
+        .output()
+        .ok()?;
+    parse_build_identity(&output.stdout).or_else(|| parse_build_identity(&output.stderr))
+}
+
+fn parse_build_identity(bytes: &[u8]) -> Option<String> {
+    parse_build_identity_text(&String::from_utf8_lossy(bytes))
+}
+
+/// `llama_print_build_info()` writes `version: <v> (build <N>, commit <C>)` — `--version` sends it
+/// to **stderr** and exits 0 before any model or socket exists.
+fn parse_build_identity_text(text: &str) -> Option<String> {
+    let build = text
+        .split_once("build ")?
+        .1
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    let commit = text
+        .split_once("commit ")?
+        .1
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .collect::<String>();
+    if build.is_empty() || commit.is_empty() {
+        return None;
+    }
+    Some(format!("b{build}-{commit}"))
+}
+
+/// Phase 2.3: run the §12 startup sweep over the store this instance owns and log it — one `info`
+/// per deletion plus the summary line, always before the first spawn (`kv_store` is opened before
+/// any controller exists, and while it lives the `flock` keeps other writers out). Only a store we
+/// actually hold can be swept; a refused or disabled one has nothing to delete and nothing locked.
+fn run_kv_cache_sweep(
+    store: &gw_server::infrastructure::kv_cache_store::KvCacheStore,
+    kv_cache: &KvCacheConfig,
+    llama_command: &str,
+    llama_execdir: &str,
+) {
+    let current_build = llama_build_identity(llama_command, llama_execdir);
+    match &current_build {
+        Some(build) => info!(
+            "kv-cache sweep: current llama.cpp build '{build}' (from '{llama_command}' in '{llama_execdir}')"
+        ),
+        None => warn!(
+            "cannot read the llama.cpp build of '{llama_command}' in '{llama_execdir}' - the sweep cannot match blobs to a build, so it keeps entries it cannot verify instead of deleting them"
+        ),
+    }
+    match store.sweep(&SweepPolicy {
+        max_age_days: kv_cache.max_age_days,
+        current_build: current_build.as_deref(),
+    }) {
+        Ok(report) => {
+            for deletion in &report.deleted {
+                info!(
+                    "kv-cache sweep: deleted '{}' ({}) - {}",
+                    deletion.name,
+                    deletion.display_size(),
+                    deletion.reason
+                );
+            }
+            info!("{}", report.summary_line());
+        }
+        Err(error) => warn!(
+            "kv-cache sweep failed ({error}) - the sweep stops here for this run; the store stays claimed and the next start sweeps again (deletions are idempotent)"
+        ),
+    }
+}
+
 fn log_kv_cache_policy(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) {
     info!("{}", kv_cache_policy_summary(kv_cache, store));
-    // the honest version of "not yet": with an open store the directory really does exist and is
-    // locked; without one (disabled, or refused) nothing at all was touched
+    // the honest version of "not yet": with an open store the directory really exists, is locked,
+    // and the sweep above really did delete — only writing is still missing
     match store {
         KvCacheStoreStatus::Ready(_) => warn!(
-            "KV-cache persistence is not implemented yet - the directory above exists and is locked, but nothing else happens: no sweep, no --slot-save-path in the backend, no save and no restore (steps 2.3-3.x)"
+            "KV-cache persistence is not implemented yet - the directory above exists, is locked, and was swept, but nothing writes: no --slot-save-path in the backend, no save and no restore (steps 2.4-3.x)"
         ),
         _ => warn!(
-            "KV-cache persistence is not implemented yet - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, no save and no restore (steps 2.3-3.x)"
+            "KV-cache persistence is not implemented yet - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, no save and no restore (steps 2.4-3.x)"
         ),
     }
 }
@@ -948,16 +1038,26 @@ async fn main() {
         )
     };
 
-    // Phase 2.2: create the cache directory, take `.lock` and measure the filesystem. This is the
-    // whole behaviour of 2.2 - no sweep (2.3), no --slot-save-path (2.4), nothing saved (phase 3).
-    // An unusable directory warns and disables persistence for this run; it never stops the
-    // gateway, because serving a model does not depend on the cache.
+    // Phase 2.2: create the cache directory, take `.lock` and measure the filesystem. An unusable
+    // directory warns and disables persistence for this run; it never stops the gateway, because
+    // serving a model does not depend on the cache.
     //
     // `kv_store` must stay alive until the server shuts down: dropping it releases the flock, and
     // a second gateway would then start writing to the same directory. It is deliberately not
     // passed into `create_app` yet - step 2.4 reads `dir()` from here into the backend config.
     let kv_store = KvCacheStoreStatus::open(kv_cache.persistence_location.as_deref());
     log_kv_cache_store(&kv_store);
+    // Phase 2.3: the §12 sweep of the directory we now hold — after the store report and before
+    // the policy line (design §11), and above all before any controller exists, so no backend of
+    // this run can be running while files are deleted.
+    if let Some(store) = kv_store.store() {
+        run_kv_cache_sweep(
+            store,
+            &kv_cache,
+            llamacpp_backend.llamacpp_command(),
+            &backend_config.llm_execdir,
+        );
+    }
     log_kv_cache_policy(&kv_cache, &kv_store);
 
     let app = create_app(
@@ -1054,6 +1154,33 @@ mod kv_flag_tests {
     #[should_panic(expected = "invalid value for \"--kv-cache-max-gb\": 64GiB")]
     fn a_non_numeric_flag_value_is_a_startup_error() {
         cli_number::<u64>("--kv-cache-max-gb", "64GiB");
+    }
+
+    #[test]
+    fn the_build_identity_is_parsed_from_the_real_version_output() {
+        // measured, build-rocm/bin/llama-server b11829: stderr line 1 of `--version`
+        let real = "version: 0.7.0-dev (build 11829, commit 184f65360)\nbuilt with GNU 13.3.0 for Linux x86_64\n";
+        assert_eq!(
+            parse_build_identity_text(real).as_deref(),
+            Some("b11829-184f65360"),
+            "the manifest's llama_build form is llama.cpp's own llama_build_info()"
+        );
+        // the stale `build/` binary on this machine - a different identity from the same tree
+        assert_eq!(
+            parse_build_identity_text("version: 0.7.0-dev (build 10087, commit 1f66c3ce1)\n")
+                .as_deref(),
+            Some("b10087-1f66c3ce1")
+        );
+        // nothing parseable, nothing claimed
+        for noise in [
+            "",
+            "build\n",
+            "build , commit \n",
+            "some help text mentioning build and commit words\n",
+            "error: no such option\n",
+        ] {
+            assert_eq!(parse_build_identity_text(noise), None, "'{noise}'");
+        }
     }
 
     fn policy(location: Option<PathBuf>, profiles: usize) -> KvCacheConfig {

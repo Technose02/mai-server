@@ -33,6 +33,12 @@ tracing-appender = "0.2.5"
 # statfs(2) + flock(2) for the KV-cache store (infrastructure::kv_cache_store, phase 2.2).
 # Already in the lock as a transitive dependency; declaring it adds no new crate.
 libc = "0.2"
+# FNV-1a/64 for the KV-cache config key (domain::model::kvcache, design §6). Already in the lock
+# as a transitive dependency; declaring it adds no new crate.
+fnv = "1.0.7"
+# RFC3339 timestamps in the KV-cache manifest (design §8). Already built for every gw-server
+# build through inference-backends' chrono; the `serde` feature is the only addition.
+chrono = { version = "0.4.45", features = ["serde"] }
 
 
 [dev-dependencies]
