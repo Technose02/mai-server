@@ -264,14 +264,74 @@ stem `p3` is only ever derived from an enabled profile. Unit-tested for every co
 integration-tested for the default count (`a_defined_but_disabled_profile_is_a_404`).
 Still open at P2.1: the *running-process* surface — the policy line as the gateway prints it, env →
 CLI precedence observed from a real argv, and the `404` served by a live router instead of a mock —
-is covered by unit tests plus the parse order in `main.rs`, not by starting a second gateway (which
-needs spare ports and `--no-default-embedding-startup`; see `AGENTS.md` §4). Until that is done those
-three claims are reasoned, not measured.
+was covered by unit tests plus the parse order in `main.rs`, not by a second gateway. **Measured at
+P2.2** (three instances on ports 11993-11997 with spare backend ports 11999/11998 and
+`--no-default-embedding-startup --no-chatui-model-ensure`, so nothing loaded a model): live router
+answers `default`/`slot-1`/`slot-2` → 200, `slot-3` → 404, `nope` → 404, `/api/v1/models` → 200;
+`--kv-cache-profiles 4` turns `slot-3` into 200; `KV_CACHE_PROFILES=2` + `--kv-cache-profiles 4` →
+4 enabled (CLI wins, as the parse order in `main.rs` claims); `KV_CACHE_PROFILES=2` alone →
+`slot-2` 404. Production on 11434 was untouched throughout (200 before and after, both its
+`llama-server`s still resident). The startup lines themselves are in `docs/kv-cache-profiles.md` §11.
 
 **d. Only `chat/completions` carries the profile into the pipeline.** `/api/v1/models`,
 `embeddings` and the `{*path}` fallback are profile-agnostic by design (stateless endpoints,
 separate process). Not verified: whether any of them should ever record a `last_used_at` for the
 profile.
+
+---
+
+## 17. Findings from the KV-cache store (P2 step 2.2)
+
+The directory + `flock` + filesystem report (`infrastructure::kv_cache_store`). What is reasoned
+rather than measured, and what was assumed and then checked.
+
+**a. `statfs(2)`, not the `statvfs(2)` the design names.** glibc's `struct statvfs` has no `f_type`,
+and the mount type *is* the check, so the report reads `f_type`, `f_blocks`, `f_bavail` and
+`f_frsize` from `statfs(2)` — the same size numbers, plus the type. Deviation recorded in
+`docs/kv-cache-profiles.md` §11.
+
+**b. The filesystem-type table is only as good as the header it was copied from.** The magics are
+the `*_SUPER_MAGIC` values of the *installed* `/usr/include/linux/magic.h` (verified against every
+kernel header tree on this box — 6.14, 6.18, 7.0 — and against upstream `master`). Two consequences:
+my recollection of an overlay magic of `0x0000ac71` is **wrong** — the installed headers and upstream
+say `0x794c7630` — and `stat -f`/`findmnt` on this machine call ext4 `ext2/ext3`/`ext4` while this
+code says `ext2/3/4` (the magic `0xEF53` is shared by all three, so no better name exists). An
+unknown magic prints as `unknown(0x…)` and is **not** treated as ephemeral: a network or FUSE mount
+that this table does not know gets no warning, which is the cheaper error. Only tmpfs, ramfs and
+overlayfs warn (ramfs is the design's tmpfs case with a different magic); that set is asserted per
+constant, so a future edit cannot silently drop one.
+
+**c. A zero-byte `.lock` stays on disk after the owner dies.** `flock` is tied to the open file
+description, so killing the gateway releases it immediately (measured: the next start took the lock
+without removing anything), but the *file* remains, as does the directory. Two things follow, both
+dealt with rather than noticed: the 2.3 sweep walks `*.slot`, and there is a test asserting the lock
+file is not `.slot`-shaped; and an operator who deletes `.lock` by hand does **not** free the lock —
+deleting it only means the next two instances create and lock a new inode while a third still holds
+the old one, i.e. the exclusion silently stops working. Nothing detects that before phase 3, which
+is the honest state.
+
+**d. `used_percent` counts root's reserved blocks as used.** It is computed from `f_bavail` (free
+*for an unprivileged writer*), which is the number a save actually competes with — so a freshly
+formatted ext4 with 5 % reserved reads as 5 % used here. Documented on the field; not a bug, but it
+will look like one next to `df`.
+
+**e. A budget of 0 GiB is reported and then ignored.** On a filesystem with less than the reserve
+free (10 GiB or 2 %), `effective_budget_gib` returns 0 — printed as `budget=64 GiB / effective 0 GiB
+(…)`, unit-tested, and acted upon by nothing until the 3.4 eviction and the 3.x pre-save headroom
+check. 2.2 changes no request path; a "budget 0" line today is information only.
+
+**f. The directory is now created by *every* start, including a test instance.** The default location
+is `<dir of the executable>/persisted_kv_caches`, which for `cargo run` is `target/debug/` or
+`target/release/`. Measured: a start with no location flag created
+`target/debug/persisted_kv_caches/` (with its `.lock`) on a tree where that directory did not exist,
+and the same report showed the 2 % branch of the reserve (`1106.2 GiB total, 580.9 GiB available,
+22.1 GiB reserve`); it was deleted again after the measurement. So `cargo clean` deletes the caches,
+and a probe instance that uses the *same* absolute path as production gets the lock-contention warning
+and no persistence (measured with two instances on one directory). That is the design's intent, but it
+makes the §10 advice — set an explicit absolute `KV_CACHE_PERSISTENCE_LOCATION` in `run_*.sh` — worth
+acting on before phase 3 writes a single blob. The `run_*.sh` scripts in this tree were deliberately
+**not** changed in 2.2: they are the operator's, production runs from another checkout, and 2.2 was
+to be inert for every request path.
 
 ---
 

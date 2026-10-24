@@ -224,11 +224,16 @@ ensure_served(profile, model_alias):
 
 ## 10. CLI and environment
 
-> **Status P2.1:** these five flags and their env vars exist and are parsed, validated and logged
-> once at startup — and nothing else happens with them yet (2.2-2.5). `--kv-cache-profiles` is the
-> exception: it already gates the `/{profile}/…` routes, and a defined-but-disabled profile is a
-> `404` (D28). Relative locations resolve against the executable's directory; the directory itself is
-> neither created nor canonicalised before 2.2.
+> **Status P2.2:** the five flags and their env vars are parsed, validated and logged once at
+> startup, and `--kv-cache-persistence-location` now has a real effect: startup creates the
+> directory (missing parents included), canonicalises it, takes `flock(.lock)` for the life of the
+> process and prints the filesystem report (§11). A directory it cannot use — a second instance
+> holding the lock, an unwritable path — warns and turns persistence off **for that run**; the
+> gateway starts regardless (D30). Still inert: `--kv-cache-max-gb` bounds nothing yet (3.4
+> evicts), `max-age-days` sweeps nothing yet (2.3), `min-tokens` skips nothing yet (3.4), and no
+> `--slot-save-path` is passed (2.4). `--kv-cache-profiles` gates the `/{profile}/…` routes, a
+> defined-but-disabled profile being a `404` (D28). Relative locations resolve against the
+> executable's directory, never the cwd.
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
@@ -249,6 +254,40 @@ Note for the operator: with this repo layout the default lands in `target/releas
 profiles should set an explicit absolute path.
 
 ## 11. Startup sequence (`gw-server/src/main.rs`)
+
+> **Status P2.2:** steps 1, 2 (except the sweep) and the effective-policy line are live, implemented
+> in `infrastructure::kv_cache_store` (directory + `flock` + filesystem report) and called from
+> `main` before any controller exists. Steps 2.4-2.5 (sweep → live in 2.3) and 3-4 (`slot_save_path`,
+> policy state in the service) are the pending ones.
+>
+> **Deviation:** the report uses **`statfs(2)`, not `statvfs(2)`** — glibc's `struct statvfs` has no
+> `f_type` field, and the mount type is the point of the check. Sizes come from `f_blocks`/`f_bavail`
+> × `f_frsize` (fallback `f_bsize`), i.e. the same numbers `statvfs` would give.
+>
+> Measured on this machine (a second gateway on spare ports, `--no-default-embedding-startup
+> --no-chatui-model-ensure`, no model loaded):
+>
+> ```text
+> INFO kv-cache store: '/tmp/gw-2-2/kv' on ext2/3/4 (0x0000ef53), 769.4 GiB total, 277.1 GiB
+>      available, 63% used - instance lock held
+> INFO kv-cache policy: location='/tmp/gw-2-2/kv', budget=64 GiB / effective 64 GiB
+>      (277.1 GiB available, 15.4 GiB reserve), max-age=6 days (from last use), min-tokens=2048,
+>      profiles=3 enabled (default, slot-1, slot-2)
+> # second instance, same directory - it starts and serves anyway, without persistence:
+> INFO kv-cache store: '/tmp/gw-2-2/kv' is not usable for this run - another process holds the
+>      instance lock '/tmp/gw-2-2/kv/.lock'
+> WARN KV-cache persistence is off for this run - '/tmp/gw-2-2/kv' could not be used as the cache
+>      directory (…); no blobs are read or written
+> # tmpfs target:
+> INFO kv-cache store: '/dev/shm/gw-kv-2-2' on tmpfs (0x01021994), 62.5 GiB total, 62.4 GiB
+>      available, 0% used - instance lock held
+> WARN '/dev/shm/gw-kv-2-2' is on tmpfs (0x01021994) - KV caches written there do not survive a
+>      reboot; move them to a disk-backed filesystem if the context must outlive a restart
+> INFO kv-cache policy: location='/dev/shm/gw-kv-2-2', budget=64 GiB / effective 52 GiB (62.4 GiB
+>      available, 10.0 GiB reserve), …
+> ```
+> Killing the owner released the lock immediately (the next start took it), and `.lock` stayed on
+> disk — a zero-byte dot-file, outside the `*.slot` glob the 2.3 sweep walks.
 
 ```
 1. parse flags/env
@@ -353,12 +392,17 @@ the removed routes); no KV code yet.
 
 **Phase 2 — persistence plumbing (inert by default).**
 
-> **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28). 2.2-2.5
-> pending, so nothing touches the disk and no `--slot-save-path` is passed.
+> **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28) and 2.2
+> written (directory created + canonicalised, `flock(.lock)`, filesystem report with the tmpfs/overlay
+> warning, fs-bound budget in the policy line). 2.3-2.5 pending, so no file is swept and no
+> `--slot-save-path` is passed.
 Flags/env, path resolution + lock + statvfs report + startup sweep, `--slot-save-path` in the
 spawn, `kvcachestore` + `kvslotclient`, manifest type/key, policy struct.
 *Accept:* with `--kv-cache-persistence-location none` nothing changes; with a path, the startup
 report appears and llama.cpp gets `--slot-save-path`; sweep deletes a planted stale file.
+(2.1-2.2 half measured: `none` → `location=disabled`, no directory touched; a path → the report
+above, with `flock` excluding a second instance. The `--slot-save-path` and sweep halves wait for
+2.3-2.5.)
 
 **Phase 3 — save/restore + dirty + eviction.**
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile

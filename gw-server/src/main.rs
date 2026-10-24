@@ -32,6 +32,7 @@ use gw_server::{
         LlamaCppControllerAdapter, LocalLlamaCppClientAdapter, StableDiffusionConfigRunnerAdapter,
         StaticModelLoader,
     },
+    infrastructure::kv_cache_store::KvCacheStoreStatus,
     model::{ApplicationConfig, SecurityConfig},
 };
 use rand::Rng;
@@ -99,17 +100,22 @@ impl Default for LlamaCppBackendConfig {
 
 /// KV-cache persistence policy (`docs/kv-cache-profiles.md` §10).
 ///
-/// **Phase 2.1: parsed, validated and reported — nothing else.** No directory is created, no lock
-/// is taken, no sweep runs, the child is not started with `--slot-save-path` and nothing is saved
-/// or restored. The one field that already has an effect is `profiles`, which gates the
-/// `/{profile}/…` routes: a defined but disabled profile is a `404`, so the url surface and the
-/// set of profiles that persistence may write are the same set (unreviewed-areas §16c).
+/// **Phase 2.1 parsed and reported it; phase 2.2 gave it a directory.** With a location set, startup
+/// creates it, holds `flock(.lock)` for the life of the process and reports the filesystem underneath
+/// (`infrastructure::kv_cache_store`). Everything else is still inert: no sweep (2.3), no
+/// `--slot-save-path` in the spawn (2.4), nothing saved or restored (phase 3). The one field that
+/// already affects requests is `profiles`, which gates the `/{profile}/…` routes: a defined but
+/// disabled profile is a `404`, so the url surface and the set of profiles persistence may write are
+/// the same set (unreviewed-areas §16c).
 #[derive(Clone, Debug)]
 pub struct KvCacheConfig {
-    /// where the blobs will live; `None` = persistence disabled (`none`, or no default location)
+    /// where the blobs will live; `None` = persistence disabled (`none`, or no default location).
+    /// As of 2.2 this path is created and locked at startup — and refused (persistence off for the
+    /// run) if another instance owns it
     pub persistence_location: Option<PathBuf>,
-    /// total budget for all blobs, in GiB; not yet reduced by the space actually available, which
-    /// needs the `statvfs` report of step 2.2
+    /// total budget for all blobs, in GiB, as asked for. The filesystem-bound number
+    /// (`min(max_gb, available − reserve)`) is computed from the 2.2 `statfs` report and printed in
+    /// the startup line; step 3.4 is the first code that acts on it
     pub max_gb: u64,
     /// startup sweep: delete entries unused for longer than this, in days
     pub max_age_days: u64,
@@ -146,8 +152,9 @@ fn default_kv_cache_location() -> Option<PathBuf> {
 }
 
 /// Resolve a configured location: `none` → disabled, absolute → as given, relative → against the
-/// **executable's directory**, never the cwd (design §10). Deliberately not canonicalised here:
-/// the directory need not exist yet, and step 2.2 creates and canonicalises it.
+/// **executable's directory**, never the cwd (design §10). Deliberately not canonicalised here: the
+/// directory need not exist yet, and 2.2 creates and canonicalises it
+/// (`infrastructure::kv_cache_store::KvCacheStore::open`).
 fn resolve_kv_cache_location(raw: &str) -> Option<PathBuf> {
     if raw == KV_CACHE_DISABLED_VALUE {
         return None;
@@ -243,21 +250,36 @@ impl Default for KvCacheConfig {
     }
 }
 
-/// Log the effective KV-cache policy once, after the flags have been parsed.
-/// The effective policy as one line (design §11 step 2; the disk-bound budget and the mount
-/// report join in step 2.2). Pure on purpose: the wording, the `disabled` spelling and the
+/// Log the effective KV-cache policy once, after the flags and the store (`2.2`) have been
+/// resolved. Pure on purpose: the wording, the `disabled` spelling, the fs-bound budget and the
 /// `--kv-cache-profiles` clamping are then verified without starting the gateway.
-fn kv_cache_policy_summary(kv_cache: &KvCacheConfig) -> String {
+///
+/// `store` must be the outcome of opening `kv_cache.persistence_location` (which is how `main`
+/// builds them): the location in this line is the **store's verdict** about that path — the
+/// canonical directory it owns, the path it was refused, or `disabled`.
+fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) -> String {
     let enabled: Vec<&str> = Profile::enabled(kv_cache.profiles)
         .map(|profile| profile.url_name())
         .collect();
-    let location = match &kv_cache.persistence_location {
-        Some(path) => format!("'{}'", path.display()),
-        None => "disabled".to_string(),
+    let location = match store {
+        // the canonical path of the directory this run owns, not the string that was typed
+        KvCacheStoreStatus::Ready(open) => format!("'{}'", open.dir().display()),
+        // configured but refused for this run (a second instance holds `.lock`, the path is not
+        // usable, …): the path stays visible - which one was refused is the useful part
+        KvCacheStoreStatus::Unavailable { location, .. } => {
+            format!("'{}' - off for this run", location.display())
+        }
+        KvCacheStoreStatus::NotConfigured => "disabled".to_string(),
+    };
+    // the fs-bound budget only exists once 2.2 has measured a filesystem; without one the flag is
+    // all there is to say
+    let budget = match store.budget_note(kv_cache.max_gb) {
+        Some(note) => format!("{} GiB{note}", kv_cache.max_gb),
+        None => format!("{} GiB", kv_cache.max_gb),
     };
     let mut summary = format!(
-        "kv-cache policy: location={location}, budget={} GiB, max-age={} days (from last use), min-tokens={}, profiles={} enabled ({})",
-        kv_cache.max_gb, kv_cache.max_age_days, kv_cache.min_tokens, enabled.len(), enabled.join(", ")
+        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, profiles={} enabled ({})",
+        kv_cache.max_age_days, kv_cache.min_tokens, enabled.len(), enabled.join(", ")
     );
     if enabled.len() != kv_cache.profiles {
         summary.push_str(&format!(
@@ -269,11 +291,30 @@ fn kv_cache_policy_summary(kv_cache: &KvCacheConfig) -> String {
     summary
 }
 
-fn log_kv_cache_policy(kv_cache: &KvCacheConfig) {
-    info!("{}", kv_cache_policy_summary(kv_cache));
-    warn!(
-        "KV-cache persistence is not implemented yet - the policy above is parsed and reported only: no cache directory is created, no --slot-save-path is passed, nothing is saved or restored"
-    );
+/// Log the phase-2.2 store report: where the blobs will live, what the filesystem under them is
+/// worth, and the two cases the operator has to hear about (an ephemeral mount, a directory that
+/// belongs to another instance).
+fn log_kv_cache_store(store: &KvCacheStoreStatus) {
+    if let Some(line) = store.report_line() {
+        info!("{line}");
+    }
+    for warning in store.warnings() {
+        warn!("{warning}");
+    }
+}
+
+fn log_kv_cache_policy(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) {
+    info!("{}", kv_cache_policy_summary(kv_cache, store));
+    // the honest version of "not yet": with an open store the directory really does exist and is
+    // locked; without one (disabled, or refused) nothing at all was touched
+    match store {
+        KvCacheStoreStatus::Ready(_) => warn!(
+            "KV-cache persistence is not implemented yet - the directory above exists and is locked, but nothing else happens: no sweep, no --slot-save-path in the backend, no save and no restore (steps 2.3-3.x)"
+        ),
+        _ => warn!(
+            "KV-cache persistence is not implemented yet - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, no save and no restore (steps 2.3-3.x)"
+        ),
+    }
 }
 
 /// runtime switches that only matter for testing / development instances
@@ -907,7 +948,17 @@ async fn main() {
         )
     };
 
-    log_kv_cache_policy(&kv_cache);
+    // Phase 2.2: create the cache directory, take `.lock` and measure the filesystem. This is the
+    // whole behaviour of 2.2 - no sweep (2.3), no --slot-save-path (2.4), nothing saved (phase 3).
+    // An unusable directory warns and disables persistence for this run; it never stops the
+    // gateway, because serving a model does not depend on the cache.
+    //
+    // `kv_store` must stay alive until the server shuts down: dropping it releases the flock, and
+    // a second gateway would then start writing to the same directory. It is deliberately not
+    // passed into `create_app` yet - step 2.4 reads `dir()` from here into the backend config.
+    let kv_store = KvCacheStoreStatus::open(kv_cache.persistence_location.as_deref());
+    log_kv_cache_store(&kv_store);
+    log_kv_cache_policy(&kv_cache, &kv_store);
 
     let app = create_app(
         provided_api_key,
@@ -1015,29 +1066,120 @@ mod kv_flag_tests {
         }
     }
 
+    /// A uniquely named path under `$TMPDIR`, deliberately not created.
+    fn temp_kv(tag: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after 1970")
+            .as_nanos();
+        std::env::temp_dir().join(format!("gw-kv-policy-{tag}-{unique}"))
+    }
+
+    /// Everything after `location=` in the startup line, for the cases whose path is generated.
+    fn policy_after_location(line: &str) -> String {
+        line.split_once(", budget=")
+            .map(|(_, rest)| format!("budget={rest}"))
+            .unwrap_or_else(|| panic!("the startup line lost its budget field: {line}"))
+    }
+
     #[test]
     fn the_startup_line_reports_the_whole_effective_policy() {
-        assert_eq!(
-            kv_cache_policy_summary(&policy(Some(PathBuf::from("/var/kv")), 3)),
-            "kv-cache policy: location='/var/kv', budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, profiles=3 enabled (default, slot-1, slot-2)"
+        let location = temp_kv("full-policy");
+        let store = KvCacheStoreStatus::open(Some(&location));
+        let dir = store
+            .store()
+            .expect("a fresh temp path is usable")
+            .dir()
+            .to_path_buf();
+        let line = kv_cache_policy_summary(&policy(Some(location), 3), &store);
+        println!("{line}");
+        assert!(
+            line.starts_with(&format!("kv-cache policy: location='{}', ", dir.display())),
+            "{line}"
+        );
+        let budget = policy_after_location(&line);
+        assert!(budget.starts_with("budget=64 GiB / effective "), "{budget}");
+        assert!(budget.contains(" GiB available, "), "{budget}");
+        assert!(budget.contains(" GiB reserve)"), "{budget}");
+        assert!(
+            budget.contains(", max-age=6 days (from last use), min-tokens=2048, profiles=3 enabled (default, slot-1, slot-2)"),
+            "{budget}"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_startup_line_shows_the_canonical_directory_rather_than_the_string_typed() {
+        let location = temp_kv("canonical").join("./deeper/../deeper");
+        let store = KvCacheStoreStatus::open(Some(&location));
+        let dir = store
+            .store()
+            .expect("a fresh temp path is usable")
+            .dir()
+            .to_path_buf();
+        let line = kv_cache_policy_summary(&policy(Some(location.clone()), 1), &store);
+        println!("{line}");
+        assert!(location.display().to_string().contains("./"), "{location:?}");
+        assert!(!line.contains("./"), "the typed path must not survive: {line}");
+        assert!(line.contains(&dir.display().to_string()), "{line}");
+        drop(store);
+        let _ = std::fs::remove_dir_all(
+            dir.parent().and_then(|p| p.parent()).unwrap_or(&dir),
         );
     }
 
     #[test]
     fn the_startup_line_says_disabled_without_a_location() {
-        let line = kv_cache_policy_summary(&policy(None, 1));
-        assert!(line.contains("location=disabled"), "{line}");
-        assert!(line.contains("profiles=1 enabled (default)"), "{line}");
+        // `none` / no location: no directory, no lock, no filesystem - and the line says so in full
+        let line = kv_cache_policy_summary(&policy(None, 1), &KvCacheStoreStatus::NotConfigured);
+        assert_eq!(
+            line,
+            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, profiles=1 enabled (default)"
+        );
     }
 
     #[test]
     fn the_startup_line_names_a_clamped_profile_count() {
-        let line = kv_cache_policy_summary(&policy(None, 99));
+        let store = KvCacheStoreStatus::NotConfigured;
+        let line = kv_cache_policy_summary(&policy(None, 99), &store);
         assert!(line.contains("profiles=4 enabled"), "{line}");
         assert!(
             line.contains("--kv-cache-profiles=99 is outside the defined set 1..4 - clamped"),
             "{line}"
         );
-        assert!(!kv_cache_policy_summary(&policy(None, 3)).contains("clamped"));
+        assert!(!kv_cache_policy_summary(&policy(None, 3), &store).contains("clamped"));
+    }
+
+    #[test]
+    fn a_refused_directory_is_named_and_marked_off_for_this_run() {
+        // a parent that is a regular file can never become a directory - that is how this test gets
+        // an `Unavailable` store without starting a second gateway
+        let blocker = temp_kv("refused-parent");
+        std::fs::write(&blocker, b"x").unwrap();
+        let location = blocker.join("persisted_kv_caches");
+        let store = KvCacheStoreStatus::open(Some(&location));
+        assert!(store.store().is_none(), "{store:?}");
+        let line = kv_cache_policy_summary(&policy(Some(location.clone()), 1), &store);
+        println!("{line}");
+        assert!(
+            line.contains(&format!(
+                "location='{}' - off for this run",
+                location.display()
+            )),
+            "{line}"
+        );
+        // no filesystem was measured, so no fs-bound budget may be claimed
+        assert!(line.contains("budget=64 GiB,"), "{line}");
+        assert!(!line.contains("effective"), "{line}");
+        let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[test]
+    fn no_location_produces_no_store_report_and_no_budget_note() {
+        let store = KvCacheStoreStatus::open(None);
+        assert!(store.report_line().is_none());
+        assert!(store.warnings().is_empty());
+        assert!(store.budget_note(64).is_none());
     }
 }

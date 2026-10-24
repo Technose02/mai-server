@@ -193,13 +193,14 @@ to that build.
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
 `--no-default-embedding-startup` · `--no-chatui-model-ensure` · `--chat-pwa`
 
-KV-cache policy flags — **P2.1: parsed, validated and logged once at startup, otherwise still
-inert** (the gateway says so in a `warn` line right after the policy line):
+KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory** (the location is
+created and locked at startup and the filesystem under it is reported; saving itself still waits for
+2.4/3, and the gateway says so in a `warn` line right after the policy line):
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
-| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<dir of the executable>/persisted_kv_caches` | where blobs will live; `none` disables persistence. A relative path resolves against the **executable's directory**, never the cwd |
-| `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | total blob budget; not yet reduced by the space actually available (that is step 2.2) |
+| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<dir of the executable>/persisted_kv_caches` | where the blobs live — **created and `flock`-ed at startup as of P2.2**; `none` disables persistence and touches nothing. A relative path resolves against the **executable's directory**, never the cwd. Cannot use it (second instance holds `.lock`, path unwritable) → warn, persistence off **for this run**, gateway starts anyway (D30) |
+| `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | blob budget; the startup line also prints the number the filesystem actually allows — `min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`. Nothing acts on it before the 3.4 eviction |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | startup sweep age, measured from last use |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | contexts shorter than this are never persisted |
 | `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many entries of the profile table are enabled — **this gates the `/{profile}/…` routes already today**; out of range is clamped and named in the startup line |
@@ -240,6 +241,14 @@ because every variable that used to be set there was a no-op or harmful (see the
   a `warn` line naming method and path. With the profile in the URL, the failure that matters is a
   root-absolute UI call escaping its `/{profile}/chat/` prefix — that would silently fall back to
   the stateless `default` routes, so it has to be visible in the log.
+* **The KV-cache directory is claimed at startup** (`--kv-cache-persistence-location`, P2.2). Startup
+  creates it, canonicalises it, takes `flock(<dir>/.lock)` for the life of the process and prints what
+  the filesystem underneath is worth: type, size, free, usage %, and the budget that is left after the
+  reserve. tmpfs / ramfs / overlay get an extra `warn` because blobs there do not survive a reboot.
+  A second gateway on the same directory says `another process holds the instance lock …`, runs
+  **without persistence** instead of failing, and gets `location='…' - off for this run` in its policy
+  line. The lock file is a zero-byte dot-file left behind on exit (the lock itself is gone with the
+  process); it is not a blob and the sweep will not treat it as one.
 * **Leftover backends are reaped at startup.** A gateway killed by a signal leaves its children
   behind (they hold the ports and the GTT pool); the next start kills any `llama-server` that
   uses its own binary *and* one of its own ports, and refuses to start on a port that is still
@@ -294,9 +303,10 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
 4. KV persistence across model switches is **designed but not implemented**
-   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); P2.1 added the flags/env and the
-   enabled-subset routing gate, but no context is written or restored yet (phases 2.2-3): the
-   `/{profile}/…` routes reach the pipeline with the right profile and that is all.
+   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the flags/env and the
+   enabled-subset routing gate, P2.2 the cache directory, its instance lock and the filesystem
+   report — but no context is written or restored yet (2.3-3): the `/{profile}/…` routes reach the
+   pipeline with the right profile, the directory exists and is locked, and that is all.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

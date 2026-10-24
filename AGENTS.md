@@ -97,6 +97,11 @@ overreaches kills itself instead of the model.
   binary + port, and a busy port is reported explicitly.
 * The chat UI is llama.cpp's own bundle proxied under `/chat`, document-relative — a
   `/{profile}/chat/` prefix needs no UI change.
+* The KV-cache directory is claimed with `flock(<dir>/.lock)` at startup and held for the life of the
+  process. A second gateway that points at the same directory starts anyway and runs **without**
+  persistence (D30) — that is what makes a probe instance safe; the hazard is only ever the backend
+  *ports*. The default location is `<dir of the executable>/persisted_kv_caches`, i.e. per checkout
+  and per profile (`target/debug` vs `target/release`).
 * Flags are a hand-rolled `args.next()` loop in `gw-server/src/main.rs` (no clap). Defaults come
   from `Default::default()` impls that read env and log the fallback; CLI wins over env.
 * Production runs from a **different checkout** (`/data0/dev/rust/mai-server`). Nothing here
@@ -109,8 +114,8 @@ plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 30 examples excluded
-cargo test  -q --workspace --lib                      # 39 passed + 1 ignored
-cargo test  -q -p gw-server --bin gw-server           # 7   (--lib does NOT run bin tests)
+cargo test  -q --workspace --lib                      # 51 passed + 1 ignored
+cargo test  -q -p gw-server --bin gw-server           # 10  (--lib does NOT run bin tests)
 cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
 ```
 
@@ -121,9 +126,13 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
-* KV persistence is inert until 2.2-2.4: 2.1 parses/logs flags and gates the `/{profile}/…` routes
-  on the enabled subset. Decision taken in 2.1: a **defined but disabled profile is a 404 at route
-  time**, not routed-and-then-not-persisted (one gate for URL surface and persistence set).
+* KV persistence is inert until 2.3-2.5: 2.1 parses/logs flags and gates the `/{profile}/…` routes
+  on the enabled subset, 2.2 creates + locks the cache directory and reports the filesystem under it
+  (and refuses a second writer), but no blob is swept, no `--slot-save-path` is passed and nothing is
+  saved or restored. Decision taken in 2.1: a **defined but disabled profile is a 404 at route
+  time**, not routed-and-then-not-persisted (one gate for URL surface and persistence set). Decision
+  taken in 2.2: an **unusable cache directory disables persistence for that run instead of stopping
+  the gateway** (D30).
 * Resumable-stream isolation is **open, not to be fixed casually**: there is no gateway-side stream
   registry; the identity is built client-side and lives in llama.cpp's `g_stream_sessions`; the UI's
   replay offset is per conversation id in `localStorage`. Evidence: `unreviewed-areas.md` §16b.

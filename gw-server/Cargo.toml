@@ -30,6 +30,9 @@ tokio-util = "0.7.18"
 async-stream = "0.3.6"
 base64 = { workspace = true }
 tracing-appender = "0.2.5"
+# statfs(2) + flock(2) for the KV-cache store (infrastructure::kv_cache_store, phase 2.2).
+# Already in the lock as a transitive dependency; declaring it adds no new crate.
+libc = "0.2"
 
 
 [dev-dependencies]

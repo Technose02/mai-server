@@ -1074,6 +1074,7 @@ dependencies = [
  "hyper-util",
  "image",
  "inference-backends",
+ "libc",
  "managed-process",
  "rand 0.9.2",
  "rig-core",
