@@ -423,13 +423,6 @@ impl KvCacheStore {
     /// unremovable file, a directory that cannot be read) aborts the sweep with the error — the
     /// next start simply sweeps again, deletion is idempotent.
     pub fn sweep(&self, policy: &SweepPolicy<'_>) -> io::Result<SweepReport> {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let max_age_secs =
-            i64::try_from(policy.max_age_days.saturating_mul(86_400)).unwrap_or(i64::MAX);
-
         let mut blobs: Vec<PathBuf> = Vec::new();
         let mut manifests: BTreeSet<OsString> = BTreeSet::new();
         for entry in fs::read_dir(&self.dir)? {
@@ -475,8 +468,6 @@ impl KvCacheStore {
                 manifest_name.as_deref(),
                 manifest_present,
                 policy,
-                now_secs,
-                max_age_secs,
             )?;
 
             let Some(reason) = reason else {
@@ -563,8 +554,6 @@ impl KvCacheStore {
         manifest_name: Option<&OsStr>,
         manifest_present: bool,
         policy: &SweepPolicy<'_>,
-        now_secs: i64,
-        max_age_secs: i64,
     ) -> io::Result<Option<String>> {
         let blob_name = name.to_string_lossy().into_owned();
         let manifest_display = manifest_name
@@ -605,13 +594,15 @@ impl KvCacheStore {
         // rule 2: build identity — a blob is not restorable across llama.cpp builds. When this
         // run cannot determine the build (the binary did not answer `--version`), the rule stays
         // silent: keeping one stale blob is recoverable, deleting every blob is not.
-        if let Some(current_build) = policy.current_build {
-            if manifest.llama_build != current_build {
-                return Ok(Some(format!(
-                    "saved by llama.cpp '{}', this run starts '{current_build}' - never restorable",
-                    manifest.llama_build
-                )));
-            }
+        // `filter` keeps the `Some` only on a mismatch — the same check without a nested if.
+        let current_build = policy
+            .current_build
+            .filter(|cb| manifest.llama_build != *cb);
+        if let Some(current_build) = current_build {
+            return Ok(Some(format!(
+                "saved by llama.cpp '{}', this run starts '{current_build}' - never restorable",
+                manifest.llama_build
+            )));
         }
 
         // rule 3: the weights the blob belongs to must still be the same bytes
@@ -680,7 +671,14 @@ impl KvCacheStore {
         }
 
         // rule 5: age measured from last *use* — max(blob mtime, last_used_at); a future-dated
-        // manifest (clock skew) simply never trips the comparison
+        // manifest (clock skew) simply never trips the comparison. The clock is read per blob;
+        // a sweep looks at a handful of files, so per-blob accuracy costs nothing measurable
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let max_age_secs =
+            i64::try_from(policy.max_age_days.saturating_mul(86_400)).unwrap_or(i64::MAX);
         let blob_mtime_secs = meta
             .modified()
             .ok()

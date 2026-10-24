@@ -542,7 +542,7 @@ fn wait_for_free_ports(host: &str, ports: &[u16], timeout: std::time::Duration) 
     let start = std::time::Instant::now();
     loop {
         let all_free = ports.iter().all(|port| {
-            std::net::TcpListener::bind((host, *port)).map(|listener| drop(listener)).is_ok()
+            std::net::TcpListener::bind((host, *port)).map(drop).is_ok()
         });
         if all_free {
             return true;
