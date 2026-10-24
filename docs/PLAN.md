@@ -21,8 +21,12 @@ DONE P1.4  phase 1 complete: 1.1 profile table · 1.2 Profile threaded through e
           · 1.3a /agent removed · 1.3b /api/{n_parallel} removed · 1.4 per-profile routes
           `/{profile}/chat/…` + `/{profile}/api/v1/…` live · 1.5 unmatched paths logged
           (24 lib + 30 integration tests; no KV code yet)
-NEXT      Phase 2.1: `--kv-cache-persistence-location` / `--kv-cache-profiles` and friends,
-          inert by default (`docs/kv-cache-profiles.md` §10-11)
+DONE P2.1  the 5 KV flags/env parsed + validated, effective policy logged once, and
+          `--kv-cache-profiles` gates the `/{profile}/…` routes (defined-but-disabled → 404, D28).
+          Persistence itself still inert. Green: 39 lib (+1 ignored) + 7 bin + 31 integration.
+          The heavy `sd-cli` render test is now `#[ignore]`d (D29)
+NEXT      Phase 2.2: resolve + create the directory, `flock(.lock)`, `statvfs` report
+          (`docs/kv-cache-profiles.md` §11)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
@@ -99,6 +103,8 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D21 | **Reap orphaned backends at startup + refuse a busy port explicitly** | `kill_on_drop` never runs on `SIGTERM`, so a stopped gateway leaves `llama-server` children holding ports and GTT. Orphans are re-parented to `systemd --user`, not PID 1 |
 | D22 | **Decode speed is reported together with its sampling** | MTP draft acceptance depends on the sampler: 0.60 at `temp 0.0` vs 0.44 at `1.0` (22.2 vs 18.7 t/s) |
 | D20 | **No wall-clock timeouts on model loading.** Removed the 3-minute waits (4 sites) and the 60 s embedding wait | a 93.7 GB load legitimately exceeds 3 min. The wait now ends only on success, on an unresolvable name, or after 4 consecutive backend deaths for the same target; progress is logged every 10 s |
+| D28 | **A defined but disabled profile is a `404` at route time** — it is not routed and then silently excluded from persistence. `--kv-cache-profiles` is the one gate for both the URL surface and the set of profiles KV persistence may write (P2.1) | "routes fine, keeps its context, never persists it, nothing says so" is the failure mode to avoid; enabling is one flag (`docs/kv-cache-profiles.md` §4-5, unreviewed-areas §16c). Cost: `slot-3` goes from 200 to 404 at the default of 3 |
+| D29 | **Verification stays in the session that made the change, run under a systemd cgroup cap** (`MemoryHigh=1500M MemoryMax=2500M Nice=19`); the one heavy test in the workspace (`run_krea2_job_works`, which execs the real `sd-cli` and renders an image) is `#[ignore]`d | compiling next to the resident 93.7 GB model OOM-killed it twice — the ignored test was visible in the OOM dump. The cap makes a runaway *build* the victim instead of the model, so the normal loop survives: measured green with the model resident |
 
 ---
 

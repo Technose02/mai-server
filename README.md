@@ -156,7 +156,7 @@ Agents are added beside it, never instead of it.
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
 | `/model <name>` and `/stop` prompt commands | unchanged |
-| `/{profile}/chat/…`, `/{profile}/api/v1/{*path}` | **live** (P1.4 1.4): the same routers, scoped to a profile (`default`, `slot-1`, `slot-2`, `slot-3`); unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default` |
+| `/{profile}/chat/…`, `/{profile}/api/v1/{*path}` | **live** (P1.4 1.4): the same routers, scoped to a profile; unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Since P2.1 only the **enabled** subset routes (`--kv-cache-profiles`, default 3 → `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
 | `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps) |
 
@@ -192,6 +192,17 @@ to that build.
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
 `--no-default-embedding-startup` · `--no-chatui-model-ensure` · `--chat-pwa`
+
+KV-cache policy flags — **P2.1: parsed, validated and logged once at startup, otherwise still
+inert** (the gateway says so in a `warn` line right after the policy line):
+
+| flag | env | default | meaning |
+| --- | --- | --- | --- |
+| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<dir of the executable>/persisted_kv_caches` | where blobs will live; `none` disables persistence. A relative path resolves against the **executable's directory**, never the cwd |
+| `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | total blob budget; not yet reduced by the space actually available (that is step 2.2) |
+| `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | startup sweep age, measured from last use |
+| `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | contexts shorter than this are never persisted |
+| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many entries of the profile table are enabled — **this gates the `/{profile}/…` routes already today**; out of range is clamped and named in the startup line |
 
 ### Environment
 
@@ -244,17 +255,30 @@ because every variable that used to be set there was a no-op or harmful (see the
 
 ```bash
 cargo check --workspace --all-targets
-cargo test  --workspace --lib          # 39 unit tests (9 staticmodelconfig, 24 gw-server, 6 inference-backends)
-cargo test  -p gw-server --test chat_ui_integration   # 30 tests, frozen-API + profile-routing guard
+cargo test  --workspace --lib          # 39 run + 1 ignored (9 staticmodelconfig, 25 gw-server, 6 inference-backends)
+cargo test  -p gw-server --bin gw-server         # 7 tests: KV flag/env parsing — --lib does NOT run bin tests
+cargo test  -p gw-server --test chat_ui_integration   # 31 tests, frozen-API + profile-routing guard
 
 # inspect what the gateway will derive from a model
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
 ```
 
+> **Building on this machine is not free.** With the 93.7 GB model resident, `--all-targets` (it
+> compiles 30 example binaries, 24 of them `sd-cli` image generators) next to rust-analyzer is
+> enough for the kernel to OOM-kill the model — that happened twice. While a model serves, skip
+> `--all-targets` and run cargo inside a memory cap:
+> `systemd-run --user --pipe --wait --property=MemoryHigh=1500M --property=MemoryMax=2500M --property=Nice=19 cargo …`
+> — then a runaway build is the victim, not the model. Full rules: [`AGENTS.md`](AGENTS.md) §1, §4.
+>
+> One test really was heavy: `inference-backends::run_krea2_job_works` execs the real `sd-cli` and
+> renders an image (~16 s, ~0.9 GiB + GPU). It is `#[ignore]`d now — `-- --ignored` runs it on
+> purpose. `cargo test --workspace` used to mean "render an image while the model is loaded".
+
 Documentation map:
 
 | file | content |
 | --- | --- |
+| [`AGENTS.md`](AGENTS.md) | **rules for working in this tree**: resource limits (building can OOM-kill the model), the verification commands and their memory cap, step discipline |
 | [`docs/PLAN.md`](docs/PLAN.md) | decisions, phases, API compatibility contract, measured results |
 | [`docs/llamacpp-runtime-audit.md`](docs/llamacpp-runtime-audit.md) | the audit that started this: findings with evidence |
 | [`docs/kv-persistence-and-agents.md`](docs/kv-persistence-and-agents.md) | agent/group/slot design, KV persistence |
@@ -274,8 +298,9 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
 4. KV persistence across model switches is **designed but not implemented**
-   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); the `/{profile}/…` routes exist and
-   reach the pipeline with the right profile, but no context is written or restored yet (phases 2-3).
+   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)); P2.1 added the flags/env and the
+   enabled-subset routing gate, but no context is written or restored yet (phases 2.2-3): the
+   `/{profile}/…` routes reach the pipeline with the right profile and that is all.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

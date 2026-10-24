@@ -26,6 +26,10 @@
 /// The profile used by requests that carry no profile segment (`/chat/…`, `/api/v1/…`).
 pub const DEFAULT_PROFILE_URL_NAME: &str = "default";
 
+/// How many entries of [`PROFILES`] are enabled when nothing is configured
+/// (`--kv-cache-profiles` / `KV_CACHE_PROFILES`).
+pub const DEFAULT_ENABLED_PROFILES: usize = 3;
+
 /// One profile of the closed set.
 ///
 /// Constructed only from [`PROFILES`]; there is deliberately no public constructor that takes a
@@ -57,6 +61,14 @@ impl Profile {
     /// file stems are *not* accepted from the outside (`p0` is not a valid segment).
     pub fn from_url_segment(segment: &str) -> Option<Self> {
         PROFILES.iter().copied().find(|p| p.url_name == segment)
+    }
+
+    /// Resolves a URL path segment **within the enabled subset** (the first `enabled` entries,
+    /// same clamping as [`Profile::enabled`], so routing and persistence can never disagree about
+    /// what is enabled). A defined but disabled profile is `None` here — i.e. a `404` — and must
+    /// never route into a pipeline that would silently not persist its context.
+    pub fn from_url_segment_enabled(segment: &str, enabled: usize) -> Option<Self> {
+        Self::enabled(enabled).find(|p| p.url_name == segment)
     }
 
     /// The profile for requests without a profile segment. Always defined, because the first
@@ -153,6 +165,41 @@ mod tests {
             Profile::enabled(2).map(|p| p.url_name()).collect::<Vec<_>>(),
             ["default", "slot-1"]
         );
+    }
+
+    #[test]
+    fn routing_only_accepts_the_enabled_subset() {
+        // default-enabled set: default, slot-1, slot-2
+        for name in ["default", "slot-1", "slot-2"] {
+            assert_eq!(
+                Profile::from_url_segment_enabled(name, 3).map(|p| p.url_name()),
+                Some(name),
+                "{name} must route when 3 profiles are enabled"
+            );
+        }
+        // defined but disabled -> no profile, i.e. a 404 at route time
+        assert_eq!(Profile::from_url_segment_enabled("slot-3", 3), None);
+        assert_eq!(Profile::from_url_segment_enabled("slot-2", 2), None);
+        // enabling more entries makes the same segment route again, no code change
+        assert_eq!(
+            Profile::from_url_segment_enabled("slot-3", 4).map(|p| p.file_stem()),
+            Some("p3")
+        );
+        // the default profile is never disabled, not even by a count of 0
+        assert!(Profile::from_url_segment_enabled("default", 0).is_some());
+        // clamping matches Profile::enabled exactly
+        for count in [0usize, 1, 2, 3, 4, 9, usize::MAX] {
+            let routed: Vec<&str> = Profile::all()
+                .iter()
+                .filter(|p| Profile::from_url_segment_enabled(p.url_name(), count).is_some())
+                .map(|p| p.url_name())
+                .collect();
+            assert_eq!(
+                routed,
+                Profile::enabled(count).map(|p| p.url_name()).collect::<Vec<_>>(),
+                "count {count}: routing must equal the enabled subset"
+            );
+        }
     }
 
     #[test]

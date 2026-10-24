@@ -252,11 +252,21 @@ fix needs a per-profile storage key in the ui *and* gateway-side namespacing of 
 neither is phase-1 work, and neither is possible without a ui change — which the profile design
 explicitly avoided. Revisit in phase 4 together with the shutdown-save hook.
 
-**c. The route accepts every defined profile, not the enabled subset.** `Profile::from_url_segment`
-matches the whole table (`default`, `slot-1`, `slot-2`, `slot-3`), so `/{slot-3}/…` already routes
-while `--kv-cache-profiles` (phase 2.1) does not exist yet. Harmless in phase 1 — no KV work
-happens — but the flag must gate routing *and* the file stems identically, or a profile could route
-without being allowed to persist.
+**c. Routing accepted every defined profile, not the enabled subset — resolved in P2.1.** It used to be
+that `Profile::from_url_segment` matched the whole table (`default`, `slot-1`, `slot-2`, `slot-3`), so
+`/{slot-3}/…` routed while `--kv-cache-profiles` did not exist. Now the four profile handlers resolve
+through `Profile::from_url_segment_enabled(segment, config.kv_cache_profile_count())`, i.e. the first
+N entries with exactly the clamping of `Profile::enabled`, and a defined-but-disabled profile is a
+`404` (decision **D28**: one gate for the url surface and the persistence set, so a profile can never
+route while persistence ignores it). Consequence for the operator: at the default of 3, `slot-3`
+changed from 200 to 404; `--kv-cache-profiles 4` (or `KV_CACHE_PROFILES=4`) turns it on, and the file
+stem `p3` is only ever derived from an enabled profile. Unit-tested for every count (`profile.rs`),
+integration-tested for the default count (`a_defined_but_disabled_profile_is_a_404`).
+Still open at P2.1: the *running-process* surface — the policy line as the gateway prints it, env →
+CLI precedence observed from a real argv, and the `404` served by a live router instead of a mock —
+is covered by unit tests plus the parse order in `main.rs`, not by starting a second gateway (which
+needs spare ports and `--no-default-embedding-startup`; see `AGENTS.md` §4). Until that is done those
+three claims are reasoned, not measured.
 
 **d. Only `chat/completions` carries the profile into the pipeline.** `/api/v1/models`,
 `embeddings` and the `{*path}` fallback are profile-agnostic by design (stateless endpoints,

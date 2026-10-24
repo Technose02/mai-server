@@ -224,6 +224,12 @@ ensure_served(profile, model_alias):
 
 ## 10. CLI and environment
 
+> **Status P2.1:** these five flags and their env vars exist and are parsed, validated and logged
+> once at startup — and nothing else happens with them yet (2.2-2.5). `--kv-cache-profiles` is the
+> exception: it already gates the `/{profile}/…` routes, and a defined-but-disabled profile is a
+> `404` (D28). Relative locations resolve against the executable's directory; the directory itself is
+> neither created nor canonicalised before 2.2.
+
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
 | `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<exe dir>/persisted_kv_caches/` | where blobs live; `none` disables persistence entirely |
@@ -346,6 +352,9 @@ right profile; unknown profile → 404; the 25 existing integration tests still 
 the removed routes); no KV code yet.
 
 **Phase 2 — persistence plumbing (inert by default).**
+
+> **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28). 2.2-2.5
+> pending, so nothing touches the disk and no `--slot-save-path` is passed.
 Flags/env, path resolution + lock + statvfs report + startup sweep, `--slot-save-path` in the
 spawn, `kvcachestore` + `kvslotclient`, manifest type/key, policy struct.
 *Accept:* with `--kv-cache-persistence-location none` nothing changes; with a path, the startup

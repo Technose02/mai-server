@@ -18,6 +18,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use gw_server::{
     application,
     domain::{
+        profile::Profile,
         ports::{
             ModelManagerServiceInPort, ModelsServiceInPort, OpenAiRequestForwardPServiceInPort,
             StableDiffusionServiceInPort,
@@ -94,6 +95,185 @@ impl Default for LlamaCppBackendConfig {
             ),
         }
     }
+}
+
+/// KV-cache persistence policy (`docs/kv-cache-profiles.md` §10).
+///
+/// **Phase 2.1: parsed, validated and reported — nothing else.** No directory is created, no lock
+/// is taken, no sweep runs, the child is not started with `--slot-save-path` and nothing is saved
+/// or restored. The one field that already has an effect is `profiles`, which gates the
+/// `/{profile}/…` routes: a defined but disabled profile is a `404`, so the url surface and the
+/// set of profiles that persistence may write are the same set (unreviewed-areas §16c).
+#[derive(Clone, Debug)]
+pub struct KvCacheConfig {
+    /// where the blobs will live; `None` = persistence disabled (`none`, or no default location)
+    pub persistence_location: Option<PathBuf>,
+    /// total budget for all blobs, in GiB; not yet reduced by the space actually available, which
+    /// needs the `statvfs` report of step 2.2
+    pub max_gb: u64,
+    /// startup sweep: delete entries unused for longer than this, in days
+    pub max_age_days: u64,
+    /// contexts shorter than this are never persisted
+    pub min_tokens: usize,
+    /// how many entries of the profile table are enabled (the first N, at least the default)
+    pub profiles: usize,
+}
+
+pub const KV_CACHE_PERSISTENCE_LOCATION_ENV: &str = "KV_CACHE_PERSISTENCE_LOCATION";
+pub const KV_CACHE_MAX_GB_ENV: &str = "KV_CACHE_MAX_GB";
+pub const KV_CACHE_MAX_AGE_DAYS_ENV: &str = "KV_CACHE_MAX_AGE_DAYS";
+pub const KV_CACHE_MIN_TOKENS_ENV: &str = "KV_CACHE_MIN_TOKENS";
+pub const KV_CACHE_PROFILES_ENV: &str = "KV_CACHE_PROFILES";
+
+/// default sub-directory of the executable's directory (design §10)
+const KV_CACHE_DEFAULT_DIR_NAME: &str = "persisted_kv_caches";
+/// the value that switches persistence off entirely
+const KV_CACHE_DISABLED_VALUE: &str = "none";
+const KV_CACHE_MAX_GB_DEFAULT: u64 = 64;
+const KV_CACHE_MAX_AGE_DAYS_DEFAULT: u64 = 6;
+const KV_CACHE_MIN_TOKENS_DEFAULT: usize = 2048;
+
+/// `<dir of the executable>/persisted_kv_caches`. `None` when the executable path cannot be
+/// determined — persistence then stays off for this run instead of silently landing in the cwd.
+fn default_kv_cache_location() -> Option<PathBuf> {
+    match std::env::current_exe() {
+        Ok(exe) => exe.parent().map(|dir| dir.join(KV_CACHE_DEFAULT_DIR_NAME)),
+        Err(error) => {
+            warn!("cannot determine the executable directory ({error}) - no default KV-cache location, persistence stays off for this run");
+            None
+        }
+    }
+}
+
+/// Resolve a configured location: `none` → disabled, absolute → as given, relative → against the
+/// **executable's directory**, never the cwd (design §10). Deliberately not canonicalised here:
+/// the directory need not exist yet, and step 2.2 creates and canonicalises it.
+fn resolve_kv_cache_location(raw: &str) -> Option<PathBuf> {
+    if raw == KV_CACHE_DISABLED_VALUE {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        return Some(path);
+    }
+    let base = match std::env::current_exe() {
+        Ok(exe) => match exe.parent() {
+            Some(dir) => dir.to_path_buf(),
+            None => {
+                warn!("executable path '{exe:?}' has no parent directory - cannot resolve the relative KV-cache location '{raw}', persistence disabled");
+                return None;
+            }
+        },
+        Err(error) => {
+            warn!("cannot determine the executable directory ({error}) - cannot resolve the relative KV-cache location '{raw}', persistence disabled");
+            return None;
+        }
+    };
+    Some(base.join(path))
+}
+
+/// env-backed number, logging the fallback the same way `LlamaCppBackendConfig` does
+fn env_kv_number<T>(key: &str, fallback: T) -> T
+where
+    T: std::str::FromStr + Copy + std::fmt::Display,
+{
+    match std::env::var(key) {
+        Ok(value) => value.parse::<T>().unwrap_or_else(|_| {
+            panic!("invalid value for {key} in env: '{value}' (expected a number)")
+        }),
+        Err(_) => {
+            info!("{key} not set in env, defaulting to '{fallback}'");
+            fallback
+        }
+    }
+}
+
+/// CLI value for a numeric flag; a bad value is a startup error, like every other flag here
+fn cli_number<T>(flag: &str, value: &str) -> T
+where
+    T: std::str::FromStr,
+    <T as std::str::FromStr>::Err: std::fmt::Display,
+{
+    value
+        .parse::<T>()
+        .unwrap_or_else(|error| panic!("invalid value for \"{flag}\": {value} ({error})"))
+}
+
+impl Default for KvCacheConfig {
+    fn default() -> Self {
+        let persistence_location = match std::env::var(KV_CACHE_PERSISTENCE_LOCATION_ENV) {
+            Ok(value) => {
+                let resolved = resolve_kv_cache_location(&value);
+                match &resolved {
+                    Some(path) => info!(
+                        "{KV_CACHE_PERSISTENCE_LOCATION_ENV}='{value}' -> KV caches under '{}'",
+                        path.display()
+                    ),
+                    None => info!(
+                        "{KV_CACHE_PERSISTENCE_LOCATION_ENV}='{value}' -> KV-cache persistence disabled"
+                    ),
+                }
+                resolved
+            }
+            Err(_) => {
+                let resolved = default_kv_cache_location();
+                match &resolved {
+                    Some(path) => info!(
+                        "{KV_CACHE_PERSISTENCE_LOCATION_ENV} not set in env, defaulting to '{}'",
+                        path.display()
+                    ),
+                    None => info!(
+                        "{KV_CACHE_PERSISTENCE_LOCATION_ENV} not set in env and no default location available - KV-cache persistence disabled"
+                    ),
+                }
+                resolved
+            }
+        };
+
+        Self {
+            persistence_location,
+            max_gb: env_kv_number(KV_CACHE_MAX_GB_ENV, KV_CACHE_MAX_GB_DEFAULT),
+            max_age_days: env_kv_number(KV_CACHE_MAX_AGE_DAYS_ENV, KV_CACHE_MAX_AGE_DAYS_DEFAULT),
+            min_tokens: env_kv_number(KV_CACHE_MIN_TOKENS_ENV, KV_CACHE_MIN_TOKENS_DEFAULT),
+            profiles: env_kv_number(
+                KV_CACHE_PROFILES_ENV,
+                gw_server::domain::profile::DEFAULT_ENABLED_PROFILES,
+            ),
+        }
+    }
+}
+
+/// Log the effective KV-cache policy once, after the flags have been parsed.
+/// The effective policy as one line (design §11 step 2; the disk-bound budget and the mount
+/// report join in step 2.2). Pure on purpose: the wording, the `disabled` spelling and the
+/// `--kv-cache-profiles` clamping are then verified without starting the gateway.
+fn kv_cache_policy_summary(kv_cache: &KvCacheConfig) -> String {
+    let enabled: Vec<&str> = Profile::enabled(kv_cache.profiles)
+        .map(|profile| profile.url_name())
+        .collect();
+    let location = match &kv_cache.persistence_location {
+        Some(path) => format!("'{}'", path.display()),
+        None => "disabled".to_string(),
+    };
+    let mut summary = format!(
+        "kv-cache policy: location={location}, budget={} GiB, max-age={} days (from last use), min-tokens={}, profiles={} enabled ({})",
+        kv_cache.max_gb, kv_cache.max_age_days, kv_cache.min_tokens, enabled.len(), enabled.join(", ")
+    );
+    if enabled.len() != kv_cache.profiles {
+        summary.push_str(&format!(
+            " (--kv-cache-profiles={} is outside the defined set 1..{} - clamped)",
+            kv_cache.profiles,
+            Profile::all().len()
+        ));
+    }
+    summary
+}
+
+fn log_kv_cache_policy(kv_cache: &KvCacheConfig) {
+    info!("{}", kv_cache_policy_summary(kv_cache));
+    warn!(
+        "KV-cache persistence is not implemented yet - the policy above is parsed and reported only: no cache directory is created, no --slot-save-path is passed, nothing is saved or restored"
+    );
 }
 
 /// runtime switches that only matter for testing / development instances
@@ -287,6 +467,7 @@ struct MyAppState {
     models_service: Arc<dyn ModelsServiceInPort>,
     stable_diffusion_service: Arc<dyn StableDiffusionServiceInPort>,
     run_options: RunOptions,
+    kv_cache: KvCacheConfig,
 }
 
 impl ApplicationConfig for MyAppState {
@@ -321,6 +502,10 @@ impl ApplicationConfig for MyAppState {
     fn serve_chatui_pwa_service_worker(&self) -> bool {
         self.run_options.chat_pwa
     }
+
+    fn kv_cache_profile_count(&self) -> usize {
+        self.kv_cache.profiles
+    }
 }
 
 struct MySecurityConfig {
@@ -342,6 +527,7 @@ async fn create_app(
     accelerator_backend: AcceleratorBackend,
     backend_config: LlamaCppBackendConfig,
     run_options: RunOptions,
+    kv_cache: KvCacheConfig,
 ) -> Router {
     let security_config = match provided_apikey {
         None if localhost => Arc::new(MySecurityConfig { apikey: None }),
@@ -472,6 +658,7 @@ async fn create_app(
         models_service,
         stable_diffusion_service,
         run_options: run_options.clone(),
+        kv_cache: kv_cache.clone(),
     });
 
     let router = Router::new()
@@ -562,6 +749,7 @@ async fn main() {
         llamacpp_backend,
         backend_config,
         run_options,
+        kv_cache,
     ) = {
         let mut port = None;
         let mut api_key = None;
@@ -572,6 +760,9 @@ async fn main() {
         // env (or built-in defaults) provide the baseline; CLI flags below win
         let mut backend_config = LlamaCppBackendConfig::default();
         let mut run_options = RunOptions::default();
+        // env (or built-in defaults) first, CLI flags below win; see `KvCacheConfig` for what
+        // phase 2.1 does with it (parse + report only)
+        let mut kv_cache = KvCacheConfig::default();
 
         while let Some(a) = args.next() {
             if port.is_none() && (a == "--port" || a == "-p") {
@@ -616,6 +807,36 @@ async fn main() {
 
             if a == "--no-default-embedding-startup" {
                 run_options.skip_default_embedding_startup = true;
+            }
+
+            // ---- KV-cache policy (phase 2.1: parsed, validated, logged; nothing else) ----
+            if a == "--kv-cache-persistence-location" {
+                let value = args.next().expect(
+                    "no value for \"--kv-cache-persistence-location\" provided (a path, or 'none')",
+                );
+                // 'none', an absolute path, or a path relative to the executable's directory;
+                // an unresolvable relative path warns and disables persistence (resolve_*)
+                kv_cache.persistence_location = resolve_kv_cache_location(&value);
+            }
+
+            if a == "--kv-cache-max-gb" {
+                let value = args.next().expect("no value for \"--kv-cache-max-gb\" provided");
+                kv_cache.max_gb = cli_number::<u64>("--kv-cache-max-gb", &value);
+            }
+
+            if a == "--kv-cache-max-age-days" {
+                let value = args.next().expect("no value for \"--kv-cache-max-age-days\" provided");
+                kv_cache.max_age_days = cli_number::<u64>("--kv-cache-max-age-days", &value);
+            }
+
+            if a == "--kv-cache-min-tokens" {
+                let value = args.next().expect("no value for \"--kv-cache-min-tokens\" provided");
+                kv_cache.min_tokens = cli_number::<usize>("--kv-cache-min-tokens", &value);
+            }
+
+            if a == "--kv-cache-profiles" {
+                let value = args.next().expect("no value for \"--kv-cache-profiles\" provided");
+                kv_cache.profiles = cli_number::<usize>("--kv-cache-profiles", &value);
             }
 
             if a == "--no-chatui-model-ensure" {
@@ -682,8 +903,11 @@ async fn main() {
             llamacpp_backend,
             backend_config,
             run_options,
+            kv_cache,
         )
     };
+
+    log_kv_cache_policy(&kv_cache);
 
     let app = create_app(
         provided_api_key,
@@ -692,6 +916,7 @@ async fn main() {
         llamacpp_backend,
         backend_config,
         run_options,
+        kv_cache,
     )
     .await;
     let addr = SocketAddr::from((host, port));
@@ -733,4 +958,86 @@ async fn main() {
     }
 
     info!("server shutdown");
+}
+
+#[cfg(test)]
+/// `cargo test -p gw-server --bin gw-server` — these do NOT run under `--lib`.
+mod kv_flag_tests {
+    use super::*;
+
+    fn exe_dir() -> PathBuf {
+        std::env::current_exe().unwrap().parent().unwrap().to_path_buf()
+    }
+
+    #[test]
+    fn a_location_of_none_disables_and_an_absolute_path_is_taken_verbatim() {
+        assert_eq!(resolve_kv_cache_location(KV_CACHE_DISABLED_VALUE), None);
+        assert_eq!(
+            resolve_kv_cache_location("/data0/inference/kv_caches"),
+            Some(PathBuf::from("/data0/inference/kv_caches"))
+        );
+        // 'NONE' is a directory name, not the switch — the flag is exact-match on purpose
+        assert_eq!(
+            resolve_kv_cache_location("NONE"),
+            Some(exe_dir().join("NONE"))
+        );
+    }
+
+    #[test]
+    fn a_relative_location_resolves_against_the_executable_directory_not_the_cwd() {
+        assert_eq!(resolve_kv_cache_location("kv"), Some(exe_dir().join("kv")));
+        assert_eq!(
+            default_kv_cache_location(),
+            Some(exe_dir().join(KV_CACHE_DEFAULT_DIR_NAME))
+        );
+    }
+
+    #[test]
+    fn numeric_flag_values_are_parsed() {
+        assert_eq!(cli_number::<u64>("--kv-cache-max-gb", "64"), 64);
+        assert_eq!(cli_number::<usize>("--kv-cache-min-tokens", "2048"), 2048);
+        assert_eq!(cli_number::<usize>("--kv-cache-profiles", "0"), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid value for \"--kv-cache-max-gb\": 64GiB")]
+    fn a_non_numeric_flag_value_is_a_startup_error() {
+        cli_number::<u64>("--kv-cache-max-gb", "64GiB");
+    }
+
+    fn policy(location: Option<PathBuf>, profiles: usize) -> KvCacheConfig {
+        KvCacheConfig {
+            persistence_location: location,
+            max_gb: 64,
+            max_age_days: 6,
+            min_tokens: 2048,
+            profiles,
+        }
+    }
+
+    #[test]
+    fn the_startup_line_reports_the_whole_effective_policy() {
+        assert_eq!(
+            kv_cache_policy_summary(&policy(Some(PathBuf::from("/var/kv")), 3)),
+            "kv-cache policy: location='/var/kv', budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, profiles=3 enabled (default, slot-1, slot-2)"
+        );
+    }
+
+    #[test]
+    fn the_startup_line_says_disabled_without_a_location() {
+        let line = kv_cache_policy_summary(&policy(None, 1));
+        assert!(line.contains("location=disabled"), "{line}");
+        assert!(line.contains("profiles=1 enabled (default)"), "{line}");
+    }
+
+    #[test]
+    fn the_startup_line_names_a_clamped_profile_count() {
+        let line = kv_cache_policy_summary(&policy(None, 99));
+        assert!(line.contains("profiles=4 enabled"), "{line}");
+        assert!(
+            line.contains("--kv-cache-profiles=99 is outside the defined set 1..4 - clamped"),
+            "{line}"
+        );
+        assert!(!kv_cache_policy_summary(&policy(None, 3)).contains("clamped"));
+    }
 }

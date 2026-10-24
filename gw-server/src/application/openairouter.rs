@@ -155,9 +155,14 @@ async fn redirect_chat() -> Redirect {
 /// same for `/{profile}/chat`: without the slash the ui would resolve its
 /// document-relative urls against `/{profile}/` and step outside `/chat`.
 async fn profile_chat_redirect(
+    State(state): State<ChatUiState>,
     Path(profile_segment): Path<String>,
 ) -> Result<Redirect, StatusCode> {
-    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    let profile = Profile::from_url_segment_enabled(
+        &profile_segment,
+        state.config.kv_cache_profile_count(),
+    )
+    .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Redirect::permanent(&format!(
         "/{}/chat/",
         profile.url_name()
@@ -214,7 +219,11 @@ async fn profile_chat_document(
     Path(profile_segment): Path<String>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    let profile = Profile::from_url_segment_enabled(
+        &profile_segment,
+        state.config.kv_cache_profile_count(),
+    )
+    .ok_or(StatusCode::NOT_FOUND)?;
     chat_ui_document_for(profile, state, request).await
 }
 
@@ -224,7 +233,11 @@ async fn profile_chat_dispatch(
     Path((profile_segment, path)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    let profile = Profile::from_url_segment_enabled(
+        &profile_segment,
+        state.config.kv_cache_profile_count(),
+    )
+    .ok_or(StatusCode::NOT_FOUND)?;
     chat_ui_dispatch_for(profile, state, path, request).await
 }
 
@@ -239,7 +252,11 @@ async fn profile_api_dispatch(
     Path((profile_segment, api_path)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let profile = Profile::from_url_segment(&profile_segment).ok_or(StatusCode::NOT_FOUND)?;
+    let profile = Profile::from_url_segment_enabled(
+        &profile_segment,
+        state.config.kv_cache_profile_count(),
+    )
+    .ok_or(StatusCode::NOT_FOUND)?;
 
     match (request.method().clone(), api_path.as_str()) {
         (Method::GET, "models") => {

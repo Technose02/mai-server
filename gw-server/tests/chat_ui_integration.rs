@@ -901,6 +901,47 @@ async fn unknown_profile_is_a_404_and_touches_nothing() {
     assert!(app.ensure_llm_profiles.lock().unwrap().is_empty());
 }
 
+/// The enabled subset gates the routes (P2.1, decision: 404 at route time, not
+/// route-and-forget-to-persist). With the default `--kv-cache-profiles 3` the table entry
+/// `slot-3` exists but is disabled, so it must not route at all.
+#[tokio::test]
+async fn a_defined_but_disabled_profile_is_a_404() {
+    let app = TestApp::new(Some(TEST_KEY), false);
+    let body = json!({"model": "mock-alias", "messages": [{"role": "user", "content": "hi"}]});
+
+    // enabled subset (default, slot-1, slot-2) routes; the 4th table entry does not
+    for segment in ["default", "slot-1", "slot-2"] {
+        let uri = format!("/{segment}/api/v1/models");
+        assert_eq!(app.get(&uri).await.status(), StatusCode::OK, "{uri}");
+    }
+
+    for segment in ["slot-3"] {
+        for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
+            let uri = format!("/{segment}{suffix}");
+            assert_eq!(app.get(&uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        let uri = format!("/{segment}/api/v1/chat/completions");
+        let response = app
+            .request(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {TEST_KEY}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+
+    // nothing forwarded, nothing ensured - a disabled profile never reaches the pipeline
+    assert!(app.captures().is_empty());
+    assert!(app.ensure_any_profiles.lock().unwrap().is_empty());
+    assert!(app.ensure_llm_profiles.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn stateless_routes_are_unaffected_and_the_removed_agent_surface_stays_gone() {
     let app = TestApp::new(Some(TEST_KEY), true);

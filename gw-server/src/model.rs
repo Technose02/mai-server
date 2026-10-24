@@ -30,4 +30,13 @@ pub trait ApplicationConfig: Send + Sync + 'static {
     fn serve_chatui_pwa_service_worker(&self) -> bool {
         false
     }
+
+    /// How many entries of the profile table are enabled (`--kv-cache-profiles`, first N).
+    /// Gates the `/{profile}/…` routes: a defined but disabled profile is a `404`, so the URL
+    /// surface and the set of profiles KV persistence may write are always the same set
+    /// (docs/kv-cache-profiles.md §4-5). Values below 1 / above the table size are clamped by
+    /// `Profile::enabled`.
+    fn kv_cache_profile_count(&self) -> usize {
+        crate::domain::profile::DEFAULT_ENABLED_PROFILES
+    }
 }
