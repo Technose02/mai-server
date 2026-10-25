@@ -3,7 +3,7 @@
 //!
 //! This module defines what a cache entry *is*; the store
 //! ([`crate::infrastructure::kv_cache_store`]) is the code that walks directories, locks,
-//! deletes and (from 2.4) tells llama.cpp to write blobs. Nothing here touches the filesystem:
+//! deletes and (from 2.4) tells llama.cpp where to write blobs. Nothing here touches the filesystem:
 //! the manifest is a serde struct, the key a hash, the names string helpers — all of it
 //! testable without a disk.
 //!

@@ -114,7 +114,7 @@ plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 30 examples excluded
-cargo test  -q --workspace --lib                      # 70 passed + 1 ignored
+cargo test  -q --workspace --lib                      # 72 passed + 1 ignored
 cargo test  -q -p gw-server --bin gw-server           # 11  (--lib does NOT run bin tests)
 cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
 ```
@@ -126,10 +126,12 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
-* KV persistence is inert until 2.3-2.5: 2.1 parses/logs flags and gates the `/{profile}/…` routes
-  on the enabled subset, 2.2 creates + locks the cache directory and reports the filesystem under it
-  (and refuses a second writer), but no blob is swept, no `--slot-save-path` is passed and nothing is
-  saved or restored. Decision taken in 2.1: a **defined but disabled profile is a 404 at route
+* KV persistence is inert until **phase 3**: 2.1 parses/logs flags and gates the `/{profile}/…`
+  routes on the enabled subset, 2.2 creates + locks the cache directory and reports the filesystem
+  under it (and refuses a second writer), 2.3 sweeps the directory before the first spawn, 2.4 passes
+  the canonical directory to the spawned LLM backend as `--slot-save-path` (reaping runs above the
+  sweep, D33), and 2.5 builds the slot client — but nothing is saved or restored until 3.x. Decision
+  taken in 2.1: a **defined but disabled profile is a 404 at route
   time**, not routed-and-then-not-persisted (one gate for URL surface and persistence set). Decision
   taken in 2.2: an **unusable cache directory disables persistence for that run instead of stopping
   the gateway** (D30).

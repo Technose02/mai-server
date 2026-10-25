@@ -16,6 +16,10 @@ impl LlamaCppControllerAdapter {
         timeout: Option<u16>,
         llama_cpp_command: impl Into<String>,
         llama_cpp_execdir: impl Into<String>,
+        // `--slot-save-path` for the spawned `llama-server` (design §11 step 3, phase 2.4).
+        // The gateway passes the KV-cache store's canonical directory for the
+        // language-model backend only; the embeddings backend gets `None`.
+        slot_save_path: Option<String>,
     ) -> Arc<dyn LlamaCppControllerOutPort> {
         let llama_cpp_command = llama_cpp_command.into();
         info!("using llama_cpp_command '{}'", llama_cpp_command);
@@ -25,6 +29,7 @@ impl LlamaCppControllerAdapter {
             timeout,
             llama_cpp_command,
             llama_cpp_execdir: llama_cpp_execdir.into(),
+            slot_save_path,
         })
         .await;
 

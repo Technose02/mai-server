@@ -18,6 +18,7 @@ async fn main() {
         timeout: None,
         llama_cpp_command: "./build/bin/llama-server".to_owned(),
         llama_cpp_execdir: "/data0/inference/llama.cpp/".to_owned(),
+        slot_save_path: None,
     };
 
     let llama_cpp_backend_controller =

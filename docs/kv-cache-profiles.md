@@ -224,15 +224,18 @@ ensure_served(profile, model_alias):
 
 ## 10. CLI and environment
 
-> **Status P2.3:** the five flags and their env vars are parsed, validated and logged once at
-> startup, and `--kv-cache-persistence-location` now has two real effects: startup creates the
+> **Status P2.4:** the five flags and their env vars are parsed, validated and logged once at
+> startup, and `--kv-cache-persistence-location` now has three real effects: startup creates the
 > directory (missing parents included), canonicalises it, takes `flock(.lock)` for the life of the
-> process, prints the filesystem report (§11), and **sweeps** the directory (§12) before anything
-> is spawned. `--kv-cache-max-age-days` is the sweep's age bound: entries whose
+> process, prints the filesystem report (§11), **sweeps** the directory (§12) before anything is
+> spawned, and — as of 2.4 — passes the canonical directory to the spawned **language-model**
+> `llama-server` as `--slot-save-path` (the embeddings server gets none). `--kv-cache-max-age-days`
+> is the sweep's age bound: entries whose
 > `max(blob mtime, last_used_at)` is older than N days are deleted. A directory it cannot use — a
 > second instance holding the lock, an unwritable path — warns and turns persistence off **for that
 > run**; the gateway starts regardless (D30). Still inert: `--kv-cache-max-gb` bounds nothing yet
-> (3.4 evicts), `min-tokens` skips nothing yet (3.4), and no `--slot-save-path` is passed (2.4).
+> (3.4 evicts), `min-tokens` skips nothing yet (3.4), and nothing is saved or restored (phase 3 —
+> the flag alone only makes the child *able* to serve `POST /slots?action=…`).
 > `--kv-cache-profiles` gates the `/{profile}/…` routes, a defined-but-disabled profile being a
 > `404` (D28). Relative locations resolve against the executable's directory, never the cwd.
 
@@ -256,10 +259,17 @@ profiles should set an explicit absolute path.
 
 ## 11. Startup sequence (`gw-server/src/main.rs`)
 
-> **Status P2.3:** steps 1, 2 and the effective-policy line are live — `infrastructure::kv_cache_store`
-> (directory + `flock` + filesystem report + the §12 sweep) with the manifest type / config key /
-> naming in `domain::model::kvcache`, all called from `main` before any controller exists. Steps
-> 3-4 (`slot_save_path`, policy state in the service) are the pending ones.
+> **Status P2.4:** steps 1, 2, 3 and the effective-policy line are live —
+> `infrastructure::kv_cache_store` (directory + `flock` + filesystem report + the §12 sweep) with
+> the manifest type / config key / naming in `domain::model::kvcache`, all called from `main`
+> before any controller exists, and `slot_save_path` passed into the LLM controller as of 2.4.
+> Step 4 (policy state in the service) is the pending one.
+>
+> **D33 (reap order, review F2):** the orphan reaping and the port wait run in `main` **above**
+> the store open and the sweep. An orphan from a signal-killed run no longer holds the flock
+> (it died with its gateway), so the new instance legitimately owns the lock while the old child
+> may still be writing — reaping first closes that window ("never delete anything while a backend
+> is running").
 >
 > **Deviation:** the report uses **`statfs(2)`, not `statvfs(2)`** — glibc's `struct statvfs` has no
 > `f_type` field, and the mount type is the point of the check. Sizes come from `f_blocks`/`f_bavail`
@@ -323,7 +333,7 @@ profiles should set an explicit absolute path.
                                                                  [live P2.3]
      log effective policy: location, budget (max / avail-bound), reserve, max-age, min-tokens, profiles
                                                                  [live P2.1]
-3. create controllers, passing slot_save_path = Some(abs path) when persistence is enabled      [2.4]
+3. create controllers, passing slot_save_path = Some(abs path) when persistence is enabled      [live 2.4]
 4. create DefaultModelsService with the KV policy + profile state                              [3.x]
 5. build the router (per-profile nests + stateless default)                             [live, no KV state]
 ```
@@ -437,16 +447,20 @@ the removed routes); no KV code yet.
 > **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28), 2.2
 > written (directory created + canonicalised, `flock(.lock)`, filesystem report with the tmpfs/overlay
 > warning, fs-bound budget in the policy line) and 2.3 written (the §12 sweep — manifest type, config
-> key and naming landed with it, D31; current build read from the binary itself, D32). 2.4-2.5
-> pending, so no `--slot-save-path` is passed and nothing is saved.
+> key and naming landed with it, D31; current build read from the binary itself, D32). **2.4 is
+> written** (the canonical store directory is passed to the spawned LLM backend as
+> `--slot-save-path`; the embeddings backend gets none; the orphan reaping moved above the store
+> open, D33). 2.5 pending, so no slot client exists and nothing is saved.
 Flags/env, path resolution + lock + statvfs report + startup sweep, `--slot-save-path` in the
 spawn, `kvcachestore` + `kvslotclient`, manifest type/key, policy struct.
 *Accept:* with `--kv-cache-persistence-location none` nothing changes; with a path, the startup
 report appears and llama.cpp gets `--slot-save-path`; sweep deletes a planted stale file.
-(2.1-2.3 measured: `none` → `location=disabled`, no directory touched; a path → the report above,
+(2.1-2.4 measured: `none` → `location=disabled`, no directory touched; a path → the report above,
 with `flock` excluding a second instance, **and** a planted store swept live — all six deletion
 reasons in the log, the valid entry untouched, and an unreadable llama.cpp build keeping everything
-it could not match. The `--slot-save-path` half waits for 2.4-2.5.)
+it could not match. The `--slot-save-path` argument construction is unit-tested in
+`inference-backends`; the spawn-line from a live process is deferred to the operator — headroom
+below the 40 GiB band at implementation time.)
 
 **Phase 3 — save/restore + dirty + eviction.**
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile

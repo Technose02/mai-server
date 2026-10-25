@@ -388,6 +388,16 @@ the design's own formula (§12), and the test suite pins it (`the_age_rule_measu
 last_use_not_since_creation` covers both shield directions). `last_used_at` only starts meaning
 something when 3.3/3.4 write and refresh it; until then the blob mtime is the whole age signal.
 
+**h. The build identity describes one execdir only (review F3).** `llama_build_identity` asks
+`llm_execdir` only. The env vars `LLAMACPP_EXECDIR_LLM` / `LLAMACPP_EXECDIR_EMBEDDINGS` allow the
+LLM and the embeddings backend to point at **different directories**, and therefore at different
+builds of the binary; one `llama_build` string cannot describe both, and the sweep's rule 2 is
+then only correct for the LLM side. The `--llamacpp-execdir` flag (and the defaults) keep them
+identical, so this is a footnote — recorded here because from 2.4 the identity is load-bearing for
+what the LLM backend is allowed to *write*, not only for what the sweep deletes. The embeddings
+backend gets no `--slot-save-path` and therefore never writes blobs, so a divergent embeddings
+build can only cost a stale-entries rule, never a corrupt write.
+
 ---
 
 ## Deliberately not changed (so nobody "fixes" them by accident)

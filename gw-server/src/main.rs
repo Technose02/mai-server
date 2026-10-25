@@ -105,12 +105,13 @@ impl Default for LlamaCppBackendConfig {
 
 /// KV-cache persistence policy (`docs/kv-cache-profiles.md` §10).
 ///
-/// **Phase 2.1 parsed and reported it; 2.2 gave it a directory; 2.3 gave it the startup sweep.**
-/// With a location set, startup creates it, holds `flock(.lock)` for the life of the process,
-/// reports the filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
-/// before anything is spawned. Still inert: no `--slot-save-path` in the spawn (2.4), nothing saved
-/// or restored (phase 3), and `max_gb`/`min_tokens` bound nothing yet (3.4). The one field that
-/// already affects requests is `profiles`, which gates the `/{profile}/…` routes: a defined but
+/// **Phase 2.1 parsed and reported it; 2.2 gave it a directory; 2.3 gave it the startup sweep;**
+/// **2.4 hands the directory to the spawned LLM backend (`--slot-save-path`).** With a location
+/// set, startup creates it, holds `flock(.lock)` for the life of the process, reports the
+/// filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
+/// before anything is spawned. Still inert: nothing is saved or restored (phase 3), and
+/// `max_gb`/`min_tokens` bound nothing yet (3.4). The one field that already affects requests is
+/// `profiles`, which gates the `/{profile}/…` routes: a defined but
 /// disabled profile is a `404`, so the url surface and the set of profiles persistence may write are
 /// the same set (unreviewed-areas §16c).
 #[derive(Clone, Debug)]
@@ -396,13 +397,14 @@ fn run_kv_cache_sweep(
 fn log_kv_cache_policy(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) {
     info!("{}", kv_cache_policy_summary(kv_cache, store));
     // the honest version of "not yet": with an open store the directory really exists, is locked,
-    // and the sweep above really did delete — only writing is still missing
+    // the sweep above really did delete, and the spawned LLM backend really gets
+    // `--slot-save-path` — only saving and restoring is still missing
     match store {
         KvCacheStoreStatus::Ready(_) => warn!(
-            "KV-cache persistence is not implemented yet - the directory above exists, is locked, and was swept, but nothing writes: no --slot-save-path in the backend, no save and no restore (steps 2.4-3.x)"
+            "KV-cache save/restore is not implemented yet (phase 3) - the directory above exists, is locked, was swept, and the spawned LLM backend receives --slot-save-path, but nothing is saved or restored"
         ),
         _ => warn!(
-            "KV-cache persistence is not implemented yet - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, no save and no restore (steps 2.4-3.x)"
+            "KV-cache save/restore is not implemented yet (phase 3) - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, nothing saved or restored"
         ),
     }
 }
@@ -651,6 +653,15 @@ impl SecurityConfig for MySecurityConfig {
     }
 }
 
+/// The KV-cache outcome of startup handed to the app: the parsed policy and the canonical
+/// directory the spawned LLM backend receives as `--slot-save-path` (`None` = persistence off
+/// for this run). The store itself stays in `main` — dropping it would release the flock.
+#[derive(Clone)]
+struct KvCacheStartup {
+    config: KvCacheConfig,
+    slot_save_path: Option<String>,
+}
+
 async fn create_app(
     provided_apikey: Option<String>,
     localhost: bool,
@@ -658,7 +669,7 @@ async fn create_app(
     accelerator_backend: AcceleratorBackend,
     backend_config: LlamaCppBackendConfig,
     run_options: RunOptions,
-    kv_cache: KvCacheConfig,
+    kv_startup: KvCacheStartup,
 ) -> Router {
     let security_config = match provided_apikey {
         None if localhost => Arc::new(MySecurityConfig { apikey: None }),
@@ -693,22 +704,13 @@ async fn create_app(
         backend_config.embeddings_port,
         security_config.clone(),
     );
-    // a previous run killed by a signal leaves its children alive; they hold the ports, the GTT
-    // pool and their memory, so the next start would fail or thrash
-    let backend_ports = [backend_config.llm_port, backend_config.embeddings_port];
-    let reaped = reap_orphaned_backends(accelerator_backend.llamacpp_command(), &backend_ports);
-    if reaped > 0 {
-        info!("reaped {reaped} orphaned backend process(es) from a previous run");
-        if !wait_for_free_ports("localhost", &backend_ports, std::time::Duration::from_secs(15)) {
-            warn!("backend ports are still in use after reaping - start may fail");
-        }
-    }
 
     let llamacpp_llm_backend_controller = LlamaCppControllerAdapter::create_adapter(
         backend_config.llm_port,
         Some(LLAMACPP_LLM_TIMEOUT_SECS),
         accelerator_backend.llamacpp_command(),
         backend_config.llm_execdir.clone(),
+        kv_startup.slot_save_path.clone(),
     )
     .await;
     let llamacpp_embeddings_backend_controller = LlamaCppControllerAdapter::create_adapter(
@@ -716,6 +718,8 @@ async fn create_app(
         None,
         accelerator_backend.llamacpp_command(),
         backend_config.embeddings_execdir.clone(),
+        // the embeddings server never saves slot KV (design §11: the LLM controller only)
+        None,
     )
     .await;
 
@@ -789,7 +793,7 @@ async fn create_app(
         models_service,
         stable_diffusion_service,
         run_options: run_options.clone(),
-        kv_cache: kv_cache.clone(),
+        kv_cache: kv_startup.config.clone(),
     });
 
     let router = Router::new()
@@ -1038,13 +1042,31 @@ async fn main() {
         )
     };
 
+    // Reaping and the port wait run **before** the KV store is opened (review F2, D33): the
+    // sweep below must not run while a backend is alive, and an orphan from a signal-killed
+    // previous run is the only backend that can be alive at this point — its gateway's `flock`
+    // died with that process, so this instance legitimately owns the lock while the old child
+    // may still be writing to it.
+    let backend_ports = [backend_config.llm_port, backend_config.embeddings_port];
+    let reaped = reap_orphaned_backends(llamacpp_backend.llamacpp_command(), &backend_ports);
+    if reaped > 0 {
+        info!("reaped {reaped} orphaned backend process(es) from a previous run");
+        if !wait_for_free_ports(
+            "localhost",
+            &backend_ports,
+            std::time::Duration::from_secs(15),
+        ) {
+            warn!("backend ports are still in use after reaping - start may fail");
+        }
+    }
+
     // Phase 2.2: create the cache directory, take `.lock` and measure the filesystem. An unusable
     // directory warns and disables persistence for this run; it never stops the gateway, because
     // serving a model does not depend on the cache.
     //
     // `kv_store` must stay alive until the server shuts down: dropping it releases the flock, and
-    // a second gateway would then start writing to the same directory. It is deliberately not
-    // passed into `create_app` yet - step 2.4 reads `dir()` from here into the backend config.
+    // a second gateway would then start writing to the same directory. It is therefore not
+    // moved into `create_app` — only its canonical directory path is (as `slot_save_path`).
     let kv_store = KvCacheStoreStatus::open(kv_cache.persistence_location.as_deref());
     log_kv_cache_store(&kv_store);
     // Phase 2.3: the §12 sweep of the directory we now hold — after the store report and before
@@ -1060,6 +1082,26 @@ async fn main() {
     }
     log_kv_cache_policy(&kv_cache, &kv_store);
 
+    // Phase 2.4: the spawned LLM backend gets the store's canonical directory as
+    // `--slot-save-path` (the embeddings backend gets none). `None` when persistence is off
+    // for this run — no directory, no flag. The orphan reaping above the store open is what
+    // makes the sweep below safe (D33).
+    let kv_startup = KvCacheStartup {
+        slot_save_path: kv_store.store().and_then(|store| {
+            match store.dir().to_str() {
+                Some(dir) => Some(dir.to_owned()),
+                None => {
+                    warn!(
+                        "KV-cache store directory '{}' is not valid UTF-8 - the LLM backend gets no --slot-save-path",
+                        store.dir().display()
+                    );
+                    None
+                }
+            }
+        }),
+        config: kv_cache,
+    };
+
     let app = create_app(
         provided_api_key,
         host == IpAddr::V4(Ipv4Addr::from([127, 0, 0, 1])),
@@ -1067,7 +1109,7 @@ async fn main() {
         llamacpp_backend,
         backend_config,
         run_options,
-        kv_cache,
+        kv_startup,
     )
     .await;
     let addr = SocketAddr::from((host, port));

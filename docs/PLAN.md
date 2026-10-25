@@ -42,9 +42,13 @@ DONE P2.3  the startup sweep is live and complete: the manifest type (§8), the 
           unreadable build skips that one rule instead of clearing the store (D31, D32). Measured
           from real processes: all six deletion reasons logged live, valid entries survived, the
           unknown-build run kept everything. Green: 70 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 2.4: pass `--slot-save-path <store dir>` to the spawned llama-server
-          (`LlamaCppBackend.slot_save_path`, `inference-backends`) — the first flag llama.cpp
-          sees from the KV feature
+DONE P2.4  the spawned LLM backend gets the store's canonical directory as `--slot-save-path`
+          (`LlamaCppBackend.slot_save_path`, `inference-backends`); the embeddings backend gets
+          none. The orphan reaping + port wait moved into `main` above the store open and the
+          sweep (D33, review F2). Argument construction unit-tested; the live spawn-line is
+          deferred to the operator (headroom below the 40 GiB band).
+          Green: 72 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 2.5: `kvslotclient` (GET /slots, POST /slots/{id_slot}?action=save|restore)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
@@ -126,6 +130,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D30 | **An unusable KV-cache directory disables persistence for that run and never stops the gateway** — lock held by another process, path not creatable, `statfs` failing: one `warn` with the path and the reason, the policy line marks the location `off for this run`, and everything else behaves like `none`. The `flock` is held by the value that opened it, for the whole lifetime of the process (P2.2) | serving a model does not depend on the cache (invariant 4), and a probe instance must be startable while the real gateway runs — refusing to boot would mean an operator cannot look at a second UI. Losing persistence is a visible, survivable state; a gateway that will not start is not. Measured: a second instance on the same directory logged the reason and served requests (docs/kv-cache-profiles.md §11) |
 | D31 | **The manifest type, the config key and the file naming land together with the 2.3 sweep, which implements the complete §12 rule table** — not the manifest-free subset (age, orphan blob, blob without manifest) the phase plan left open | six of the eight rules are *about* manifest fields, so a subset sweep would be throwaway code; rule 1 ("manifest missing → delete blob") is what makes the §8 crash protocol work at all; and nothing writes blobs before 2.4/3.3, so an enabled full-rule sweep only ever touches files planted by something else — exactly the files §12 wants gone (P2.3) |
 | D32 | **The current llama.cpp build identity comes from the binary that will be spawned** — `llama-server --version`, parsed to `b<build>-<commit>` (`llama_build_info()` form) — and an unreadable build **skips the `llama_build` sweep rule with a warning**, it never mass-deletes (P2.3) | measured on this machine: one checkout held git HEAD `184f65360`, a stamped `build/common/build-info.cpp` of 11783/339f3242c, and a binary reporting 10087/1f66c3ce1 — the source tree and the CMake stamp are not evidence about the *binary*, and it is the binary that writes and reads blobs. `--version` exits before any model or socket exists (44 ms measured). Fail-open on deletion: keeping one stale blob costs a disk slot, deleting every blob the sweep cannot match destroys the whole cache |
+| D33 | **The orphan reaping and the port wait run in `main` above the KV store open and the sweep** (P2.4, review F2) — not in `create_app` after them | an orphan from a signal-killed run no longer holds the `flock` (it died with its gateway), so the new instance legitimately owns the lock while the old child may still be writing to the directory — reaping first closes the window the §12 rule "never delete anything while a backend is running" exists to close. With no code yet writing blobs the order was harmless; from 2.4 onward it is not |
 
 ---
 

@@ -9,7 +9,8 @@
 //! manifests, and entries idle past `--kv-cache-max-age-days` — always **before the first
 //! spawn**, which the ordering in `main` guarantees (the store is opened before any controller
 //! exists, and its lock is what makes deleting safe). It still never *writes* a blob:
-//! `--slot-save-path` arrives in 2.4, saving and restoring in phase 3.
+//! `--slot-save-path` is passed to the spawned LLM backend as of 2.4; saving and restoring
+//! arrive in phase 3.
 //!
 //! # Why the lock exists (design D27)
 //!
@@ -387,7 +388,7 @@ impl KvCacheStore {
         })
     }
 
-    /// The canonical directory path. From 2.4 this is what `--slot-save-path` will be given.
+    /// The canonical directory path. From 2.4 this is what `--slot-save-path` is given.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -795,8 +796,8 @@ impl SweepReport {
 // ---------------------------------------------------------------------------
 
 /// What phase 2.2 produced for this run. `Ready` means the directory and the lock are usable —
-/// it does **not** mean anything is saved yet: writing starts with `--slot-save-path` (2.4) and the
-/// save/restore calls (phase 3).
+/// it does **not** mean anything is saved yet: the LLM backend receives `--slot-save-path`
+/// as of 2.4, but the save/restore calls arrive in phase 3.
 #[derive(Debug)]
 pub enum KvCacheStoreStatus {
     /// `--kv-cache-persistence-location none`: nothing was created, nothing is locked, the

@@ -33,6 +33,26 @@ pub struct LlamaCppBackend {
     pub timeout: Option<u16>,
     pub llama_cpp_command: String,
     pub llama_cpp_execdir: String,
+    /// Directory the spawned `llama-server` is allowed to write slot KV blobs to
+    /// (`--slot-save-path`, design §11 step 3 — phase 2.4). `None` = persistence disabled for
+    /// this backend: the flag is not passed and `POST /slots?action=…` answers 501 upstream.
+    /// The gateway only ever passes the canonical directory of its KV-cache store, and only
+    /// to the **language-model** backend (the embeddings server gets no save path).
+    pub slot_save_path: Option<String>,
+}
+
+impl LlamaCppBackend {
+    /// The `--slot-save-path` argument pair in spawn order, empty when persistence is disabled.
+    /// Pure so the construction is unit-testable without spawning a process.
+    fn slot_save_path_args(&self) -> Vec<std::ffi::OsString> {
+        match &self.slot_save_path {
+            Some(path) => vec![
+                std::ffi::OsString::from("--slot-save-path"),
+                std::ffi::OsString::from(path.as_str()),
+            ],
+            None => vec![],
+        }
+    }
 }
 
 impl RunBackendProcess for LlamaCppBackend {
@@ -64,6 +84,10 @@ impl RunBackendProcess for LlamaCppBackend {
         if let Some(timeout) = self.timeout {
             cmd.arg("--timeout");
             cmd.arg(timeout.to_string());
+        }
+
+        for arg in self.slot_save_path_args() {
+            cmd.arg(arg);
         }
 
         process_config.apply_args(&mut cmd);
@@ -164,4 +188,35 @@ fn mem_available_gib() -> Option<f64> {
         .parse::<f64>()
         .ok()?;
     Some(kib / 1024.0 / 1024.0)
+}
+
+#[cfg(test)]
+mod slot_save_path_tests {
+    use super::LlamaCppBackend;
+
+    fn backend(slot_save_path: Option<&str>) -> LlamaCppBackend {
+        LlamaCppBackend {
+            host: "localhost".to_owned(),
+            port: 11440,
+            timeout: None,
+            llama_cpp_command: "./build-rocm/bin/llama-server".to_owned(),
+            llama_cpp_execdir: "/data0/inference/llama.cpp".to_owned(),
+            slot_save_path: slot_save_path.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_configured_store_directory_is_passed_to_llama_cpp() {
+        let args: Vec<String> = backend(Some("/data0/kv"))
+            .slot_save_path_args()
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["--slot-save-path", "/data0/kv"]);
+    }
+
+    #[test]
+    fn a_disabled_persistence_passes_nothing() {
+        assert!(backend(None).slot_save_path_args().is_empty());
+    }
 }
