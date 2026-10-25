@@ -419,7 +419,7 @@ per deletion at `info`, a summary at the end.
 | `gw-server/src/domain/model/kvcache.rs` *(new)* | `KvCachePolicy` (budget/age/min-tokens), `Manifest` (serde), `config_key()`, pure `evict_candidates()`, `should_persist(n_tokens, dirty)` |
 | `gw-server/src/domain/ports/mod.rs` | `KvCacheStoreOutPort { save, restore, refresh_last_used, report }`; `ensure_*` methods gain a `Profile` parameter |
 | `gw-server/src/infrastructure/adapter/kvcachestore.rs` *(new)* | dir resolution, `flock`, `statvfs`, startup sweep, save/restore via HTTP, atomic manifest write, accounting + eviction |
-| `gw-server/src/infrastructure/adapter/kvslotclient.rs` *(new)* | minimal hyper client for `GET /slots`, `POST /slots?id_slot=0&action=save\|restore` with the API key |
+| `gw-server/src/infrastructure/adapter/kvslotclient.rs` *(new)* | **live 2.5**: minimal hyper client for `GET /slots` and `POST /slots/{id_slot}?action=save\|restore` with the API key; no timeouts (D20); not wired into a service yet (phase 3) |
 | `inference-backends/src/llamacpp/mod.rs` | `LlamaCppBackend.slot_save_path: Option<String>`; emit `--slot-save-path` when `Some` |
 | `gw-server/src/domain/service/defaultmodelsservice.rs` | `current_profile`, `last_known_cfg`, dirty flags; orchestration from §9; drop `llamacpp_parallel_processings` (parallel is a constant 1 now that `/api/{n_parallel}` is gone) |
 | `gw-server/src/application/openairouter.rs` | per-profile nests; stateless router bound to `Default`; remove `/agent/…`, `/api/{n_parallel}/…`, `forced_agent`; stream registry key + profile; `warn` on unmatched root paths |
@@ -444,13 +444,15 @@ the removed routes); no KV code yet.
 
 **Phase 2 — persistence plumbing (inert by default).**
 
-> **Status:** 2.1 written (flags/env, one startup line, enabled-subset routing gate = D28), 2.2
-> written (directory created + canonicalised, `flock(.lock)`, filesystem report with the tmpfs/overlay
-> warning, fs-bound budget in the policy line) and 2.3 written (the §12 sweep — manifest type, config
-> key and naming landed with it, D31; current build read from the binary itself, D32). **2.4 is
-> written** (the canonical store directory is passed to the spawned LLM backend as
+> **Status: phase 2 complete.** 2.1 written (flags/env, one startup line, enabled-subset routing
+> gate = D28), 2.2 written (directory created + canonicalised, `flock(.lock)`, filesystem report
+> with the tmpfs/overlay warning, fs-bound budget in the policy line), 2.3 written (the §12 sweep —
+> manifest type, config key and naming landed with it, D31; current build read from the binary
+> itself, D32), 2.4 written (the canonical store directory is passed to the spawned LLM backend as
 > `--slot-save-path`; the embeddings backend gets none; the orphan reaping moved above the store
-> open, D33). 2.5 pending, so no slot client exists and nothing is saved.
+> open, D33) and **2.5 written** (`infrastructure::adapter::kvslotclient` — `GET /slots` and
+> `POST /slots/{id_slot}?action=save|restore` against the verified wire shape, D35; built and
+> tested, not wired into a service yet — that is phase 3). Nothing is saved or restored anywhere.
 Flags/env, path resolution + lock + statvfs report + startup sweep, `--slot-save-path` in the
 spawn, `kvcachestore` + `kvslotclient`, manifest type/key, policy struct.
 *Accept:* with `--kv-cache-persistence-location none` nothing changes; with a path, the startup
@@ -458,9 +460,9 @@ report appears and llama.cpp gets `--slot-save-path`; sweep deletes a planted st
 (2.1-2.4 measured: `none` → `location=disabled`, no directory touched; a path → the report above,
 with `flock` excluding a second instance, **and** a planted store swept live — all six deletion
 reasons in the log, the valid entry untouched, and an unreadable llama.cpp build keeping everything
-it could not match. The `--slot-save-path` argument construction is unit-tested in
-`inference-backends`; the spawn-line from a live process is deferred to the operator — headroom
-below the 40 GiB band at implementation time.)
+it could not match. The `--slot-save-path` argument construction and the slot client's wire shape
+are unit-tested; the spawn-line from a live process is deferred to the operator — headroom below
+the 40 GiB band at implementation time.)
 
 **Phase 3 — save/restore + dirty + eviction.**
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile

@@ -400,6 +400,40 @@ build can only cost a stale-entries rule, never a corrupt write.
 
 ---
 
+## 19. Findings from the spawn flag and the slot client (P2 steps 2.4-2.5)
+
+**a. The `--slot-save-path` spawn line was not measured from a live process.** At
+implementation time the headroom was 18 GiB — below the 40 GiB band of AGENTS.md §1 that allows a
+second gateway to load a language model — so the documented fallback was taken: the argument
+construction is unit-tested in `inference-backends` (`slot_save_path_args`), and the live evidence
+(`spawning llama-server with command: … --slot-save-path …`) is deferred to the operator. It will
+appear in the log of the next real LLM start of a gateway built from this tree.
+
+**b. The design's slot-endpoint shorthand is not the wire (D35).** `docs/kv-cache-profiles.md`
+§16 wrote `POST /slots?id_slot=0&action=save|restore` and §9 wrote that `GET /slots` "returns
+`n_past` per slot". Verified against the installed source (`/data0/inference/llama.cpp` @
+`184f65360`, `tools/server/server-context.cpp`): the route is `POST /slots/:id_slot` — `id_slot`
+is a **path** parameter, `action` a query parameter — and the body must carry `filename`
+(checked by `fs_validate_filename`: no path separators, ≤ 255 chars, no control characters — the
+`<stem>__<key>.slot` names from `slot_file_name` pass). The slot JSON carries `n_prompt_tokens`,
+`n_prompt_tokens_processed` and `n_prompt_tokens_cache`; there is no `n_past` field. The client
+is written to the verified wire, and the design's status blocks now say so.
+
+**c. The slot client is inert by design.** `kvslotclient` is built, unit-tested (against a local
+stub server speaking the verified shapes) and exported, but nothing in phase 2 calls it — the
+first caller is phase 3's save/restore orchestration. It has **no wall-clock timeouts** (D20):
+a 16 GiB save can take minutes, and a client-side deadline would kill exactly the writes the
+manifest-first protocol is built to make crash-safe.
+
+**d. Save/restore responses are field-pair collapsed in the client.** Upstream answers save with
+`n_saved`/`n_written` and restore with `n_restored`/`n_read`; `SlotActionResult` maps both pairs
+onto `n_tokens`/`n_bytes` so phase 3 has one shape. A 2xx answer that does not parse is a
+`BadResponse` error, a non-2xx (501 "no `--slot-save-path`", 400 bad filename/restore failure,
+500) is `Http { status, body }`, a dead backend is `Transport` — all logged at `warn` by the
+client.
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the

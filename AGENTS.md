@@ -114,7 +114,7 @@ plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 30 examples excluded
-cargo test  -q --workspace --lib                      # 72 passed + 1 ignored
+cargo test  -q --workspace --lib                      # 76 passed + 1 ignored
 cargo test  -q -p gw-server --bin gw-server           # 11  (--lib does NOT run bin tests)
 cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
 ```
@@ -130,7 +130,8 @@ unless the step is about loading a model on purpose.
   routes on the enabled subset, 2.2 creates + locks the cache directory and reports the filesystem
   under it (and refuses a second writer), 2.3 sweeps the directory before the first spawn, 2.4 passes
   the canonical directory to the spawned LLM backend as `--slot-save-path` (reaping runs above the
-  sweep, D33), and 2.5 builds the slot client — but nothing is saved or restored until 3.x. Decision
+  sweep, D33), and 2.5 builds the slot client against the verified wire (D35) — but nothing is
+  saved or restored until 3.x, and nothing triggers a save. Decision
   taken in 2.1: a **defined but disabled profile is a 404 at route
   time**, not routed-and-then-not-persisted (one gate for URL surface and persistence set). Decision
   taken in 2.2: an **unusable cache directory disables persistence for that run instead of stopping
@@ -139,5 +140,8 @@ unless the step is about loading a model on purpose.
   registry; the identity is built client-side and lives in llama.cpp's `g_stream_sessions`; the UI's
   replay offset is per conversation id in `localStorage`. Evidence: `unreviewed-areas.md` §16b.
   Ask before touching it.
-* Manual KV save/restore (2.4 `--slot-save-path` + 2.5 slot client) is the shortest route to
-  stopping the "reload costs minutes" pain — worth prioritising over the rest of phase 2.
+* The KV **plumbing** (phase 2) is complete: flags, directory + lock + report, sweep,
+  `--slot-save-path` in the LLM spawn (D33 reap order), and the slot client (D35 wire). What stops
+  the "reload costs minutes" pain is **phase 3** — the save/restore orchestration, dirty flags,
+  budget eviction and the `/stop` save (design §9, §13, §14). It is the next work, not an open
+  question.

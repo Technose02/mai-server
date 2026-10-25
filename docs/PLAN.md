@@ -48,7 +48,15 @@ DONE P2.4  the spawned LLM backend gets the store's canonical directory as `--sl
           sweep (D33, review F2). Argument construction unit-tested; the live spawn-line is
           deferred to the operator (headroom below the 40 GiB band).
           Green: 72 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 2.5: `kvslotclient` (GET /slots, POST /slots/{id_slot}?action=save|restore)
+DONE P2.5  `kvslotclient` — `GET /slots` and `POST /slots/{id_slot}?action=save|restore` against
+          the wire shape verified in the installed llama.cpp source (D35: the design's
+          `?id_slot=` shorthand and "n_past" are corrected to the real path param and
+          `n_prompt_tokens`); no wall-clock timeouts (D20). Built and unit-tested against a local
+          stub server; not wired into a service yet — that is phase 3. **Phase 2 is complete:**
+          the directory is created, locked, swept, the LLM backend can save, and the client can
+          ask it to — nothing triggers a save/restore yet.
+          Green: 76 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.1: `current_profile` + `last_known_cfg` + dirty flags in `DefaultModelsService`
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
@@ -131,6 +139,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D31 | **The manifest type, the config key and the file naming land together with the 2.3 sweep, which implements the complete §12 rule table** — not the manifest-free subset (age, orphan blob, blob without manifest) the phase plan left open | six of the eight rules are *about* manifest fields, so a subset sweep would be throwaway code; rule 1 ("manifest missing → delete blob") is what makes the §8 crash protocol work at all; and nothing writes blobs before 2.4/3.3, so an enabled full-rule sweep only ever touches files planted by something else — exactly the files §12 wants gone (P2.3) |
 | D32 | **The current llama.cpp build identity comes from the binary that will be spawned** — `llama-server --version`, parsed to `b<build>-<commit>` (`llama_build_info()` form) — and an unreadable build **skips the `llama_build` sweep rule with a warning**, it never mass-deletes (P2.3) | measured on this machine: one checkout held git HEAD `184f65360`, a stamped `build/common/build-info.cpp` of 11783/339f3242c, and a binary reporting 10087/1f66c3ce1 — the source tree and the CMake stamp are not evidence about the *binary*, and it is the binary that writes and reads blobs. `--version` exits before any model or socket exists (44 ms measured). Fail-open on deletion: keeping one stale blob costs a disk slot, deleting every blob the sweep cannot match destroys the whole cache |
 | D33 | **The orphan reaping and the port wait run in `main` above the KV store open and the sweep** (P2.4, review F2) — not in `create_app` after them | an orphan from a signal-killed run no longer holds the `flock` (it died with its gateway), so the new instance legitimately owns the lock while the old child may still be writing to the directory — reaping first closes the window the §12 rule "never delete anything while a backend is running" exists to close. With no code yet writing blobs the order was harmless; from 2.4 onward it is not |
+| D35 | **The slot client speaks the verified wire, not the design's shorthand** (P2.5): `GET /slots` and `POST /slots/{id_slot}?action=save\|restore` with `filename` in the body — `id_slot` is a path parameter, and the token count field is `n_prompt_tokens`, not "n_past" | verified in `/data0/inference/llama.cpp` @ `184f65360` (`tools/server/server-context.cpp`): the route is `ctx_http.post("/slots/:id_slot", …)`, `action` comes from the query, the body's `filename` is required and checked by `fs_validate_filename`, and the slot JSON carries `n_prompt_tokens`. The client also has **no wall-clock timeout** (D20): a 16 GiB save can take minutes, and a client-side deadline would be exactly the failure the manifest-first protocol is built to absorb |
 
 ---
 
