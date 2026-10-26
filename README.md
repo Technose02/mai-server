@@ -7,7 +7,7 @@ under `/chat`.
 It is built for one machine, one operator, one request at a time — and specifically for a
 **unified-memory APU**, where "VRAM" and system RAM are the same pool.
 
-> **Branch:** `review/llamacpp-runtime-audit`. This is not `main`. It carries the measured
+> **Branch:** `continue-with-local-flash-next`. This is not `main`. It carries the measured
 > rework of how llama.cpp is configured and driven. See [`docs/PLAN.md`](docs/PLAN.md) for
 > what is done, what is next, and what is deliberately out of scope.
 
@@ -274,9 +274,9 @@ because every variable that used to be set there was a no-op or harmful (see the
 ## Development
 
 ```bash
-cargo check --workspace --all-targets
-cargo test  --workspace --lib          # 39 run + 1 ignored (9 staticmodelconfig, 25 gw-server, 6 inference-backends)
-cargo test  -p gw-server --bin gw-server         # 7 tests: KV flag/env parsing — --lib does NOT run bin tests
+cargo check --workspace --lib --bins --tests -j 1   # 31 examples excluded
+ cargo test  --workspace --lib          # 85 run + 1 ignored (69 gw-server, 9 staticmodelconfig, 7 inference-backends)
+cargo test  -p gw-server --bin gw-server         # 11 tests: KV flag/env parsing — --lib does NOT run bin tests
 cargo test  -p gw-server --test chat_ui_integration   # 31 tests, frozen-API + profile-routing guard
 
 # inspect what the gateway will derive from a model
