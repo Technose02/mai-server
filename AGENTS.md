@@ -72,9 +72,15 @@ overreaches kills itself instead of the model.
 * Docs change in the same commit as the behaviour they describe (PLAN status block, README
   surface/flags, `unreviewed-areas.md` for new findings).
 * **Never `cargo fmt --all`** (it reformats unrelated files). Format only the files you touched.
-  `openairouter.rs` carries 12 pre-existing rustfmt diffs and `chat_ui_integration.rs` 1 — leave them.
+  Measured 2026-10-26 with `rustfmt 1.9.0-stable` / `rustc 1.98.0`: **the tree is rustfmt-clean**
+  (0 diffs over all 113 tracked `.rs` files, `--edition 2024`), so the old note about
+  `openairouter.rs` "carrying 12 pre-existing diffs" no longer applies — that count was measured
+  under an older rustfmt. The rule stays for the reason behind it rather than the dirt: there is
+  **no `rust-toolchain.toml`**, so any `rustup update` can make a current rustfmt disagree with
+  the whole tree again, and a repo-wide reformat is an operator decision, never an agent's.
 * Never `git add -A`: `latest_checkpoint.jsonl` in the root is an untracked harness dump and
-  `agentic-state/` is gitignored on purpose.
+  `agentic-state/` is gitignored on purpose. Both have been in `.gitignore` since 2026-10-26 —
+  the rule is what keeps a *tracked* accident out of the index.
 * No timeouts, guards or refactors the operator did not ask for. No scope creep. Decisions already
   in `docs/PLAN.md` (D1-D27) are not reopened without asking.
 * Verify before asserting: read the installed source / `--help` / `/proc` / sysfs / the live logs /

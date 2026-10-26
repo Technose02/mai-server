@@ -13,3 +13,8 @@
 log.txt
 ex*.log
 /agentic-state
+
+# harness session dumps in the repo root (latest_checkpoint.jsonl, not-yet-finished.jsonl).
+# Untracked since before this file existed, and the reason AGENTS.md §2 warns against
+# `git add -A`. Ignored from 2026-10-26 so `git status` stays readable.
+/*.jsonl

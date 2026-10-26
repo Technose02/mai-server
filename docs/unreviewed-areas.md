@@ -247,7 +247,8 @@ And it would not even fix the visible symptom: the ui stores its replay offset p
 `/{slot-1}/chat/`. Switching profiles mid-stream would resume at the *other* profile's byte offset
 regardless of how the server key is namespaced.
 
-Verdict: **not implemented, deliberately** (it was deferred in `agentic-state/PROGRESS.md`). A clean
+Verdict: **not implemented, deliberately** — deferred to phase 4 (`docs/PLAN.md` status block,
+OPEN line "stream-key isolation"). A clean
 fix needs a per-profile storage key in the ui *and* gateway-side namespacing of all three shapes;
 neither is phase-1 work, and neither is possible without a ui change — which the profile design
 explicitly avoided. Revisit in phase 4 together with the shutdown-save hook.

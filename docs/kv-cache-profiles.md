@@ -494,7 +494,8 @@ the 40 GiB band at implementation time.)
 > **State only: nothing saves or restores yet** — 3.2 is the first caller of the 2.5 slot client
 > and implements the §9 case table.
 >
-> **Status 3.1 reviewed** (deep review of `11290d7`, dispositions in `agentic-state/`): the state
+> **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
+> rejected one is §20e): the state
 > transitions were re-derived against this design and re-verified; nothing in them is a defect.
 > The review's F1 ("dirty key taken before the wait") is **rejected** — group-key equality implies
 > config-key equality, so the pre-wait key is the served key (§20e). Two of its notes became the
