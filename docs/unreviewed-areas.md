@@ -434,6 +434,39 @@ client.
 
 ---
 
+## 20. Findings from the KV slot state (P3 step 3.1)
+
+`DefaultModelsService` now records `current_profile`, `last_known_cfg` and the per-
+`(profile, config key)` dirty flags (design §9, §13). What is reasoned rather than measured:
+
+**a. The dirty flag is set on the `ensure_requested_languagemodel_is_served` success path —
+not on `ensure_any`.** Every chat completion (legacy `/api/v1/…`, profile routes, `/model`
+commands embedded in the prompt) goes through `ensure_requested…`, so "a chat request is
+forwarded to the slot" (§13) is exactly that path. `ensure_any` (the chat-UI *document* load)
+forwards no chat request and marks nothing dirty: a UI session that only opened the page and
+never completed leaves the flag clean, and 3.2's save decision (`n_prompt_tokens` + dirty)
+would skip it anyway. Deliberate, not an omission.
+
+**b. A failed switch keeps `last_known_cfg`.** When the backend dies 4 times for the new target
+(D20: no wall-clock timeout, the deaths end the wait), the state keeps the configuration of the
+dead backend and `current_profile` is unchanged. In 3.2 the pre-stop `save_kv` against it is a
+best-effort `Transport` failure — the correct outcome for an empty slot; the flag and the
+remembered config simply age out on the next successful serve.
+
+**c. `current_profile` is *requester* bookkeeping until 3.2.** It records the last profile that
+had a request *served*, not the profile a blob was *restored into* (restores start in 3.2). A
+fresh process therefore shows `current_profile = Some(<last requester>)` with an empty slot —
+3.2's `save_kv` guards on the dirty flag **and** `n_prompt_tokens` from `GET /slots`, so no
+phantom save of an empty slot can result (§15: `GET /slots` unavailable → skip the save).
+
+**d. The config key of a running configuration is derived, not stored.** `config_key_of` hashes
+the resolved `LlamaCppConfigArgs` (model path, effective ctx, KV types, flash-attn — §6);
+`ensure_requested…` computes it per request from the loader's answer. Two aliases of the same
+model+ctx produce the same key (sampling/template fields are not in it), so a `/model` switch
+between thinking variants of one process touches one dirty entry, not two.
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the

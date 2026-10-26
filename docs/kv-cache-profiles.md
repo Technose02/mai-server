@@ -465,6 +465,16 @@ are unit-tested; the spawn-line from a live process is deferred to the operator 
 the 40 GiB band at implementation time.)
 
 **Phase 3 — save/restore + dirty + eviction.**
+
+> **Status: 3.1 done.** `DefaultModelsService` records the KV identity state next to the
+> process state (design §9, §13): `current_profile` (the profile whose context the running slot
+> holds), `last_known_cfg` (the configuration of a backend the process state no longer carries —
+> set when a model switch is about to stop the running backend, cleared once the requested
+> configuration is served again) and the per-`(profile, config key)` dirty flags (set when a
+> chat request is forwarded to the slot; cleared on a successful save — that is 3.2). The §6 key
+> of a resolved configuration is `config_key_of(&LlamaCppConfigArgs)` in `domain::model::kvcache`.
+> **State only: nothing saves or restores yet** — 3.2 is the first caller of the 2.5 slot client
+> and implements the §9 case table.
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile
 switch, dirty tracking, budget eviction, `last_used_at` refresh, `/stop` save.
 *Accept (manual, swift15):* chat in `default`, switch to `slot-2`, switch back → log shows

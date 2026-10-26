@@ -56,7 +56,17 @@ DONE P2.5  `kvslotclient` — `GET /slots` and `POST /slots/{id_slot}?action=sav
           the directory is created, locked, swept, the LLM backend can save, and the client can
           ask it to — nothing triggers a save/restore yet.
           Green: 76 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.1: `current_profile` + `last_known_cfg` + dirty flags in `DefaultModelsService`
+DONE P3.1  the KV identity state in `DefaultModelsService` (design §9, §13): `current_profile`
+          (the profile whose context the running slot holds), `last_known_cfg` (the configuration
+          of a backend the process state no longer carries — set when a model switch is about to
+          stop the running backend, cleared once the requested configuration is served again) and
+          the per-`(profile, config key)` dirty flags (set when a chat request is forwarded to the
+          slot; cleared on a successful save — that is 3.2). `config_key_of(&LlamaCppConfigArgs)`
+          is the §6 key of a resolved configuration. **State only** — nothing saves or restores
+          yet; 3.2 is the first caller of the 2.5 slot client and implements the §9 case table.
+          Green: 83 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.2: activation — in-process save+restore on a profile switch, save→stop→
+          start→restore on a model switch (design §9, first caller of the slot client)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)

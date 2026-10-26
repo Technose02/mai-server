@@ -313,16 +313,19 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
 2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
-4. KV persistence across model switches is **designed; the plumbing is complete, the saving is not**
-   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the flags/env and the
-   enabled-subset routing gate, P2.2 the cache directory, its instance lock and the filesystem
-   report, P2.3 the startup sweep (manifest type, config key and the full §12 rule table are live —
-   nothing survives that could not be restored), P2.4 the `--slot-save-path` in the LLM spawn
-   (orphan reaping now runs before the sweep, D33), and P2.5 the slot client (`GET /slots`,
-   `POST /slots/{id_slot}?action=save|restore`, D35). What still does not exist: anything that
-   *triggers* a save or a restore (phase 3) — the `/{profile}/…` routes reach the pipeline with
-   the right profile, the directory exists, is locked and is swept, the backend is *able* to save,
-   and the client is *able* to ask it to.
+4. KV persistence across model switches is **designed; the plumbing and the state are in place,
+   the saving is not** ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the
+   flags/env and the enabled-subset routing gate, P2.2 the cache directory, its instance lock and
+   the filesystem report, P2.3 the startup sweep (manifest type, config key and the full §12 rule
+   table are live — nothing survives that could not be restored), P2.4 the `--slot-save-path` in
+   the LLM spawn (orphan reaping now runs before the sweep, D33), P2.5 the slot client
+   (`GET /slots`, `POST /slots/{id_slot}?action=save|restore`, D35), and P3.1 the KV identity
+   state in the model service — `current_profile`, `last_known_cfg` and the per-(profile,
+   config key) dirty flags (a chat request marks its profile dirty; nothing clears the flag yet).
+   What still does not exist: anything that *triggers* a save or a restore (phase 3.2 on)
+   — the `/{profile}/…` routes reach the pipeline with the right profile, the directory exists,
+   is locked and is swept, the state is recorded, the backend is *able* to save, and the client
+   is *able* to ask it to.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

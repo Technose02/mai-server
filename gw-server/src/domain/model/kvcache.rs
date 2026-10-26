@@ -21,6 +21,7 @@
 //! Rust versions, so a compiler upgrade would orphan every cache on disk. FNV-1a/64 is a fixed
 //! algorithm over fixed bytes — this function will return the same value forever, or it is a bug.
 
+use inference_backends::LlamaCppConfigArgs;
 use serde::{Deserialize, Serialize};
 
 /// The value of the manifest `format` field this build writes (§8). A manifest that parses but
@@ -113,6 +114,29 @@ pub fn kv_cache_config_key(
         hasher.write(part);
     }
     format!("{:016x}", hasher.finish())
+}
+
+/// The config key ([`kv_cache_config_key`]) of a **resolved** configuration: its model path,
+/// effective ctx size, KV cache types and flash-attn state — the fields of §6 as carried by the
+/// loader's [`LlamaCppConfigArgs`]. Unset optional fields hash as empty (the loader fills them for
+/// every alias; this only matters for hand-built configs in tests). The dirty flags and the
+/// slot/manifest file names of phase 3 are keyed by this value.
+pub fn config_key_of(args: &LlamaCppConfigArgs) -> String {
+    let ctx_size = args.ctx_size.as_ref().map(u64::from).unwrap_or(0);
+    let cache_type_k = args.cache_type_k.clone().unwrap_or_default();
+    let cache_type_v = args.cache_type_v.clone().unwrap_or_default();
+    let flash_attn = args
+        .flash_attn
+        .as_ref()
+        .map(|value| -> String { value.clone().into() })
+        .unwrap_or_default();
+    kv_cache_config_key(
+        &args.model_path,
+        ctx_size,
+        &cache_type_k,
+        &cache_type_v,
+        &flash_attn,
+    )
 }
 
 /// The name a blob gets on disk: `<file_stem>__<config_key>.slot` (§7). `file_stem` must come
@@ -347,6 +371,89 @@ mod kvcache_tests {
             slot_file_name_for_manifest("p0__3f9a1c77bd2e4a01.manifest.json").as_deref(),
             Some("p0__3f9a1c77bd2e4a01.slot")
         );
+    }
+
+    #[test]
+    fn config_key_of_hashes_the_resolved_fields_exactly_like_kv_cache_config_key() {
+        use inference_backends::{ContextSize, OnOffAutoValue};
+
+        fn args_with(
+            ctx: Option<ContextSize>,
+            k: Option<String>,
+            v: Option<String>,
+            fa: Option<OnOffAutoValue>,
+        ) -> LlamaCppConfigArgs {
+            LlamaCppConfigArgs {
+                alias: "test".into(),
+                api_key: None,
+                model_path: "/data0/models/m.gguf".into(),
+                mmproj_path: None,
+                model_draft: None,
+                prio: None,
+                n_gpu_layers: None,
+                jinja: false,
+                ctx_size: ctx,
+                load_mode: None,
+                no_warmup: false,
+                flash_attn: fa,
+                fit: None,
+                batch_size: None,
+                ubatch_size: None,
+                cache_type_v: v,
+                cache_type_k: k,
+                cache_ram: None,
+                cache_reuse: None,
+                spec_type: None,
+                spec_draft_n_max: None,
+                no_context_shift: false,
+                no_cont_batching: false,
+                min_p: None,
+                temp: None,
+                repeat_penalty: None,
+                presence_penalty: None,
+                seed: None,
+                top_k: None,
+                top_p: None,
+                chat_template_kwargs: None,
+                reasoning: None,
+                reasoning_budget: None,
+                embeddings: false,
+                no_cache_prompt: false,
+                reasoning_effort: None,
+            }
+        }
+
+        let full = args_with(
+            Some(ContextSize::T262144),
+            Some("q8_0".into()),
+            Some("q8_0".into()),
+            Some(OnOffAutoValue::On),
+        );
+        assert_eq!(
+            config_key_of(&full),
+            kv_cache_config_key("/data0/models/m.gguf", 262144, "q8_0", "q8_0", "on")
+        );
+        // the fields outside §6 must not move the key: the group key and the KV key are
+        // deliberately different identities (one restarts the process, the other names the blob)
+        let mut sampling_changed = full.clone();
+        sampling_changed.temp = Some(1.0);
+        sampling_changed.seed = Some(42);
+        assert_eq!(config_key_of(&sampling_changed), config_key_of(&full));
+        // but every §6 field does
+        let different_ctx = args_with(
+            Some(ContextSize::T32768),
+            Some("q8_0".into()),
+            Some("q8_0".into()),
+            Some(OnOffAutoValue::On),
+        );
+        assert_ne!(config_key_of(&different_ctx), config_key_of(&full));
+        let no_flash_attn = args_with(
+            Some(ContextSize::T262144),
+            Some("q8_0".into()),
+            Some("q8_0".into()),
+            None,
+        );
+        assert_ne!(config_key_of(&no_flash_attn), config_key_of(&full));
     }
 
     #[test]
