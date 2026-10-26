@@ -10,13 +10,17 @@ Authoritative documents, in reading order:
 | --- | --- |
 | `agentic-state/PROGRESS.md` | task list, exact current step, resume recipe |
 | `docs/kv-cache-profiles.md` | KV-cache profile design (§4 routing, §5 profiles, §10-13 flags/policy, §17 phases) |
-| `docs/PLAN.md` | decisions D1-D27, §3.1 API contract, measured results |
+| `docs/PLAN.md` | decision log D1-D35 (34 entries, no D34) + the OPEN lines, §3.1 API compatibility contract, measured results (§3's `/agent/…` paragraph is the pre-profile design — superseded by D23 and the status block's DROPPED line) |
 | `docs/llamacpp-runtime-audit.md` | why the runtime looks the way it does (evidence) |
 | `docs/unreviewed-areas.md` | what is **not** verified |
 | `README.md` | operator-facing surface, flags, behaviour |
 
 `agentic-state/` is gitignored working state: it is written for the *next* session, which has no
-memory of this one. Never commit it, never delete it.
+memory of this one. Never commit it, never delete it. `PROGRESS.md` is the **only** live handoff;
+`SESSION-LOG.md` is append-only history (one row per step: what, why, how it was verified) and
+`README.md` in that directory says what is live and lists `archive/` — the closed review reports
+and the step sketches that shipped. Nothing in `archive/` is an instruction; when a report closes,
+its findings move to `docs/unreviewed-areas.md` and its decisions to `docs/PLAN.md` first.
 
 ---
 
@@ -67,7 +71,9 @@ overreaches kills itself instead of the model.
 
 ## 2. Step discipline
 
-* One step per commit, message prefix `P2 step N: …`, every commit green (see the script).
+* One step per commit, message prefix `P3 step N: …` for a step; the commits a step leaves behind
+  (`docs:`, `fix:`, `review:`) carry that prefix instead — both shapes are in the history and both
+  are fine. Every commit green: the gate set is § 4, there is no script to run.
 * Small commits. Report **what** changed, **why**, and **how it was verified** — then stop.
 * Docs change in the same commit as the behaviour they describe (PLAN status block, README
   surface/flags, `unreviewed-areas.md` for new findings).
@@ -78,11 +84,12 @@ overreaches kills itself instead of the model.
   under an older rustfmt. The rule stays for the reason behind it rather than the dirt: there is
   **no `rust-toolchain.toml`**, so any `rustup update` can make a current rustfmt disagree with
   the whole tree again, and a repo-wide reformat is an operator decision, never an agent's.
-* Never `git add -A`: `latest_checkpoint.jsonl` in the root is an untracked harness dump and
-  `agentic-state/` is gitignored on purpose. Both have been in `.gitignore` since 2026-10-26 —
-  the rule is what keeps a *tracked* accident out of the index.
+* Never `git add -A`: `agentic-state/` is gitignored on purpose, and so are the root harness dumps
+  (`latest_checkpoint.jsonl`, `not-yet-finished.jsonl`) since 2026-10-26. The rule still matters —
+  it is what keeps a *tracked* accident (someone else's in-progress `static_config_files/*.json`
+  edit, say) out of the index.
 * No timeouts, guards or refactors the operator did not ask for. No scope creep. Decisions already
-  in `docs/PLAN.md` (D1-D27) are not reopened without asking.
+  in `docs/PLAN.md` (D1-D35, plus the OPEN lines) are not reopened without asking.
 * Verify before asserting: read the installed source / `--help` / `/proc` / sysfs / the live logs /
   the upstream llama.cpp tree (`/data0/inference/llama.cpp`, build 11829 = commit 184f65360). Not
   blog posts, not comments, not memory. If a previous claim of yours turns out wrong, say so plainly
@@ -99,6 +106,16 @@ overreaches kills itself instead of the model.
   bounded by the agent's `ctx-size` (D19). Keep it.
 * Sampling / `chat_template_kwargs` / `reasoning_effort` are per-request payload defaults, never
   process identity. `reasoning` / `reasoning_budget` stay process flags (llama.cpp has no other way).
+* `LlamaCppConfigArgs::eq` **is** `group_key()` equality, and every input of `config_key_of` (model
+  path, effective ctx, KV types, flash-attn) is also a group-key input. So a successful
+  `wait_until_served` *proves* that the config key hashed before the wait is the served one — the
+  deep review of 3.1 asked for it to be re-derived from the post-wait state and was **rejected**;
+  do not "fix" it (`unreviewed-areas.md` §20e).
+* A `start` request whose config differs **cancels the running process**
+  (`managed-process`: "queues the new config and cancels the current process"). Two concurrent
+  requests for different models therefore fight over the one slot, each wait loop re-issuing a
+  start every 500 ms. Today that costs reloads; from 3.2 (save/restore in the same path) it is a
+  correctness question — see § 5.
 * Orphaned children re-parent to `systemd --user`, **not** pid 1; they are reaped at startup by
   binary + port, and a busy port is reported explicitly.
 * The chat UI is llama.cpp's own bundle proxied under `/chat`, document-relative — a
@@ -119,8 +136,8 @@ No hand-over script and no session-end ceremony: verify in the session that made
 plain cargo:
 
 ```bash
-cargo check --workspace --lib --bins --tests -j 1     # 30 examples excluded
-cargo test  -q --workspace --lib                      # 76 passed + 1 ignored
+cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
+cargo test  -q --workspace --lib                      # 85 passed + 1 ignored (69 + 7 + 9)
 cargo test  -q -p gw-server --bin gw-server           # 11  (--lib does NOT run bin tests)
 cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
 ```
@@ -132,16 +149,15 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
-* KV persistence is inert until **phase 3**: 2.1 parses/logs flags and gates the `/{profile}/…`
-  routes on the enabled subset, 2.2 creates + locks the cache directory and reports the filesystem
-  under it (and refuses a second writer), 2.3 sweeps the directory before the first spawn, 2.4 passes
-  the canonical directory to the spawned LLM backend as `--slot-save-path` (reaping runs above the
-  sweep, D33), and 2.5 builds the slot client against the verified wire (D35) — but nothing is
-  saved or restored until 3.x, and nothing triggers a save. Decision
-  taken in 2.1: a **defined but disabled profile is a 404 at route
-  time**, not routed-and-then-not-persisted (one gate for URL surface and persistence set). Decision
-  taken in 2.2: an **unusable cache directory disables persistence for that run instead of stopping
-  the gateway** (D30).
+* **Persistence is still inert.** Phase 2 built the plumbing (flags/env, directory + `flock` +
+  filesystem report, the §12 sweep, `--slot-save-path` in the LLM spawn with reaping above the
+  sweep (D33), the slot client on the verified wire (D35)) and **3.1 added the identity state**
+  (`current_profile`, `last_known_cfg`, per-`(profile, config key)` dirty flags) — reviewed, no
+  defect. Nothing saves or restores and nothing triggers a save; that is **3.2**, then the manifest
+  write protocol (3.3), budget eviction (3.4), the `/stop` save (3.5) and the shutdown hook (4.1).
+  Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
+  at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
+  directory disables persistence for that run instead of stopping the gateway** (D30).
 * Resumable-stream isolation is **open, not to be fixed casually**: there is no gateway-side stream
   registry; the identity is built client-side and lives in llama.cpp's `g_stream_sessions`; the UI's
   replay offset is per conversation id in `localStorage`. Evidence: `unreviewed-areas.md` §16b.
@@ -152,8 +168,7 @@ unless the step is about loading a model on purpose.
   `wait_until_served` (`unreviewed-areas.md` §20g); (2) the config key hashes the **configured**
   `model_path` while design §6/§8 say **canonical** — file name and manifest must hash the same
   string or sweep rule 4 deletes every cache (`unreviewed-areas.md` §20f).
-* The KV **plumbing** (phase 2) is complete: flags, directory + lock + report, sweep,
-  `--slot-save-path` in the LLM spawn (D33 reap order), and the slot client (D35 wire). What stops
-  the "reload costs minutes" pain is **phase 3** — the save/restore orchestration, dirty flags,
-  budget eviction and the `/stop` save (design §9, §13, §14). It is the next work, not an open
-  question.
+* **No toolchain pin (open since the P2 review's F1, still not decided):** there is no
+  `rust-toolchain.toml`, so `rustfmt`'s opinion of the tree changes with every `rustup update` —
+  which is how `AGENTS.md` §2 accumulated a stale diff count (§ 2). Pinning the toolchain, and
+  deciding whether a repo-wide reformat ever happens, is the operator's call.
