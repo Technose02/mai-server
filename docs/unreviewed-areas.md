@@ -439,13 +439,20 @@ client.
 `DefaultModelsService` now records `current_profile`, `last_known_cfg` and the per-
 `(profile, config key)` dirty flags (design §9, §13). What is reasoned rather than measured:
 
-**a. The dirty flag is set on the `ensure_requested_languagemodel_is_served` success path —
-not on `ensure_any`.** Every chat completion (legacy `/api/v1/…`, profile routes, `/model`
+**a. What `ensure_any` records depends on the process state — and one half of it is guarded by
+nothing.** Every chat completion (legacy `/api/v1/…`, profile routes, `/model`
 commands embedded in the prompt) goes through `ensure_requested…`, so "a chat request is
 forwarded to the slot" (§13) is exactly that path. `ensure_any` (the chat-UI *document* load)
-forwards no chat request and marks nothing dirty: a UI session that only opened the page and
-never completed leaves the flag clean, and 3.2's save decision (`n_prompt_tokens` + dirty)
-would skip it anyway. Deliberate, not an omission.
+forwards no chat request and records nothing **while something is already
+`Running`/`Starting`/`Stopping`** — but with the backend `Stopped` it delegates to
+`ensure_requested…`, which records `current_profile` *and* marks `(profile, key)` dirty. Both
+halves are pinned by tests (`ensure_any_on_a_running_backend_records_nothing`,
+`ensure_any_on_a_stopped_backend_records_the_profile_and_marks_it_dirty`). The dirty half is
+harmless: the slot is empty by construction at that moment and §15's `n_prompt_tokens` ≥
+`--kv-cache-min-tokens` guard skips the save. The `current_profile` half is **not** covered by
+any guard — a page load claims the empty slot for its profile. Benign while nothing saves
+(3.1); 3.2 has to reason about it explicitly, because its pre-stop `save_kv` keys off
+`current_profile`.
 
 **b. A failed switch keeps `last_known_cfg`.** When the backend dies 4 times for the new target
 (D20: no wall-clock timeout, the deaths end the wait), the state keeps the configuration of the
@@ -455,15 +462,58 @@ remembered config simply age out on the next successful serve.
 
 **c. `current_profile` is *requester* bookkeeping until 3.2.** It records the last profile that
 had a request *served*, not the profile a blob was *restored into* (restores start in 3.2). A
-fresh process therefore shows `current_profile = Some(<last requester>)` with an empty slot —
-3.2's `save_kv` guards on the dirty flag **and** `n_prompt_tokens` from `GET /slots`, so no
-phantom save of an empty slot can result (§15: `GET /slots` unavailable → skip the save).
+process that has served requests therefore shows `current_profile = Some(<last requester>)`
+while the slot holds nothing of its context (a restart, or a stop, empties the slot without
+touching this state) — 3.2's `save_kv` guards on the dirty flag **and** `n_prompt_tokens` from
+`GET /slots`, so no phantom save of an empty slot can result (§15: `GET /slots` unavailable →
+skip the save). A *fresh* process shows `None` until its first served request.
 
 **d. The config key of a running configuration is derived, not stored.** `config_key_of` hashes
 the resolved `LlamaCppConfigArgs` (model path, effective ctx, KV types, flash-attn — §6);
 `ensure_requested…` computes it per request from the loader's answer. Two aliases of the same
 model+ctx produce the same key (sampling/template fields are not in it), so a `/model` switch
 between thinking variants of one process touches one dirty entry, not two.
+
+**e. The dirty key is hashed *before* `wait_until_served` and that is provably the served key —
+do not "fix" it.** The deep review of 3.1 (F1) called this a latent inconsistency and asked for
+the key to be re-derived from the configuration the wait settled on. Rejected: `wait_until_served`
+returns `Ok` only when `*running_config == wanted`, and `LlamaCppConfigArgs`'s `PartialEq` **is**
+`group_key()` equality (`inference-backends/src/llamacpp/llamacppconfig.rs`); every input of
+`config_key_of` — `model_path`, `ctx_size`, `cache_type_k`, `cache_type_v`, `flash_attn` — is also
+an input of `group_key`, so equal group keys imply an equal config key. Divergence is unreachable,
+with the *static* loader and without it. And the suggested remedy is the worse direction: the
+state after the wait may describe a process another (concurrent) request re-targeted, while
+`wanted_cfg` is exactly the context this request wrote into.
+
+**f. `config_key_of` hashes the configured model path; §6/§8 say the canonical one.**
+Nothing in the load path canonicalizes: `load_agents` only `is_file()`-checks and
+`StaticModelLoader` copies `configuration.model.model_path` verbatim. Today the two are the same
+string (measured: every agent JSON carries an absolute `/model_data/...` path and `/model_data`
+is a real directory, not a symlink), so the difference is invisible. What must not happen is a
+*split*: the key in the blob's file name (3.2: `slot_file_name(profile, config_key_of(cfg))`)
+and the `config_key` in its manifest (3.3, hashed from the manifest's `model_path`) have to
+come from the same string, because sweep rule 4 deletes a blob whose file-name key disagrees with
+its manifest (`kv_cache_store.rs::evaluate_blob`, rule 4) — a split would silently destroy every
+blob written, at the first restart after 3.3. Open decision for 3.3 (PLAN, asked of the operator):
+either define the gateway's canonical model path as *the configured string* (§6/§8 wording
+amended, nothing to implement), or canonicalize once per agent at load time (never per request).
+
+**g. Nothing serializes the activation path — the §9 hole 3.2 must decide.** `ensure_requested…`
+is called per request and carries no cross-request lock, and a start request whose config differs
+*cancels the running process* (`managed-process/src/statemanager.rs`: "a start request that
+differs while running queues the new config and cancels the current process"). So two concurrent
+requests wanting different models already fight today: each `wait_until_served` re-issues its own
+start every 500 ms. For 3.1 (state only) the worst case is a `current_profile` naming the loser
+of that fight. For 3.2 the same interleaving lands inside a `save → stop → start → restore`
+sequence that takes minutes for a 90 GB model: whose context the restore wrote, and which profile
+`current_profile` ends up naming, is not defined. Open decision for 3.2 (PLAN, asked of the
+operator): one activation lock for the single LLM slot, held across the wait — queueing behind a
+model load is the correct semantics for a one-slot gateway, and D20 already forbids putting a
+deadline on that wait — or a documented reason why not.
+
+*(Not a finding, recorded so it stays consistent with the rest of the tree: `kv_state.lock()
+.unwrap()` follows the house style — 17 plain lock-unwraps, zero `PoisonError` handling
+repo-wide — and its critical sections are panic-free synchronous blocks.)*
 
 ---
 

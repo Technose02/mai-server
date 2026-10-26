@@ -65,10 +65,26 @@ DONE P3.1  the KV identity state in `DefaultModelsService` (design §9, §13): `
           is the §6 key of a resolved configuration. **State only** — nothing saves or restores
           yet; 3.2 is the first caller of the 2.5 slot client and implements the §9 case table.
           Green: 83 lib (+1 ignored) + 11 bin + 31 integration
+DONE      P3.1 reviewed (deep review of `11290d7`): state transitions re-derived against design
+          §9/§13 and re-verified — no defect. Review F1 ("dirty key hashed before the wait")
+          **rejected**: `wait_until_served` succeeds only on group-key equality and every config-key
+          input is a group-key input, so the pre-wait key is the served key (unreviewed-areas §20e).
+          F2/F4 became §20a/§20c rewrites + 2 pinning tests; the review's two blind spots became
+          the two OPEN lines below.
+          Green: 85 lib (+1 ignored) + 11 bin + 31 integration, clippy 0 new, rustfmt clean
 NEXT      Phase 3.2: activation — in-process save+restore on a profile switch, save→stop→
           start→restore on a model switch (design §9, first caller of the slot client)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
+OPEN      P3.2 serialization — design §9's `save → stop → start → restore` runs in the concurrent
+          request path with no cross-request lock, while a differing start cancels the running
+          process. Needs a decision **before** 3.2 (one activation lock for the single LLM slot,
+          held across the wait, vs. a documented reason not to). §9, unreviewed-areas §20g
+OPEN      P3.3 canonical model path — design §6/§8 say the config key hashes the **canonical**
+          model path; `config_key_of` hashes the **configured** one because nothing canonicalizes
+          (identical strings today). The blob's file name and its manifest must use the same string
+          or sweep rule 4 deletes every cache. Decide which string, in 3.3. §6, unreviewed-areas
+          §20f
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 

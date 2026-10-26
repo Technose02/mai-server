@@ -140,6 +140,12 @@ unless the step is about loading a model on purpose.
   registry; the identity is built client-side and lives in llama.cpp's `g_stream_sessions`; the UI's
   replay offset is per conversation id in `localStorage`. Evidence: `unreviewed-areas.md` §16b.
   Ask before touching it.
+* **Before 3.2, two decisions (ask, do not assume):** (1) nothing serializes the §9 activation
+  (`save → stop → start → restore`) across concurrent requests, while a differing start cancels the
+  running process — proposed: one activation lock for the single LLM slot, held across
+  `wait_until_served` (`unreviewed-areas.md` §20g); (2) the config key hashes the **configured**
+  `model_path` while design §6/§8 say **canonical** — file name and manifest must hash the same
+  string or sweep rule 4 deletes every cache (`unreviewed-areas.md` §20f).
 * The KV **plumbing** (phase 2) is complete: flags, directory + lock + report, sweep,
   `--slot-save-path` in the LLM spawn (D33 reap order), and the slot client (D35 wire). What stops
   the "reload costs minutes" pain is **phase 3** — the save/restore orchestration, dirty flags,

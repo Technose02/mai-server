@@ -137,6 +137,13 @@ key = fnv1a64(
 * `ctx_size` = the effective value the process is started with (`LoadedAgent::ctx_for`), so a
   `-min`/`-max` alias yields its own cache. That is intended: a 32 k context and a 262 k context
   are different KV shapes.
+* which string `canonical(model_path)` means is **open — decide in 3.3**. The loader hands on the
+  configured path verbatim, nothing canonicalizes it, and `config_key_of` (3.1) hashes that. Either
+  the configured string is defined to *be* the gateway's canonical form (a wording change here and
+  in §8, no code), or the path is canonicalized once per agent at load time. What is not optional:
+  the file name of a blob (§7) and its manifest's `config_key` (§8) must be derived from the *same*
+  string, because the sweep deletes a blob whose two keys disagree — a split would destroy every
+  cache at the first restart. `docs/unreviewed-areas.md` §20f.
 
 ## 7. Files on disk
 
@@ -215,12 +222,23 @@ ensure_served(profile, model_alias):
 
 * `save_kv` is a no-op when persistence is disabled, when `current_profile` is `None`, when the
   slot is not dirty, or when `n_tokens < --kv-cache-min-tokens`.
-* `n_tokens` is read with `GET /slots` (returns `n_past` per slot) right before deciding.
+* `n_tokens` is read with `GET /slots` (the wire field is `n_prompt_tokens`, not "`n_past`" — D35)
+  right before deciding.
 * `restore_kv` is a no-op when persistence is disabled or no blob exists; on manifest mismatch it
   logs and deletes blob+manifest, then continues empty.
 * `current_profile` and `last_known_cfg` live next to the process state in `DefaultModelsService`
   (mutex/RwLock). `last_known_cfg` is needed because after a stop the state no longer carries it.
 * A profile switch with an unchanged config performs **no restart** — that is the whole point.
+* **The algorithm as written is not safe against two concurrent requests, and 3.2 must decide how
+  to serialize it** (open): the gateway serves requests concurrently, there is no cross-request
+  lock on this path, and a start request whose config differs cancels the running process
+  (`managed-process`), so two requests wanting different models already fight over the one slot —
+  each wait loop re-issuing its start every 500 ms. Inside a `save → stop → start → restore`
+  sequence that lasts minutes that fight is undefined: which profile the restored context belongs
+  to, and what `current_profile` ends up naming. The intended shape is one activation lock for the
+  single LLM slot, held across `wait_until_served` (queueing behind a load is the correct semantics
+  for a one-slot gateway, and D20 rules out a deadline on that wait). Until that decision is taken
+  this pseudocode describes one request at a time. `docs/unreviewed-areas.md` §20g.
 
 ## 10. CLI and environment
 
@@ -475,6 +493,14 @@ the 40 GiB band at implementation time.)
 > of a resolved configuration is `config_key_of(&LlamaCppConfigArgs)` in `domain::model::kvcache`.
 > **State only: nothing saves or restores yet** — 3.2 is the first caller of the 2.5 slot client
 > and implements the §9 case table.
+>
+> **Status 3.1 reviewed** (deep review of `11290d7`, dispositions in `agentic-state/`): the state
+> transitions were re-derived against this design and re-verified; nothing in them is a defect.
+> The review's F1 ("dirty key taken before the wait") is **rejected** — group-key equality implies
+> config-key equality, so the pre-wait key is the served key (§20e). Two of its notes became the
+> open items above: the canonical-path string behind §6 (§20f) and the missing serialization of
+> this algorithm (§20g); a third (§20a: what `ensure_any` records when the backend is `Stopped`)
+> is now pinned by tests.
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile
 switch, dirty tracking, budget eviction, `last_used_at` refresh, `/stop` save.
 *Accept (manual, swift15):* chat in `default`, switch to `slot-2`, switch back → log shows

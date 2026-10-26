@@ -537,6 +537,60 @@ mod kv_state_tests {
         assert!(kv.dirty.is_empty());
     }
 
+    /// §20a pinned: `ensure_any` on a live backend neither forwards a chat request nor touches
+    /// the KV state.
+    #[tokio::test]
+    async fn ensure_any_on_a_running_backend_records_nothing() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let (service, llm, kv) = service_with(
+            LlamaCppProcessState::Running(run_config(&cfg_a)),
+            HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+            false,
+        );
+
+        service
+            .ensure_any_languagemodel_is_served(profile("slot-1"), "modelA")
+            .await
+            .unwrap();
+
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, None, "no chat request was forwarded");
+        assert_eq!(kv.last_known_cfg, None);
+        assert!(kv.dirty.is_empty());
+        assert_eq!(llm.starts.load(Ordering::SeqCst), 0);
+    }
+
+    /// §20a pinned: the claim is about the *early-return* states. With nothing running,
+    /// `ensure_any` delegates to `ensure_requested…`, which **does** record the profile and mark
+    /// it dirty — the chat-UI document load claims the (empty by construction) slot for its
+    /// profile. §15's `n_prompt_tokens` guard hides this for the dirty flag; `current_profile`
+    /// is not covered by any guard, which is why it is pinned here for 3.2.
+    #[tokio::test]
+    async fn ensure_any_on_a_stopped_backend_records_the_profile_and_marks_it_dirty() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let (service, llm, kv) = service_with(
+            LlamaCppProcessState::Stopped,
+            HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+            false,
+        );
+        let slot1 = profile("slot-1");
+
+        service
+            .ensure_any_languagemodel_is_served(slot1, "modelA")
+            .await
+            .unwrap();
+
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(
+            kv.dirty.get(&(slot1, config_key_of(&cfg_a))),
+            Some(&true),
+            "the delegation lands in ensure_requested - that path marks dirty"
+        );
+        // the wait loop started the stopped backend once
+        assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn a_served_request_records_the_profile_and_marks_its_config_dirty() {
         let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
