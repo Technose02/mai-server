@@ -726,10 +726,13 @@ fn extract_model_override_from_last_user_text_in_chat_completions_request(
 fn check_user_prompt_for_stop_llamacpp(payload: &mut serde_json::Value) -> bool {
     const STOP_COMMAND: &str = "/stop";
     if let Some(text) = process_last_user_prompt_in_chat_completions(payload, |text| {
+        // Exact match only. The former `strip_prefix` arm stopped both backends on any
+        // message merely *beginning* with "/stop" ("/stop that", "/stopwatch …") - a chat
+        // keystroke destroying the whole slot's KV (KV-LOSS-FINDINGS C4).
         if text.trim() == STOP_COMMAND {
             Some(String::new())
         } else {
-            text.strip_prefix(STOP_COMMAND).map(str::to_owned)
+            None
         }
     }) {
         info!("detected {STOP_COMMAND} command in user-text - will set stop llama.cpp-processes");
@@ -738,6 +741,42 @@ fn check_user_prompt_for_stop_llamacpp(payload: &mut serde_json::Value) -> bool 
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod stop_command_tests {
+    use super::check_user_prompt_for_stop_llamacpp;
+
+    fn chat_payload(last_user_text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "messages": [
+                { "role": "user", "content": last_user_text }
+            ]
+        })
+    }
+
+    #[test]
+    fn only_the_exact_stop_command_stops_the_backends() {
+        let mut exact = chat_payload("/stop");
+        assert!(check_user_prompt_for_stop_llamacpp(&mut exact));
+        // the detected request is short-circuited and never forwarded, so the text is kept
+        assert_eq!(exact["messages"][0]["content"], "/stop");
+
+        for text in [
+            "/stop that background job",
+            "/stopwatch started",
+            "please /stop",
+            "/stop ",
+            "  /stop  ",
+        ] {
+            let mut payload = chat_payload(text);
+            let detected = check_user_prompt_for_stop_llamacpp(&mut payload);
+            // "/stop " and "  /stop  " trim to the command; everything else must not stop
+            assert_eq!(detected, text.trim() == "/stop", "text: {text:?}");
+            // the message text itself is never modified (a detected one is not forwarded)
+            assert_eq!(payload["messages"][0]["content"], text, "text: {text:?}");
+        }
     }
 }
 
