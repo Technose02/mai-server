@@ -12,6 +12,8 @@
 
 log.txt
 ex*.log
+# one gateway log file per run (run_*.sh, KV-LOSS-FINDINGS R1)
+/logs
 /agentic-state
 
 # harness session dumps in the repo root (latest_checkpoint.jsonl, not-yet-finished.jsonl).

@@ -182,6 +182,10 @@ that cannot be resolved is answered with `503`.
 cargo run --release -p gw-server -- --api-key <key> --vulkan
 ```
 
+The `run_*.sh` scripts write one log file per run to `logs/gateway-<timestamp>.log` (last 5 kept)
+and set `LLAMA_SERVER_SLOTS_DEBUG=1` / `LLAMA_SERVER_SLOTS_N_DIFF=40`, so every KV prefix mismatch
+is printed at WARN into that file.
+
 The accelerator is a **startup flag** (`--vulkan` / `--rocm`), not an agent property: both
 builds must come from the same llama.cpp commit, because KV caches and the models payload refer
 to that build.
