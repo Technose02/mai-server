@@ -362,7 +362,30 @@ pub fn apply_request_defaults(payload: &mut serde_json::Value, defaults: &LlamaC
     }
     if let Some(kwargs) = &defaults.chat_template_kwargs {
         match serde_json::from_str::<serde_json::Value>(kwargs) {
-            Ok(value) => insert_if_absent("chat_template_kwargs", value),
+            Ok(mut value) => {
+                // Per-key merge, mirroring llama.cpp's own merge of request kwargs over its
+                // defaults: the client's keys win, the agent's fill the rest. Replacing the
+                // whole object would drop the agent's other keys for this request only, which
+                // re-renders the conversation and breaks the KV prefix (KV-LOSS-FINDINGS C2).
+                // A client value that is not an object is left alone.
+                match object
+                    .get_mut("chat_template_kwargs")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    Some(client) => {
+                        for (key, v) in value.as_object_mut().expect("parsed object") {
+                            client.entry(key.clone()).or_insert(v.clone());
+                        }
+                    }
+                    None => {
+                        // (the `insert_if_absent` closure above still uniquely borrows
+                        // `object`, so the insert is inlined here)
+                        if !object.contains_key("chat_template_kwargs") {
+                            object.insert("chat_template_kwargs".to_owned(), value);
+                        }
+                    }
+                }
+            }
             Err(error) => {
                 error!("ignoring chat-template-kwargs '{kwargs}': not valid json ({error})")
             }
@@ -638,6 +661,46 @@ mod payload_normalisation_tests {
         assert_eq!(payload["reasoning_effort"], json!("none"));
         // nothing else is touched
         assert_eq!(payload["messages"][0]["content"], json!("hi"));
+    }
+
+    #[test]
+    fn chat_template_kwargs_merge_per_key_over_the_agents() {
+        let mut payload = json!({
+            "messages": [],
+            "chat_template_kwargs": { "enable_thinking": true }
+        });
+        let defaults = LlamaCppRequestDefaults {
+            chat_template_kwargs: Some(
+                r#"{"enable_thinking":false,"preserve_thinking":"true"}"#.into(),
+            ),
+            ..Default::default()
+        };
+
+        apply_request_defaults(&mut payload, &defaults);
+
+        // the client's key wins
+        assert_eq!(
+            payload["chat_template_kwargs"]["enable_thinking"],
+            json!(true)
+        );
+        // the agent's other key survives this request (no alternating renderings, C2)
+        assert_eq!(
+            payload["chat_template_kwargs"]["preserve_thinking"],
+            json!("true")
+        );
+    }
+
+    #[test]
+    fn a_non_object_client_chat_template_kwargs_is_left_alone() {
+        let mut payload = json!({ "messages": [], "chat_template_kwargs": null });
+        let defaults = LlamaCppRequestDefaults {
+            chat_template_kwargs: Some(r#"{"enable_thinking":true}"#.into()),
+            ..Default::default()
+        };
+
+        apply_request_defaults(&mut payload, &defaults);
+
+        assert_eq!(payload["chat_template_kwargs"], json!(null));
     }
 
     #[test]
