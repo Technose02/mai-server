@@ -671,6 +671,8 @@ async fn create_app(
     run_options: RunOptions,
     kv_startup: KvCacheStartup,
 ) -> Router {
+    use gw_server::infrastructure::adapter::KvSlotClient;
+
     let security_config = match provided_apikey {
         None if localhost => Arc::new(MySecurityConfig { apikey: None }),
         Some(apikey) => Arc::new(MySecurityConfig {
@@ -752,6 +754,11 @@ async fn create_app(
         number_of_llamacpp_threads,
         number_of_llamacpp_batch_threads,
         accelerator_backend.environment_args(),
+        // the slot client is only built when persistence is enabled for this run
+        // (`slot_save_path: Some`, D30) — C1b observation now, 3.2 save/restore later
+        kv_startup.slot_save_path.is_some().then(|| {
+            KvSlotClient::create_adapter(backend_config.llm_port, security_config.clone())
+        }),
     );
 
     if run_options.skip_default_embedding_startup {

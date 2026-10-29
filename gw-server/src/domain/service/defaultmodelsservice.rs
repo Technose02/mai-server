@@ -1,6 +1,7 @@
 use crate::domain::model::config_key_of;
 use crate::domain::ports::{LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort};
 use crate::domain::profile::Profile;
+use crate::infrastructure::adapter::{KvSlotClient, SlotInfo};
 use async_trait::async_trait;
 use inference_backends::{
     ContextSize, LlamaCppConfigArgs, LlamaCppProcessState, LlamaCppRunConfig,
@@ -25,11 +26,15 @@ use tracing::{error, info, trace, warn};
 /// * `dirty` — a flag per `(profile, config_key)`, starting `false` (§13): set when a chat
 ///   request is forwarded to the slot, cleared on a successful save (3.2). A clean slot is
 ///   never written — the main protection against SSD wear.
+/// * `last_n_prompt_tokens` — the slot's `n_prompt_tokens` as last observed per
+///   `(profile, config_key)` (C1b, 2026-10-29): a decrease between observations is a WARN —
+///   a divergence (`seq_rm`) or an eviction discarded the prefix since the last request.
 #[derive(Debug, Default)]
 pub struct KvSlotState {
     pub current_profile: Option<Profile>,
     pub last_known_cfg: Option<Arc<LlamaCppConfigArgs>>,
     pub dirty: HashMap<(Profile, String), bool>,
+    pub last_n_prompt_tokens: HashMap<(Profile, String), u64>,
 }
 
 impl KvSlotState {
@@ -69,6 +74,9 @@ pub struct DefaultModelsService {
     cached_model_list: OnceLock<Arc<ModelList>>,
     /// the KV-cache identity state (design §9, §13); 3.1 records, 3.2 acts on it
     kv_state: Arc<std::sync::Mutex<KvSlotState>>,
+    /// the slot client for `GET /slots` (C1b observation, 3.2 save/restore) — `None` when
+    /// persistence is off for this run (`slot_save_path: None`, D30)
+    kv_slot_client: Option<Arc<KvSlotClient>>,
 }
 
 impl DefaultModelsService {
@@ -80,6 +88,7 @@ impl DefaultModelsService {
         threads: i8,
         threads_batch: i8,
         environment_args: HashMap<String, String>,
+        kv_slot_client: Option<Arc<KvSlotClient>>,
     ) -> Arc<dyn ModelsServiceInPort> {
         Arc::new(Self {
             llamacpp_languagemodel_controller,
@@ -91,6 +100,7 @@ impl DefaultModelsService {
             environment_args: Arc::new(environment_args),
             cached_model_list: OnceLock::new(),
             kv_state: Arc::new(std::sync::Mutex::new(KvSlotState::default())),
+            kv_slot_client,
         })
     }
 
@@ -269,6 +279,38 @@ impl ModelsServiceInPort for DefaultModelsService {
             // Ok) — the profile's context for this configuration is dirty from now on (§13)
             kv_state.mark_dirty(profile, &config_key);
         }
+
+        // C1b (2026-10-29): make KV loss on the one slot visible. The slot table as of *now*
+        // is the state left behind by the previous request, so a shrunken `n_prompt_tokens`
+        // names the loss that happened since the last observation, and a busy slot means a
+        // second client queued on the one slot while this request was being admitted.
+        if let Some(client) = &self.kv_slot_client {
+            match client.get_slots().await {
+                Ok(slots) => {
+                    if let Some(slot) = slots.iter().find(|s| s.id == 0) {
+                        let (busy, shrank) = observe_slot(
+                            &mut self.kv_state.lock().unwrap(),
+                            profile,
+                            &config_key,
+                            slot,
+                        );
+                        if busy {
+                            warn!(
+                                "slot 0 is processing while a new chat request starts for profile '{profile}' - a second client queued on the one slot; interleaved conversations discard each other's KV prefix"
+                            );
+                        }
+                        if let Some((prev, now)) = shrank {
+                            warn!(
+                                "KV prefix for ('{profile}', config key {config_key}) shrank {prev} -> {now} tokens - a divergence (or eviction) discarded the cache since the last request"
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    trace!("kv-observation: GET /slots unavailable ({error}) - skipping this one")
+                }
+            }
+        }
         Ok(())
     }
 
@@ -359,6 +401,32 @@ impl ModelsServiceInPort for DefaultModelsService {
     fn get_model_names(&self) -> String {
         self.get_models().names()
     }
+}
+
+/// `(busy, shrank)` for one slot-table entry: `busy` is the slot's `is_processing` at this
+/// observation (a second client on the one slot — a **bool**, not a count), `shrank` is
+/// `(prev, now)` when the tracked `(profile, config_key)` prefix got shorter since the last
+/// observation (a divergence / `seq_rm` discarded it). The current value is recorded either
+/// way (KV-LOSS-FINDINGS C1b, D38's sibling decision of 2026-10-28).
+fn observe_slot(
+    kv_state: &mut KvSlotState,
+    profile: Profile,
+    config_key: &str,
+    slot: &SlotInfo,
+) -> (bool, Option<(u64, u64)>) {
+    let mut shrank = None;
+    if let Some(prev) = kv_state
+        .last_n_prompt_tokens
+        .get(&(profile, config_key.to_owned()))
+    {
+        if slot.n_prompt_tokens < *prev {
+            shrank = Some((*prev, slot.n_prompt_tokens));
+        }
+    }
+    kv_state
+        .last_n_prompt_tokens
+        .insert((profile, config_key.to_owned()), slot.n_prompt_tokens);
+    (slot.is_processing, shrank)
 }
 
 /// `(old ctx, new ctx)` when `running` and `wanted` are context-size variants of the *same*
@@ -513,6 +581,7 @@ mod kv_state_tests {
         emb: Arc<TestController>,
         loader: Arc<TestLoader>,
         kv: Arc<std::sync::Mutex<KvSlotState>>,
+        kv_slot_client: Option<Arc<KvSlotClient>>,
     ) -> DefaultModelsService {
         DefaultModelsService {
             llamacpp_languagemodel_controller: llm,
@@ -524,6 +593,7 @@ mod kv_state_tests {
             environment_args: Arc::new(HashMap::new()),
             cached_model_list: OnceLock::new(),
             kv_state: kv,
+            kv_slot_client,
         }
     }
 
@@ -548,7 +618,7 @@ mod kv_state_tests {
             false,
         );
         let loader = Arc::new(TestLoader { configs });
-        let service = build_service(llm.clone(), emb, loader, kv.clone());
+        let service = build_service(llm.clone(), emb, loader, kv.clone(), None);
         (service, llm, kv)
     }
 
@@ -813,5 +883,205 @@ mod kv_state_tests {
         assert_eq!(kv.last_known_cfg, Some(cfg_a.clone()));
         assert!(kv.dirty.is_empty());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 4);
+    }
+
+    /// C1b: the observation decision is pure — a first sighting records a baseline, a
+    /// decrease is reported as `(prev, now)`, an increase is not, and `busy` is the slot's
+    /// `is_processing` bool. Each `(profile, config key)` tracks independently.
+    #[test]
+    fn observe_slot_records_the_baseline_and_detects_a_shrink() {
+        use crate::infrastructure::adapter::SlotInfo;
+
+        let mut kv = KvSlotState::default();
+        let slot = SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 1000,
+        };
+
+        assert_eq!(
+            observe_slot(&mut kv, profile("default"), "key", &slot),
+            (false, None)
+        );
+        assert_eq!(
+            kv.last_n_prompt_tokens
+                .get(&(profile("default"), "key".to_owned())),
+            Some(&1000)
+        );
+
+        let mut shrunken = slot.clone();
+        shrunken.n_prompt_tokens = 500;
+        assert_eq!(
+            observe_slot(&mut kv, profile("default"), "key", &shrunken),
+            (false, Some((1000, 500)))
+        );
+
+        let mut grown = slot.clone();
+        grown.n_prompt_tokens = 2000;
+        assert_eq!(
+            observe_slot(&mut kv, profile("default"), "key", &grown),
+            (false, None)
+        );
+        assert_eq!(
+            kv.last_n_prompt_tokens
+                .get(&(profile("default"), "key".to_owned())),
+            Some(&2000)
+        );
+
+        // busy is a plain bool, and it reports alongside a shrink
+        let mut busy = slot.clone();
+        busy.is_processing = true;
+        assert_eq!(
+            observe_slot(&mut kv, profile("default"), "key", &busy),
+            (true, Some((2000, 1000)))
+        );
+
+        // a different (profile, key) starts from its own baseline
+        let fresh = SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 10,
+        };
+        assert_eq!(
+            observe_slot(&mut kv, profile("slot-1"), "key", &fresh),
+            (false, None)
+        );
+    }
+
+    // --- C1b service-level: the stub slot server and its security config -------------
+
+    struct NoSecurityConfig;
+    impl crate::model::SecurityConfig for NoSecurityConfig {
+        fn get_apikey(&self) -> Option<std::borrow::Cow<'_, str>> {
+            None
+        }
+    }
+
+    /// A `GET /slots` stub on a random localhost port serving one controllable slot.
+    async fn spawn_stub_slots_server(
+        slot: Arc<std::sync::Mutex<crate::infrastructure::adapter::SlotInfo>>,
+    ) -> u16 {
+        use crate::infrastructure::adapter::SlotInfo;
+
+        #[derive(Clone)]
+        struct StubState(Arc<std::sync::Mutex<SlotInfo>>);
+
+        async fn stub_get_slots(
+            axum::extract::State(state): axum::extract::State<StubState>,
+        ) -> axum::response::Json<serde_json::Value> {
+            let slot = state.0.lock().unwrap().clone();
+            axum::response::Json(serde_json::json!([
+                { "id": slot.id, "is_processing": slot.is_processing, "n_prompt_tokens": slot.n_prompt_tokens }
+            ]))
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slot server");
+        let port = listener.local_addr().expect("stub addr").port();
+        tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route("/slots", axum::routing::get(stub_get_slots))
+                .with_state(StubState(slot));
+            axum::serve(listener, app).await.expect("stub slot server");
+        });
+        port
+    }
+
+    /// C1b: a served chat request observes the slot and tracks `n_prompt_tokens` per
+    /// `(profile, config key)` — the value recorded after the second request is the state
+    /// the stub left behind in between (a shrunken prefix, i.e. the WARN case).
+    #[tokio::test]
+    async fn a_served_request_observes_the_slot_and_tracks_n_prompt_tokens() {
+        use crate::infrastructure::adapter::SlotInfo;
+
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 1000,
+        }));
+        let port = spawn_stub_slots_server(stub.clone()).await;
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let service = build_service(llm.clone(), emb, loader, kv.clone(), Some(client));
+        let key = config_key_of(&cfg_a);
+        let default = profile("default");
+
+        service
+            .ensure_requested_languagemodel_is_served(default, "modelA")
+            .await
+            .unwrap();
+        assert_eq!(
+            kv.lock()
+                .unwrap()
+                .last_n_prompt_tokens
+                .get(&(default, key.clone())),
+            Some(&1000)
+        );
+
+        // the previous request's prefix shrank in between (divergence / eviction)
+        stub.lock().unwrap().n_prompt_tokens = 500;
+        service
+            .ensure_requested_languagemodel_is_served(default, "modelA")
+            .await
+            .unwrap();
+        assert_eq!(
+            kv.lock().unwrap().last_n_prompt_tokens.get(&(default, key)),
+            Some(&500)
+        );
+    }
+
+    /// C1b: an unavailable `GET /slots` skips the observation — the request still succeeds
+    /// and no baseline is recorded (the next live observation starts fresh).
+    #[tokio::test]
+    async fn an_unavailable_slots_endpoint_skips_the_observation() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        // port 1: nothing listens there
+        let client = KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig));
+        let service = build_service(llm, emb, loader, kv.clone(), Some(client));
+
+        service
+            .ensure_requested_languagemodel_is_served(profile("default"), "modelA")
+            .await
+            .unwrap();
+
+        let kv = kv.lock().unwrap();
+        assert!(
+            kv.last_n_prompt_tokens.is_empty(),
+            "no observation was made"
+        );
+        assert_eq!(kv.current_profile, Some(profile("default")));
     }
 }
