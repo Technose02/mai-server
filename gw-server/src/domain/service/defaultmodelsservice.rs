@@ -241,6 +241,16 @@ impl ModelsServiceInPort for DefaultModelsService {
                 "kv-state: model switch away from '{}' - remembering the running configuration",
                 running.args_handle.alias
             );
+            // ctx-size variants of the same model are different processes: this switch is a
+            // kill + reload with the slot's KV lost, while the operator's mental model is
+            // "same model, different context" (KV-LOSS-FINDINGS C5) — say so.
+            if let Some((old_ctx, new_ctx)) = ctx_variant_switch(&running.args_handle, &wanted_cfg)
+            {
+                warn!(
+                    "cache-invalidating switch: '{}' -> '{}' (ctx {old_ctx} -> {new_ctx}): same model, different context size - full reload, the slot's KV is lost",
+                    running.args_handle.alias, wanted_cfg.alias
+                );
+            }
         }
 
         trace!("ensuring profile '{profile}' serves '{requested_model}'");
@@ -349,6 +359,23 @@ impl ModelsServiceInPort for DefaultModelsService {
     fn get_model_names(&self) -> String {
         self.get_models().names()
     }
+}
+
+/// `(old ctx, new ctx)` when `running` and `wanted` are context-size variants of the *same*
+/// model — a kill + reload with the slot's KV lost, not a profile- or sampling-level switch
+/// (KV-LOSS-FINDINGS C5, D38). Anything else (different model, unchanged ctx, missing ctx) is
+/// not a ctx-variant switch.
+fn ctx_variant_switch(
+    running: &LlamaCppConfigArgs,
+    wanted: &LlamaCppConfigArgs,
+) -> Option<(u64, u64)> {
+    if running.model_path != wanted.model_path {
+        return None;
+    }
+    let (Some(old), Some(new)) = (running.ctx_size, wanted.ctx_size) else {
+        return None;
+    };
+    (old != new).then(|| (u64::from(&old), u64::from(&new)))
 }
 
 #[cfg(test)]
@@ -704,6 +731,58 @@ mod kv_state_tests {
         assert_eq!(kv.last_known_cfg, None);
         assert!(kv.dirty.is_empty());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn ctx_variant_switch_detects_only_same_model_ctx_changes() {
+        let a = test_args("modelA-max", "/m/a.gguf", ContextSize::T262144);
+        let large = test_args("modelA-large", "/m/a.gguf", ContextSize::T131072);
+
+        assert_eq!(ctx_variant_switch(&a, &large), Some((262144, 131072)));
+
+        // unchanged ctx, other field differs → not a ctx-variant switch
+        let mut other = (*a).clone();
+        other.cache_type_k = Some("f16".into());
+        assert_eq!(ctx_variant_switch(&a, &other), None);
+
+        // different model → not a ctx-variant switch
+        let b = test_args("modelB", "/m/b.gguf", ContextSize::T131072);
+        assert_eq!(ctx_variant_switch(&a, &b), None);
+
+        // missing ctx → not a ctx-variant switch
+        let mut no_ctx = (*a).clone();
+        no_ctx.ctx_size = None;
+        assert_eq!(ctx_variant_switch(&a, &no_ctx), None);
+    }
+
+    /// `X-max` → `X-large` is a kill + reload: exactly one start, the old configuration
+    /// remembered at the moment the start is issued (KV-LOSS-FINDINGS C5).
+    #[tokio::test]
+    async fn a_ctx_variant_switch_is_one_start_with_the_old_config_remembered() {
+        let cfg_max = test_args("modelA-max", "/m/a.gguf", ContextSize::T262144);
+        let cfg_large = test_args("modelA-large", "/m/a.gguf", ContextSize::T131072);
+        let (service, llm, kv) = service_with(
+            LlamaCppProcessState::Running(run_config(&cfg_max)),
+            HashMap::from([
+                ("modelA-max".to_owned(), cfg_max.clone()),
+                ("modelA-large".to_owned(), cfg_large.clone()),
+            ]),
+            false,
+        );
+
+        service
+            .ensure_requested_languagemodel_is_served(profile("default"), "modelA-large")
+            .await
+            .unwrap();
+
+        assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
+        let at_start = llm.last_known_at_start.lock().unwrap().clone();
+        assert_eq!(at_start, Some(cfg_max.clone()));
+        let kv = kv.lock().unwrap();
+        assert_eq!(
+            kv.last_known_cfg, None,
+            "served again - the state carries it"
+        );
     }
 
     #[tokio::test]
