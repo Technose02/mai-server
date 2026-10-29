@@ -518,6 +518,49 @@ repo-wide — and its critical sections are panic-free synchronous blocks.)*
 
 ---
 
+## 21. Findings from the E3 live A/B/A probe (2026-10-29)
+
+The approved live probe ran against `swift15` on spare ports (11435/11999), 25 turns
+(20×A, 3×B, 2×A-back), capture in `logs/kvprobe-e3-20261029.jsonl` + the run's `logs/gateway-e3-*.log`.
+Backend build **11946/11976 (tree `2e0d86beb`)** — the `11829` in the docs is stale a fourth
+round (the R2 rule: record the build per run). Two things the read-only rounds could not show
+are now measured:
+
+**a. C1 (one slot serves every conversation) is the live loss mechanism.** While one
+conversation owns the slot, each turn re-prefills **only the new user message** (39–40 tokens —
+prefix matching is perfect). The first turn of an *unrelated* conversation B diverges at its
+first token and discards A's whole prefix (`seq_rm`); when A returns, its **entire 20-turn
+history is re-prefilled** (743 tokens / 5.4 s). No restart, no model switch — exactly the
+reported symptom. This is the design gap 3.2's save→restore closes; until then two
+conversations on the one slot eat each other (accepted by the operator, now also *measured*,
+and made visible by the D39 observation).
+
+**b. The forced `--cache-ram 4096` churns the RAM prompt cache every turn (C7, live).** The
+run's log shows `making room for prompt cache entry, removing oldest entry` WARNs on nearly
+every turn (server-task.cpp `server_prompt_cache::alloc`, the `bad_alloc` ratchet that
+permanently shrinks the limit to 40 % sits in the same function — verified present in 11946).
+Signature: **`n_prompt_tokens` fails to grow monotonically** (e.g. 607 → 522 → 448 → 633 over
+consecutive turns of one conversation) even though only ~40 tokens re-prefill — `get_slot`
+saves the slot to the RAM `prompt_cache` and loads a matching (shorter) entry back over the
+live KV (server-context.cpp `get_available_slot` → `prompt_save`/`prompt_load`), so the slot's
+token count drops between turns while the next prefix match still hits. The D39 shrink WARN
+fired on almost every turn and names it. On this unified-pool box (a 90 GB model resident)
+the per-turn clone+memcpy of the slot state is the cost to watch; no decision taken.
+
+**c. A client that drops the reasoning block re-loses the prefix (C2, client-side).** This is a
+thinking model: the reply carries the reasoning in `reasoning_content`, and the chat template
+renders it back into every assistant turn. A history that omits it re-renders shorter ⇒
+divergence at the first assistant message **every turn** (the probe's first run showed exactly
+this: `n_prompt_tokens` 183 → 600 → 170 → 2628 → 254). Verified in isolation: echoing
+`reasoning_content` reuses the prefix (prompt 63 → 136 tokens); dropping it diverges (110
+rendered vs 113 held). The D37 per-key merge fixes the *agent's* kwargs, but a **client** must
+still echo `reasoning_content` (or send `reasoning_effort: "none"` consistently) to keep its
+own prefix — the gateway cannot recover a history the client did not send. `kvprobe.sh` (repo
+root) is the reusable capture: per-turn `re_prefilled` vs `slot_n_tokens` turns a loss report
+into one plot.
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the
