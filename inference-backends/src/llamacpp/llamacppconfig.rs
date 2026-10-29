@@ -143,7 +143,7 @@ impl From<OnOffAutoValue> for String {
             OnOffAutoValue::Off => "off".into(),
             OnOffAutoValue::On => "on".into(),
             OnOffAutoValue::Auto => "auto".into(),
-            OnOffAutoValue::Other(s) => s,
+            OnOffAutoValue::Other(s) => s.into(),
         }
     }
 }
@@ -371,48 +371,47 @@ impl LlamaCppConfigArgs {
             reasoning_effort: self.reasoning_effort.clone(),
         }
     }
-}
 
-impl PartialEq for LlamaCppConfigArgs {
-    fn eq(&self, other: &Self) -> bool {
-        self.group_key() == other.group_key()
-    }
-}
-
-impl LlamaCppConfigArgs {
-    fn apply(&self, cmd: &mut Command) {
-        cmd.arg("--alias");
-        cmd.arg(&self.alias);
-
-        cmd.arg("--model");
-        //cmd.arg(self.model_path.to_string_lossy().as_ref());
-        cmd.arg(self.model_path.as_str());
+    /// The exact process argv (in order) that [`LlamaCppConfigArgs::apply`] passes to
+    /// `llama-server`. Kept separate from `apply` so a test can compare command lines without
+    /// spawning a process: two configurations with an equal `group_key()` must produce an
+    /// equal argv (modulo `--alias` / `--api-key`), because they share one process.
+    ///
+    /// **Not** part of this argv: `chat_template_kwargs` and `reasoning_effort` — they are
+    /// per-request payload defaults ([`LlamaCppConfigArgs::request_defaults`], D23) and baking
+    /// the *first* spawner's values into the process made every later agent on the same group
+    /// key inherit them (KV-LOSS-FINDINGS C6a, D36).
+    pub fn argv_args(&self) -> Vec<String> {
+        let mut argv = vec![
+            "--alias".to_owned(),
+            self.alias.clone(),
+            "--model".to_owned(),
+            self.model_path.clone(),
+        ];
 
         if let Some(api_key) = &self.api_key {
-            cmd.arg("--api-key");
-            cmd.arg(api_key);
+            argv.push("--api-key".to_owned());
+            argv.push(api_key.clone());
         }
 
         if let Some(mmproj_path) = &self.mmproj_path {
-            cmd.arg("--mmproj");
-            //cmd.arg(mmproj_path.to_string_lossy().as_ref());
-            cmd.arg(mmproj_path.as_str());
+            argv.push("--mmproj".to_owned());
+            argv.push(mmproj_path.clone());
         }
 
         if let Some(model_draft) = &self.model_draft {
-            cmd.arg("--model-draft");
-            //cmd.arg(mmproj_path.to_string_lossy().as_ref());
-            cmd.arg(model_draft.as_str());
+            argv.push("--model-draft".to_owned());
+            argv.push(model_draft.clone());
         }
 
         if let Some(prio) = self.prio {
-            cmd.arg("--prio");
-            cmd.arg(prio.to_string());
+            argv.push("--prio".to_owned());
+            argv.push(prio.to_string());
         }
 
         if let Some(n_gpu_layers) = self.n_gpu_layers {
-            cmd.arg("--n-gpu-layers");
-            cmd.arg(n_gpu_layers.to_string());
+            argv.push("--n-gpu-layers".to_owned());
+            argv.push(n_gpu_layers.to_string());
         }
 
         // Load mode: only when the agent asks for one, otherwise llama.cpp's default (`auto`).
@@ -425,157 +424,154 @@ impl LlamaCppConfigArgs {
         // loads the same model in ~73 s. `mmap` remains available per agent, but see
         // docs/unreviewed-areas.md before using it on a very large model.
         if let Some(load_mode) = self.load_mode {
-            cmd.arg("--load-mode");
-            cmd.arg(load_mode.as_ref());
+            argv.push("--load-mode".to_owned());
+            argv.push(load_mode.as_ref().to_owned());
         }
 
         if self.jinja {
-            cmd.arg("--jinja");
+            argv.push("--jinja".to_owned());
         }
 
         if self.no_warmup {
-            cmd.arg("--no-warmup");
+            argv.push("--no-warmup".to_owned());
         }
 
         if self.embeddings {
-            cmd.arg("--embeddings");
+            argv.push("--embeddings".to_owned());
         }
 
         if self.no_cache_prompt {
-            cmd.arg("--no-cache-prompt");
+            argv.push("--no-cache-prompt".to_owned());
         }
 
         if let Some(ctx_size) = self.ctx_size {
-            cmd.arg("--ctx-size");
-            cmd.arg(Into::<u64>::into(&ctx_size).to_string());
+            argv.push("--ctx-size".to_owned());
+            argv.push(Into::<u64>::into(&ctx_size).to_string());
         }
 
         if let Some(flash_attn) = &self.flash_attn {
-            cmd.arg("--flash-attn");
-            cmd.arg(Into::<String>::into(flash_attn.clone()));
+            argv.push("--flash-attn".to_owned());
+            argv.push(Into::<String>::into(flash_attn.clone()));
         }
 
         // `--fit` is inert as soon as n_gpu_layers is set (common/fit.cpp aborts), so state that
         // explicitly instead of relying on a default that upstream may change.
         match (&self.fit, self.n_gpu_layers) {
             (Some(fit), _) => {
-                cmd.arg("--fit");
-                cmd.arg(Into::<String>::into(fit.clone()));
+                argv.push("--fit".to_owned());
+                argv.push(Into::<String>::into(fit.clone()));
             }
             (None, Some(_)) => {
-                cmd.arg("--fit");
-                cmd.arg("off");
+                argv.push("--fit".to_owned());
+                argv.push("off".to_owned());
             }
             (None, None) => {}
         }
 
         if let Some(batch_size) = self.batch_size {
-            cmd.arg("--batch-size");
-            cmd.arg(batch_size.to_string());
+            argv.push("--batch-size".to_owned());
+            argv.push(batch_size.to_string());
         }
 
         if let Some(ubatch_size) = self.ubatch_size {
-            cmd.arg("--ubatch-size");
-            cmd.arg(ubatch_size.to_string());
+            argv.push("--ubatch-size".to_owned());
+            argv.push(ubatch_size.to_string());
         }
 
         if let Some(cache_type_v) = &self.cache_type_v {
-            cmd.arg("--cache-type-v");
-            cmd.arg(cache_type_v);
+            argv.push("--cache-type-v".to_owned());
+            argv.push(cache_type_v.clone());
         }
 
         if let Some(cache_type_k) = &self.cache_type_k {
-            cmd.arg("--cache-type-k");
-            cmd.arg(cache_type_k);
+            argv.push("--cache-type-k".to_owned());
+            argv.push(cache_type_k.clone());
         }
 
-        cmd.arg("--cache-ram");
-        cmd.arg(self.cache_ram.unwrap_or(DEFAULT_CACHE_RAM_MIB).to_string());
+        argv.push("--cache-ram".to_owned());
+        argv.push(self.cache_ram.unwrap_or(DEFAULT_CACHE_RAM_MIB).to_string());
 
         if let Some(cache_reuse) = &self.cache_reuse {
-            cmd.arg("--cache-reuse");
-            cmd.arg(cache_reuse.to_string());
+            argv.push("--cache-reuse".to_owned());
+            argv.push(cache_reuse.to_string());
         }
 
         if let Some(spec_type) = &self.spec_type {
-            cmd.arg("--spec-type");
-            cmd.arg(spec_type);
+            argv.push("--spec-type".to_owned());
+            argv.push(spec_type.clone());
         }
 
-        if let Some(spec_draft_n_max) = &self.spec_draft_n_max {
-            cmd.arg("--spec-draft-n-max");
-            cmd.arg(spec_draft_n_max.to_string());
+        if let Some(spec_draft_n_max) = self.spec_draft_n_max {
+            argv.push("--spec-draft-n-max".to_owned());
+            argv.push(spec_draft_n_max.to_string());
         }
 
         if self.no_context_shift {
-            cmd.arg("--no-context-shift");
+            argv.push("--no-context-shift".to_owned());
         }
 
         if self.no_cont_batching {
-            cmd.arg("--no-cont-batching");
+            argv.push("--no-cont-batching".to_owned());
         }
 
         if let Some(min_p) = self.min_p {
-            cmd.arg("--min-p");
-            cmd.arg(format!("{min_p:.2}"));
+            argv.push("--min-p".to_owned());
+            argv.push(format!("{min_p:.2}"));
         }
 
         if let Some(temp) = self.temp {
-            cmd.arg("--temp");
-            cmd.arg(format!("{temp:.2}"));
+            argv.push("--temp".to_owned());
+            argv.push(format!("{temp:.2}"));
         }
 
         if let Some(repeat_penalty) = self.repeat_penalty {
-            cmd.arg("--repeat-penalty");
-            cmd.arg(format!("{repeat_penalty:.2}"));
+            argv.push("--repeat-penalty".to_owned());
+            argv.push(format!("{repeat_penalty:.2}"));
         }
 
         if let Some(presence_penalty) = self.presence_penalty {
-            cmd.arg("--presence-penalty");
-            cmd.arg(format!("{presence_penalty:.2}"));
+            argv.push("--presence-penalty".to_owned());
+            argv.push(format!("{presence_penalty:.2}"));
         }
 
         if let Some(seed) = self.seed {
-            cmd.arg("--seed");
-            cmd.arg(seed.to_string());
+            argv.push("--seed".to_owned());
+            argv.push(seed.to_string());
         }
 
         if let Some(top_k) = self.top_k {
-            cmd.arg("--top-k");
-            cmd.arg(top_k.to_string());
+            argv.push("--top-k".to_owned());
+            argv.push(top_k.to_string());
         }
 
         if let Some(top_p) = self.top_p {
-            cmd.arg("--top-p");
-            cmd.arg(format!("{top_p:.2}"));
+            argv.push("--top-p".to_owned());
+            argv.push(format!("{top_p:.2}"));
         }
 
         if let Some(reasoning) = &self.reasoning {
-            cmd.arg("--reasoning");
-            cmd.arg(Into::<String>::into(reasoning.clone()));
+            argv.push("--reasoning".to_owned());
+            argv.push(Into::<String>::into(reasoning.clone()));
         }
 
-        if let Some(reasoning_budget) = &self.reasoning_budget {
-            cmd.arg("--reasoning-budget");
-            cmd.arg(reasoning_budget.to_string());
+        if let Some(reasoning_budget) = self.reasoning_budget {
+            argv.push("--reasoning-budget".to_owned());
+            argv.push(reasoning_budget.to_string());
         }
 
-        if let Some(chat_template_kwargs) = &self.chat_template_kwargs {
-            cmd.arg("--chat-template-kwargs");
-            cmd.arg(chat_template_kwargs);
-        }
+        argv
+    }
 
-        /*
-        --reasoning-effort LEVEL                reasoning effort level given to the chat template: 'default' to keep
-                                        the template default,
-                                        or a level such as 'minimal', 'low', 'medium', 'high', 'xhigh' or
-                                        'max' (default: default)
-                                        (env: LLAMA_ARG_REASONING_EFFORT)
-        */
-        if let Some(reasoning_effort) = &self.reasoning_effort {
-            cmd.arg("--reasoning-effort");
-            cmd.arg(reasoning_effort);
+    fn apply(&self, cmd: &mut Command) {
+        for arg in self.argv_args() {
+            cmd.arg(arg);
         }
+    }
+}
+
+impl PartialEq for LlamaCppConfigArgs {
+    fn eq(&self, other: &Self) -> bool {
+        self.group_key() == other.group_key()
     }
 }
 
@@ -659,6 +655,74 @@ mod group_key_tests {
             mutate(&mut other);
             assert_ne!(base(), other, "a restart is required");
         }
+    }
+
+    /// The per-request fields must not leak into the spawn command line: the process must not
+    /// carry any agent's template kwargs / reasoning effort as its defaults
+    /// (KV-LOSS-FINDINGS C6a).
+    #[test]
+    fn per_request_fields_do_not_reach_the_process_argv() {
+        let mut args = base();
+        args.chat_template_kwargs = Some(r#"{"enable_thinking":false}"#.into());
+        args.reasoning_effort = Some("none".into());
+
+        let argv = args.argv_args();
+        assert!(
+            !argv.iter().any(|arg| arg == "--chat-template-kwargs"),
+            "argv must not carry --chat-template-kwargs: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg == "--reasoning-effort"),
+            "argv must not carry --reasoning-effort: {argv:?}"
+        );
+    }
+
+    /// The group-key canonicity invariant (E2), scoped to what D36 closed: two configurations
+    /// that share one process must produce the same spawn command line, modulo `--alias` /
+    /// `--api-key` and the seven sampling flags (`--temp`, `--top-k`, `--top-p`, `--min-p`,
+    /// `--repeat-penalty`, `--presence-penalty`, `--seed`). The sampling flags are the remaining
+    /// known gap of this family — per-request by design (D23) yet still baked in, same status as
+    /// the OPEN `cache_ram`/`fit` line in `docs/PLAN.md` (FINDINGS C6b): not decided.
+    #[test]
+    fn equal_group_keys_give_equal_argv_modulo_alias_and_key() {
+        let a = base();
+        let mut b = base();
+        b.alias = "agent-a-min".into();
+        b.api_key = Some("other".into());
+        b.temp = Some(0.2);
+        b.top_k = Some(64);
+        b.min_p = Some(0.05);
+        b.seed = Some(3);
+        b.chat_template_kwargs = Some(r#"{"enable_thinking":true}"#.into());
+        b.reasoning_effort = Some("high".into());
+
+        assert_eq!(a.group_key(), b.group_key(), "precondition: same identity");
+
+        const KNOWN_GAP_FLAGS: &[&str] = &[
+            "--temp",
+            "--top-k",
+            "--top-p",
+            "--min-p",
+            "--repeat-penalty",
+            "--presence-penalty",
+            "--seed",
+        ];
+        let strip = |argv: Vec<String>| {
+            let mut it = argv.into_iter();
+            let mut out = Vec::new();
+            while let Some(arg) = it.next() {
+                if arg == "--alias"
+                    || arg == "--api-key"
+                    || KNOWN_GAP_FLAGS.contains(&arg.as_str())
+                {
+                    it.next(); // drop the value
+                    continue;
+                }
+                out.push(arg);
+            }
+            out
+        };
+        assert_eq!(strip(a.argv_args()), strip(b.argv_args()));
     }
 
     #[test]

@@ -85,6 +85,16 @@ OPEN      P3.3 canonical model path — design §6/§8 say the config key hashes
           (identical strings today). The blob's file name and its manifest must use the same string
           or sweep rule 4 deletes every cache. Decide which string, in 3.3. §6, unreviewed-areas
           §20f
+OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
+          and a `fit`/`n_gpu_layers` default while the key hashes the `Option`s, and the seven
+          sampling flags (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`,
+          `--presence-penalty`, `--seed`) are per-request by design (D23) yet still baked into the
+          spawn. **Skipped on purpose, 2026-10-28** (FINDINGS §7: the group key ⊇ the hard
+          blob-compatibility set, so the key is never unsafely coarse, and no agent JSON in the
+          tree hits the divergence). **Not a safe decision** — if gratuitous reloads appear
+          between `cache_ram: null`/`4096` aliases, first-spawner contamination by sampling
+          defaults becomes visible, or the persistence key needs to be a canonical form of the
+          executed argv (with §20f), re-think it, before 3.3 at the latest
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 
@@ -166,6 +176,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D32 | **The current llama.cpp build identity comes from the binary that will be spawned** — `llama-server --version`, parsed to `b<build>-<commit>` (`llama_build_info()` form) — and an unreadable build **skips the `llama_build` sweep rule with a warning**, it never mass-deletes (P2.3) | measured on this machine: one checkout held git HEAD `184f65360`, a stamped `build/common/build-info.cpp` of 11783/339f3242c, and a binary reporting 10087/1f66c3ce1 — the source tree and the CMake stamp are not evidence about the *binary*, and it is the binary that writes and reads blobs. `--version` exits before any model or socket exists (44 ms measured). Fail-open on deletion: keeping one stale blob costs a disk slot, deleting every blob the sweep cannot match destroys the whole cache |
 | D33 | **The orphan reaping and the port wait run in `main` above the KV store open and the sweep** (P2.4, review F2) — not in `create_app` after them | an orphan from a signal-killed run no longer holds the `flock` (it died with its gateway), so the new instance legitimately owns the lock while the old child may still be writing to the directory — reaping first closes the window the §12 rule "never delete anything while a backend is running" exists to close. With no code yet writing blobs the order was harmless; from 2.4 onward it is not |
 | D35 | **The slot client speaks the verified wire, not the design's shorthand** (P2.5): `GET /slots` and `POST /slots/{id_slot}?action=save\|restore` with `filename` in the body — `id_slot` is a path parameter, and the token count field is `n_prompt_tokens`, not "n_past" | verified in `/data0/inference/llama.cpp` @ `184f65360` (`tools/server/server-context.cpp`): the route is `ctx_http.post("/slots/:id_slot", …)`, `action` comes from the query, the body's `filename` is required and checked by `fs_validate_filename`, and the slot JSON carries `n_prompt_tokens`. The client also has **no wall-clock timeout** (D20): a 16 GiB save can take minutes, and a client-side deadline would be exactly the failure the manifest-first protocol is built to absorb |
+| D36 | **`--chat-template-kwargs` and `--reasoning-effort` are no longer passed to the spawned `llama-server`** (KV-LOSS-FINDINGS C6a, 2026-10-28) — they are per-request payload defaults via `LlamaCppConfigArgs::request_defaults()` (D23), and every chat completion passes the one gateway point that injects them (`post_chat_completions_impl` is the single `apply_request_defaults` call site) | baking them into the process made the *first* spawner's values the per-key defaults for every later agent sharing the group key (llama.cpp merges request kwargs per key over the process defaults, `server-common.cpp`). No group key changes (both fields were already excluded); agent JSONs are untouched. The argv is now built by `argv_args()`, with a test pinning "equal `group_key()` ⇒ equal argv modulo `--alias`/`--api-key` **and the seven sampling flags**" — the sampling flags are the remaining gap of this family (OPEN line, FINDINGS C6b) |
 
 ---
 
