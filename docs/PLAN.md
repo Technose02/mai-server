@@ -72,12 +72,17 @@ DONE      P3.1 reviewed (deep review of `11290d7`): state transitions re-derived
           F2/F4 became §20a/§20c rewrites + 2 pinning tests; the review's two blind spots became
           the two OPEN lines below.
           Green: 85 lib (+1 ignored) + 11 bin + 31 integration, clippy 0 new, rustfmt clean
-NEXT      Phase 3.2: activation — in-process save+restore on a profile switch,
-          save→stop→start→restore on a model switch (design §9, first caller of the slot
-          client). Pre-decisions closed 2026-10-29: D40 (activation lock, latest-wins,
-          client-disconnect cancel) and D41 (canonical model path at agent load). Split into
-          five small commits (3.2a canonical path · 3.2b lock · 3.2c save_kv/restore_kv ·
-          3.2d §9 case table · 3.2e closeout) — plan in agentic-state/PROGRESS.md
+DONE P3.2a  canonical model path (D41): `load_agents` (`staticmodelconfig`) `fs::canonicalize`s
+          `model.model_path` once per agent, after the existing `is_file()` check — the config
+          key, the blob file name and the manifest all inherit the canonical string, satisfying
+          §6/§8 as written (unreviewed-areas §20f). Measured 2026-10-29: every agent JSON
+          carries an absolute `/model_data/...` path and `/model_data` is a real directory, so
+          configured == canonical for the whole tree today — canonicalization changes no keys.
+          Green: 97 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.2 (3.2b): the activation lock (D40) — one `tokio::sync::Mutex` for the
+          single LLM slot across `save → stop → start → wait_until_served → restore`,
+          latest-wins, `wait_until_served` exits on a re-target and on client disconnect,
+          no deadline (D20) — plan in agentic-state/PROGRESS.md
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

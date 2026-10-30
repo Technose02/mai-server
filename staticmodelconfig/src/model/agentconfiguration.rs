@@ -16,7 +16,7 @@ use crate::{Error, Result};
 use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tracing::warn;
+use tracing::{trace, warn};
 
 /// Identity of the weights. Any change here is a different process and a different KV cache.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -354,7 +354,7 @@ pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
     paths.sort();
 
     for path in paths {
-        let configuration = match AgentConfiguration::load_from_json_file(&path) {
+        let mut configuration = match AgentConfiguration::load_from_json_file(&path) {
             Ok(configuration) => configuration,
             Err(error) => {
                 warn!("skipping {}: {error}", path.display());
@@ -371,6 +371,32 @@ pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
             );
             continue;
         }
+        // D41: the config key, the blob file name and the manifest all hash the model path,
+        // and design §6/§8 require the *canonical* one — canonicalize once here, at load
+        // time, so every downstream identity inherits the same string.
+        let model_path = match std::fs::canonicalize(model_path) {
+            Ok(canonical) => {
+                if canonical.to_string_lossy() != configuration.model.model_path {
+                    trace!(
+                        "agent '{}': model path '{}' canonicalized to '{}'",
+                        configuration.agent,
+                        configuration.model.model_path,
+                        canonical.display()
+                    );
+                }
+                canonical
+            }
+            Err(error) => {
+                warn!(
+                    "skipping {}: model file '{}' no longer available: {error}",
+                    path.display(),
+                    configuration.model.model_path
+                );
+                continue;
+            }
+        };
+        configuration.model.model_path = model_path.to_string_lossy().into_owned();
+
         if let Some(mmproj) = &configuration.model.mmproj_path
             && !Path::new(mmproj).is_file()
         {
@@ -382,7 +408,7 @@ pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
             continue;
         }
 
-        let meta = match GgufMeta::read(model_path) {
+        let meta = match GgufMeta::read(&model_path) {
             Ok(meta) => meta,
             Err(error) => {
                 warn!(
@@ -418,6 +444,78 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, contents).unwrap();
         path
+    }
+
+    /// A minimal GGUF file the header reader accepts: magic, version, no tensors, two
+    /// metadata keys (the architecture and its context length).
+    fn write_minimal_gguf(path: &Path) {
+        let string = |s: &str| -> Vec<u8> {
+            let mut v = (s.len() as u64).to_le_bytes().to_vec();
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // no tensors
+        buf.extend_from_slice(&2u64.to_le_bytes()); // two metadata keys
+        buf.extend(string("general.architecture"));
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        buf.extend(string("test"));
+        buf.extend(string("test.context_length"));
+        buf.extend_from_slice(&10u32.to_le_bytes());
+        buf.extend_from_slice(&4096u64.to_le_bytes());
+        std::fs::write(path, buf).unwrap();
+    }
+
+    #[test]
+    fn load_agents_canonicalizes_the_model_path() {
+        // D41: a symlink spelling and a `..` spelling of the same weights both load as the
+        // canonical path, so the config key, the blob file name and the manifest all hash
+        // one string for the same file
+        let dir =
+            std::env::temp_dir().join(format!("mai-agentcfg-canonical-{}", std::process::id()));
+        let models = dir.join("canonical-models");
+        std::fs::create_dir_all(&models).unwrap();
+
+        let real = models.join("m.gguf");
+        write_minimal_gguf(&real);
+
+        let link = models.join("link.gguf");
+        if link.exists() {
+            std::fs::remove_file(&link).unwrap();
+        }
+        std::os::unix::fs::symlink("m.gguf", &link).unwrap();
+
+        std::fs::write(
+            dir.join("canonical-link.json"),
+            format!(
+                r#"{{ "agent": "canon-link", "model": {{ "model-path": "{}" }} }}"#,
+                link.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("canonical-dotted.json"),
+            format!(
+                r#"{{ "agent": "canon-dotted", "model": {{ "model-path": "{}" }} }}"#,
+                models.join("../canonical-models/m.gguf").display()
+            ),
+        )
+        .unwrap();
+
+        let (agents, _files) = load_agents(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&real)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        for name in ["canon-link", "canon-dotted"] {
+            let agent = agents
+                .iter()
+                .find(|a| a.configuration.agent == name)
+                .unwrap();
+            assert_eq!(agent.configuration.model.model_path, canonical, "'{name}'");
+        }
     }
 
     #[test]

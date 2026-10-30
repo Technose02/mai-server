@@ -201,6 +201,54 @@ mod kvcache_tests {
         kv_cache_config_key(model, 4096, "q8_0", "q8_0", "on")
     }
 
+    use inference_backends::{ContextSize, OnOffAutoValue};
+
+    fn args_with(
+        ctx: Option<ContextSize>,
+        k: Option<String>,
+        v: Option<String>,
+        fa: Option<OnOffAutoValue>,
+    ) -> LlamaCppConfigArgs {
+        LlamaCppConfigArgs {
+            alias: "test".into(),
+            api_key: None,
+            model_path: "/data0/models/m.gguf".into(),
+            mmproj_path: None,
+            model_draft: None,
+            prio: None,
+            n_gpu_layers: None,
+            jinja: false,
+            ctx_size: ctx,
+            load_mode: None,
+            no_warmup: false,
+            flash_attn: fa,
+            fit: None,
+            batch_size: None,
+            ubatch_size: None,
+            cache_type_v: v,
+            cache_type_k: k,
+            cache_ram: None,
+            cache_reuse: None,
+            spec_type: None,
+            spec_draft_n_max: None,
+            no_context_shift: false,
+            no_cont_batching: false,
+            min_p: None,
+            temp: None,
+            repeat_penalty: None,
+            presence_penalty: None,
+            seed: None,
+            top_k: None,
+            top_p: None,
+            chat_template_kwargs: None,
+            reasoning: None,
+            reasoning_budget: None,
+            embeddings: false,
+            no_cache_prompt: false,
+            reasoning_effort: None,
+        }
+    }
+
     #[test]
     fn the_config_key_is_fnv1a64_over_the_nul_joined_fields() {
         let model = "/data0/models/UD-IQ4_XS-00001-of-00003.gguf";
@@ -375,54 +423,6 @@ mod kvcache_tests {
 
     #[test]
     fn config_key_of_hashes_the_resolved_fields_exactly_like_kv_cache_config_key() {
-        use inference_backends::{ContextSize, OnOffAutoValue};
-
-        fn args_with(
-            ctx: Option<ContextSize>,
-            k: Option<String>,
-            v: Option<String>,
-            fa: Option<OnOffAutoValue>,
-        ) -> LlamaCppConfigArgs {
-            LlamaCppConfigArgs {
-                alias: "test".into(),
-                api_key: None,
-                model_path: "/data0/models/m.gguf".into(),
-                mmproj_path: None,
-                model_draft: None,
-                prio: None,
-                n_gpu_layers: None,
-                jinja: false,
-                ctx_size: ctx,
-                load_mode: None,
-                no_warmup: false,
-                flash_attn: fa,
-                fit: None,
-                batch_size: None,
-                ubatch_size: None,
-                cache_type_v: v,
-                cache_type_k: k,
-                cache_ram: None,
-                cache_reuse: None,
-                spec_type: None,
-                spec_draft_n_max: None,
-                no_context_shift: false,
-                no_cont_batching: false,
-                min_p: None,
-                temp: None,
-                repeat_penalty: None,
-                presence_penalty: None,
-                seed: None,
-                top_k: None,
-                top_p: None,
-                chat_template_kwargs: None,
-                reasoning: None,
-                reasoning_budget: None,
-                embeddings: false,
-                no_cache_prompt: false,
-                reasoning_effort: None,
-            }
-        }
-
         let full = args_with(
             Some(ContextSize::T262144),
             Some("q8_0".into()),
@@ -454,6 +454,38 @@ mod kvcache_tests {
             None,
         );
         assert_ne!(config_key_of(&no_flash_attn), config_key_of(&full));
+    }
+
+    #[test]
+    fn two_spellings_of_the_same_file_hash_to_the_same_config_key() {
+        // D41: `load_agents` (`staticmodelconfig`) canonicalizes `model_path` at load time, so
+        // a `..` spelling and a direct spelling converge on one string before it is hashed
+        let dir = std::env::temp_dir().join(format!("mai-kvkey-canonical-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let real = dir.join("m.gguf");
+        std::fs::write(&real, b"").unwrap();
+
+        let plain = std::fs::canonicalize(&real).unwrap();
+        let via_dots = std::fs::canonicalize(dir.join("sub/../m.gguf")).unwrap();
+        assert_eq!(plain, via_dots);
+
+        let make = |path: std::path::PathBuf| LlamaCppConfigArgs {
+            model_path: path.to_string_lossy().into_owned(),
+            ..args_with(
+                Some(ContextSize::T262144),
+                Some("q8_0".into()),
+                Some("q8_0".into()),
+                Some(OnOffAutoValue::On),
+            )
+        };
+        let a = make(plain);
+        let b = make(via_dots);
+        assert_eq!(config_key_of(&a), config_key_of(&b));
+        assert_eq!(
+            config_key_of(&a),
+            kv_cache_config_key(&a.model_path, 262144, "q8_0", "q8_0", "on")
+        );
     }
 
     #[test]
