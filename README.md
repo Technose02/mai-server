@@ -326,6 +326,9 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    (`GET /slots`, `POST /slots/{id_slot}?action=save|restore`, D35), and P3.1 the KV identity
    state in the model service — `current_profile`, `last_known_cfg` and the per-(profile,
    config key) dirty flags (a chat request marks its profile dirty; nothing clears the flag yet).
+   P3.1 also gained the C1b observation (D39): the slot is read after each served request and a
+   prefix that shrank — or a busy slot — is WARNed, so interleaving on the one slot is visible in
+   the log ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §21).
    What still does not exist: anything that *triggers* a save or a restore (phase 3.2 on)
    — the `/{profile}/…` routes reach the pipeline with the right profile, the directory exists,
    is locked and is swept, the state is recorded, the backend is *able* to save, and the client
