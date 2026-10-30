@@ -72,19 +72,14 @@ DONE      P3.1 reviewed (deep review of `11290d7`): state transitions re-derived
           F2/F4 became §20a/§20c rewrites + 2 pinning tests; the review's two blind spots became
           the two OPEN lines below.
           Green: 85 lib (+1 ignored) + 11 bin + 31 integration, clippy 0 new, rustfmt clean
-NEXT      Phase 3.2: activation — in-process save+restore on a profile switch, save→stop→
-          start→restore on a model switch (design §9, first caller of the slot client)
+NEXT      Phase 3.2: activation — in-process save+restore on a profile switch,
+          save→stop→start→restore on a model switch (design §9, first caller of the slot
+          client). Pre-decisions closed 2026-10-29: D40 (activation lock, latest-wins,
+          client-disconnect cancel) and D41 (canonical model path at agent load). Split into
+          five small commits (3.2a canonical path · 3.2b lock · 3.2c save_kv/restore_kv ·
+          3.2d §9 case table · 3.2e closeout) — plan in agentic-state/PROGRESS.md
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
-OPEN      P3.2 serialization — design §9's `save → stop → start → restore` runs in the concurrent
-          request path with no cross-request lock, while a differing start cancels the running
-          process. Needs a decision **before** 3.2 (one activation lock for the single LLM slot,
-          held across the wait, vs. a documented reason not to). §9, unreviewed-areas §20g
-OPEN      P3.3 canonical model path — design §6/§8 say the config key hashes the **canonical**
-          model path; `config_key_of` hashes the **configured** one because nothing canonicalizes
-          (identical strings today). The blob's file name and its manifest must use the same string
-          or sweep rule 4 deletes every cache. Decide which string, in 3.3. §6, unreviewed-areas
-          §20f
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
           and a `fit`/`n_gpu_layers` default while the key hashes the `Option`s, and the seven
           sampling flags (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`,
@@ -180,6 +175,8 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D37 | **`apply_request_defaults` merges client `chat_template_kwargs` over the agent's, per key** (KV-LOSS-FINDINGS C2, 2026-10-28) — the client's keys win, the agent's fill the rest; a client value that is not a JSON object is left alone | whole-object replacement dropped the agent's other keys for every request that sent *any* kwargs, so one client kwarg re-rendered the conversation (reasoning block emitted or not on every assistant turn) and broke the KV prefix at the first assistant message. Per-key is exactly llama.cpp's own merge semantics (`server-common.cpp`), so gateway and backend now agree |
 | D38 | **A switch between context-size variants of the same model is logged at WARN** (KV-LOSS-FINDINGS C5, 2026-10-28) — `"cache-invalidating switch: <alias> -> <alias> (ctx N -> M): … full reload, the slot's KV is lost"` in `ensure_requested_languagemodel_is_served`, logging only | `ctx_size` is in `group_key()`, so `X-max` → `X-large` is a kill + reload with total KV loss while the operator's mental model is "same model, different context" — and `/api/v1/models` publishes every ctx variant per agent, so an external client can trigger it with one click. The live log had already shown the operator typing model names mid-session; the cost of such a switch was invisible |
 | D39 | **C1b divergence visibility: `DefaultModelsService` observes `GET /slots` after every served chat request** (KV-LOSS-FINDINGS C1b, 2026-10-29) — it records the slot's `n_prompt_tokens` per `(profile, config key)` in `KvSlotState.last_n_prompt_tokens` and WARNs when (i) the slot was `is_processing` at request start (a second client queued on the one slot) or (ii) the tracked prefix **shrank** since the last observation (a divergence / `seq_rm` discarded it). The slot client is built only when persistence is enabled for the run (`slot_save_path: Some`, D30); an unavailable `GET /slots` skips the observation | one slot (`--parallel 1`) serves every profile and conversation, and until 3.2 nothing saves or restores — two interleaved conversations silently discard each other's KV prefix (C1, decided *accept until 3.2, and make the loss visible*). The observation is a pure function (`observe_slot`) over the slot-table entry, so the decision is unit-testable; `is_processing` is a **bool**, not a count |
+| D40 | **Activation is serialized by one lock for the single LLM slot, latest-wins, and cancels on client disconnect** (2026-10-29, operator decision) — the activation block of `ensure_requested_languagemodel_is_served` (`save → stop → start → wait_until_served → restore`, design §9) runs under one `tokio::sync::Mutex`; a later, differing start acquires the lock and cancels the in-flight activation (the wait loop already re-issues `start` every 500 ms and a differing queued config cancels the running process — `managed-process`); `wait_until_served` gains two exits: the state is `Running` a *different* configuration (the request was re-targeted by a newer one), or the client's HTTP request is cancelled (axum `cx.is_cancelled()`). No deadline — D20 | two concurrent requests for different models already fight today, each re-issuing its own start; inside a minutes-long 90 GB `save → stop → start → restore` "whose context is this" is undefined without serialization. Latest-wins (not first-wins) is what makes the lock safe: queueing *behind* a model load is the right semantics for a one-slot gateway, but a client that changes its mind must be able to retarget the slot, not be wedged behind the old activation. unreviewed-areas §20g |
+| D41 | **The canonical model path is `fs::canonicalize` of the configured one, applied once per agent at load time** (2026-10-29, operator decision) — `load_agents` (`staticmodelconfig`) canonicalizes `model.model_path` after the existing `is_file()` check; `LlamaCppConfigArgs.model_path`, `config_key_of`, the blob file name (3.2) and the manifest `model_path` (3.3) all inherit the canonical string, so the §6/§8 "canonical path" wording is satisfied as written | `config_key_of` hashes the configured string while §6/§8 say canonical (unreviewed-areas §20f); a *split* — file name and manifest hashing different strings for the same file — makes sweep rule 4 delete every cache at the first restart. Measured 2026-10-29: every agent JSON carries an absolute `/model_data/...` path, `/model_data` is a real directory (no symlink), so configured == canonical for the whole tree today — canonicalization changes no keys and adds no failure mode (the `is_file()` check already rejects missing files) |
 
 ---
 

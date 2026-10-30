@@ -229,16 +229,14 @@ ensure_served(profile, model_alias):
 * `current_profile` and `last_known_cfg` live next to the process state in `DefaultModelsService`
   (mutex/RwLock). `last_known_cfg` is needed because after a stop the state no longer carries it.
 * A profile switch with an unchanged config performs **no restart** — that is the whole point.
-* **The algorithm as written is not safe against two concurrent requests, and 3.2 must decide how
-  to serialize it** (open): the gateway serves requests concurrently, there is no cross-request
-  lock on this path, and a start request whose config differs cancels the running process
-  (`managed-process`), so two requests wanting different models already fight over the one slot —
-  each wait loop re-issuing its start every 500 ms. Inside a `save → stop → start → restore`
-  sequence that lasts minutes that fight is undefined: which profile the restored context belongs
-  to, and what `current_profile` ends up naming. The intended shape is one activation lock for the
-  single LLM slot, held across `wait_until_served` (queueing behind a load is the correct semantics
-  for a one-slot gateway, and D20 rules out a deadline on that wait). Until that decision is taken
-  this pseudocode describes one request at a time. `docs/unreviewed-areas.md` §20g.
+* **Activation is serialized by one lock for the single LLM slot (D40, decided 2026-10-29):**
+  the whole `save → stop → start → wait_until_served → restore` block runs under one
+  `tokio::sync::Mutex`, **latest-wins** — a later, differing start acquires the lock and cancels
+  the in-flight activation (the wait loop re-issues `start` every 500 ms and a differing queued
+  config cancels the running process, `managed-process`), and `wait_until_served` gains two
+  exits: the state is `Running` a *different* configuration, or the client's HTTP request is
+  cancelled (axum `cx.is_cancelled()`). No deadline (D20). The pseudocode above describes one
+  request at a time; the lock is what makes it so. `docs/unreviewed-areas.md` §20g.
 
 ## 10. CLI and environment
 

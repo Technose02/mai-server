@@ -332,7 +332,9 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    What still does not exist: anything that *triggers* a save or a restore (phase 3.2 on)
    — the `/{profile}/…` routes reach the pipeline with the right profile, the directory exists,
    is locked and is swept, the state is recorded, the backend is *able* to save, and the client
-   is *able* to ask it to.
+   is *able* to ask it to. The two pre-decisions are closed (D40: activation lock, latest-wins,
+   client-disconnect cancel; D41: canonical model path at agent load); P3.2 is split into five
+   small commits.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

@@ -162,12 +162,12 @@ unless the step is about loading a model on purpose.
   registry; the identity is built client-side and lives in llama.cpp's `g_stream_sessions`; the UI's
   replay offset is per conversation id in `localStorage`. Evidence: `unreviewed-areas.md` §16b.
   Ask before touching it.
-* **Before 3.2, two decisions (ask, do not assume):** (1) nothing serializes the §9 activation
-  (`save → stop → start → restore`) across concurrent requests, while a differing start cancels the
-  running process — proposed: one activation lock for the single LLM slot, held across
-  `wait_until_served` (`unreviewed-areas.md` §20g); (2) the config key hashes the **configured**
-  `model_path` while design §6/§8 say **canonical** — file name and manifest must hash the same
-  string or sweep rule 4 deletes every cache (`unreviewed-areas.md` §20f).
+* **3.2's two pre-decisions are closed (2026-10-29):** D40 (one activation lock for the single
+  LLM slot, **latest-wins**, `wait_until_served` cancels on client disconnect and on a re-target
+  to a different running configuration — no deadline, D20) and D41 (the canonical model path is
+  `fs::canonicalize` of the configured one, applied once per agent in `load_agents`). 3.2 is split
+  into five small commits (3.2a canonical path · 3.2b lock · 3.2c `save_kv`/`restore_kv` · 3.2d the
+  §9 case table · 3.2e closeout) — the plan is in `agentic-state/PROGRESS.md`.
 * **No toolchain pin (open since the P2 review's F1, still not decided):** there is no
   `rust-toolchain.toml`, so `rustfmt`'s opinion of the tree changes with every `rustup update` —
   which is how `AGENTS.md` §2 accumulated a stale diff count (§ 2). Pinning the toolchain, and

@@ -495,9 +495,9 @@ is a real directory, not a symlink), so the difference is invisible. What must n
 and the `config_key` in its manifest (3.3, hashed from the manifest's `model_path`) have to
 come from the same string, because sweep rule 4 deletes a blob whose file-name key disagrees with
 its manifest (`kv_cache_store.rs::evaluate_blob`, rule 4) — a split would silently destroy every
-blob written, at the first restart after 3.3. Open decision for 3.3 (PLAN, asked of the operator):
-either define the gateway's canonical model path as *the configured string* (§6/§8 wording
-amended, nothing to implement), or canonicalize once per agent at load time (never per request).
+blob written, at the first restart after 3.3. **Decided 2026-10-29 (D41):** canonicalize once
+per agent at load time (`load_agents`, after the existing `is_file()` check); the config key,
+the blob file name and the manifest all inherit the canonical string. Landed in P3 step 3.2a.
 
 **g. Nothing serializes the activation path — the §9 hole 3.2 must decide.** `ensure_requested…`
 is called per request and carries no cross-request lock, and a start request whose config differs
@@ -507,10 +507,12 @@ requests wanting different models already fight today: each `wait_until_served` 
 start every 500 ms. For 3.1 (state only) the worst case is a `current_profile` naming the loser
 of that fight. For 3.2 the same interleaving lands inside a `save → stop → start → restore`
 sequence that takes minutes for a 90 GB model: whose context the restore wrote, and which profile
-`current_profile` ends up naming, is not defined. Open decision for 3.2 (PLAN, asked of the
-operator): one activation lock for the single LLM slot, held across the wait — queueing behind a
-model load is the correct semantics for a one-slot gateway, and D20 already forbids putting a
-deadline on that wait — or a documented reason why not.
+`current_profile` ends up naming, is not defined. **Decided 2026-10-29 (D40):** one activation
+lock for the single LLM slot, **latest-wins** (a later differing start acquires the lock and
+cancels the in-flight activation — the loop already re-issues `start` every 500 ms and a
+differing queued config cancels the running process), with two new exits in
+`wait_until_served`: the state is `Running` a *different* configuration, or the client's HTTP
+request is cancelled (axum `cx.is_cancelled()`). No deadline (D20). Landed in P3 step 3.2b.
 
 *(Not a finding, recorded so it stays consistent with the rest of the tree: `kv_state.lock()
 .unwrap()` follows the house style — 17 plain lock-unwraps, zero `PoisonError` handling
