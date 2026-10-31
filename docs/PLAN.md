@@ -90,7 +90,22 @@ DONE P3.2b  the activation lock (D40): one `tokio::sync::Mutex` in `DefaultModel
           layer passes the never-firing signal and the disconnect exit is wired at the port
           level, unit-tested (unreviewed-areas §20h).
           Green: 100 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.2 (3.2c): `save_kv` / `restore_kv` against the 2.5 slot client, unwired —
+DONE P3.2c  `save_kv` / `restore_kv` on `DefaultModelsService` against the 2.5 slot client
+          (unwired — the §9 case table that calls them is 3.2d): no-op branches (persistence
+          off, no profile, clean slot, below `min_tokens`, `GET /slots` unavailable, no
+          blob), a successful save clears the dirty flag, a failed save keeps it, a failed
+          restore proceeds empty. 10 tests against a controllable stub slot server.
+          Green: 109 lib (+1 ignored) + 11 bin + 31 integration
+DONE P3.2d  the §9 case table in `ensure_requested_languagemodel_is_served`, under the 3.2b
+          activation lock: a matching configuration does `save_kv(current_profile, cfg)` →
+          `restore_kv(profile, cfg)` **without a restart** (a profile-only switch is a save +
+          restore, never a reload); a switch does `save_kv(current_profile, last_known_cfg)`
+          **before** the stop → `wait_until_served` → `restore_kv(profile, wanted)` →
+          `current_profile = Some(profile)`. 7 new tests cover the table (mock controller +
+          stub slot server).
+          Green: 117 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.2e (closeout): all four gates green (counts grown) and the manual swift15
+          scenario (design §17) run once by the operator (AGENTS.md §1: ≥ 40 GiB available) —
           plan in agentic-state/PROGRESS.md
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b

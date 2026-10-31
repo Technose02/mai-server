@@ -328,13 +328,15 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    config key) dirty flags (a chat request marks its profile dirty; nothing clears the flag yet).
    P3.1 also gained the C1b observation (D39): the slot is read after each served request and a
    prefix that shrank — or a busy slot — is WARNed, so interleaving on the one slot is visible in
-   the log ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §21).
-   What still does not exist: anything that *triggers* a save or a restore (phase 3.2 on)
-   — the `/{profile}/…` routes reach the pipeline with the right profile, the directory exists,
-   is locked and is swept, the state is recorded, the backend is *able* to save, and the client
-   is *able* to ask it to. The two pre-decisions are closed (D40: activation lock, latest-wins,
-   client-disconnect cancel; D41: canonical model path at agent load); P3.2 is split into five
-   small commits.
+   the log ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §21). P3.2a-d landed: the
+   canonical model path (D41), the activation lock (D40: latest-wins, client-disconnect cancel),
+   `save_kv` / `restore_kv` on the slot client, and the §9 case table wired into
+   `ensure_requested_languagemodel_is_served` — a matching configuration does a save + restore
+   of the profile's blob **without a restart**, a switch saves the running configuration
+   *before* the stop and restores after the wait.
+   What still does not exist: the manifest write protocol (3.3), budget eviction (3.4), the
+   `/stop` save (3.5) and the shutdown hook (4.1); the phase-3 closeout (3.2e, the manual
+   swift15 scenario) is the operator's.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

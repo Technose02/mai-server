@@ -489,8 +489,19 @@ the 40 GiB band at implementation time.)
 > configuration is served again) and the per-`(profile, config key)` dirty flags (set when a
 > chat request is forwarded to the slot; cleared on a successful save — that is 3.2). The §6 key
 > of a resolved configuration is `config_key_of(&LlamaCppConfigArgs)` in `domain::model::kvcache`.
-> **State only: nothing saves or restores yet** — 3.2 is the first caller of the 2.5 slot client
-> and implements the §9 case table.
+> **3.2d wired the first save/restore callers** — the §9 case table below.
+>
+> **Status: 3.2a-3.2d done.** 3.2a: the canonical model path at agent load (D41). 3.2b: the
+> activation lock (D40) — one `tokio::sync::Mutex` for the single LLM slot, latest-wins,
+> `wait_until_served` bails on a re-targeted configuration or a cancelled client request (no
+> deadline, D20). 3.2c: `save_kv` / `restore_kv` on the 2.5 slot client (every no-op branch,
+> the dirty-flag clear on success, failure keeps state). **3.2d: the §9 case table is wired
+> into `ensure_requested_languagemodel_is_served`, under the 3.2b lock** — a matching
+> configuration does `save_kv(current_profile, cfg)` → `restore_kv(profile, cfg)` **without a
+> restart** (a profile-only switch is a save + restore, never a reload); a switch does
+> `save_kv(current_profile, last_known_cfg)` **before** the stop → `wait_until_served` →
+> `restore_kv(profile, wanted)` → `current_profile = Some(profile)`. 3.2e (the closeout — the
+> manual swift15 scenario) is the operator's.
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state

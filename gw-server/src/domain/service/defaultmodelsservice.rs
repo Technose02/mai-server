@@ -18,8 +18,8 @@ use std::{
 use tracing::{error, info, trace, warn};
 
 /// The KV-cache identity state of the single LLM slot (design §9, §13), kept next to the
-/// process state. **3.1 records it only** — nothing saves or restores yet (that is 3.2, which
-/// reads these to decide):
+/// process state. **3.2d acts on it**: the §9 case table in
+/// `ensure_requested_languagemodel_is_served` reads these to save/restore:
 ///
 /// * `current_profile` — the profile whose context the running slot holds (`None` until the
 ///   first served request records one).
@@ -82,14 +82,11 @@ pub struct DefaultModelsService {
     kv_slot_client: Option<Arc<KvSlotClient>>,
     /// whether KV-cache persistence is enabled for this run (`slot_save_path: Some`, D30):
     /// `false` makes `save_kv`/`restore_kv` no-ops (3.2c)
-    #[allow(dead_code)] // wired into the request path in 3.2d
     kv_persistence_enabled: bool,
     /// the canonical KV-cache directory (D30): `restore_kv` only hands a blob to the backend
     /// when this directory actually contains it (3.2c)
-    #[allow(dead_code)] // wired into the request path in 3.2d
     kv_store_dir: Option<PathBuf>,
     /// contexts shorter than this many tokens are never persisted (`KvCacheConfig.min_tokens`)
-    #[allow(dead_code)] // wired into the request path in 3.2d
     kv_min_tokens: usize,
     /// the activation lock for the single LLM slot (D40): switch detection, the wait for the
     /// wanted configuration and the KV-state update run under it, so concurrent requests for
@@ -244,8 +241,8 @@ impl DefaultModelsService {
         }
     }
 
-    /// Saves the slot's KV blob for `(profile, cfg)` (design §9, phase 3.2c — **unwired**:
-    /// nothing calls this yet, that is 3.2d). A no-op when persistence is disabled for this
+    /// Saves the slot's KV blob for `(profile, cfg)` (design §9, phase 3.2c; called from the
+    /// §9 case table in 3.2d). A no-op when persistence is disabled for this
     /// run (D30), `profile` is `None`, the `(profile, config key)` dirty flag is not set
     /// (a clean slot is never written — the main protection against SSD wear), or the slot
     /// holds fewer than `min_tokens` tokens. The slot table is read with `GET /slots` right
@@ -253,7 +250,6 @@ impl DefaultModelsService {
     /// `slot_file_name(stem, key)` in the backend's save directory, `id_slot` always 0.
     /// No wall-clock timeouts (D20): the client has none. On success the dirty flag is
     /// cleared; on failure the request is unaffected and the previous blob state is kept.
-    #[allow(dead_code)] // called from the §9 case table in 3.2d
     async fn save_kv(&self, profile: Option<Profile>, cfg: &Arc<LlamaCppConfigArgs>) {
         if !self.kv_persistence_enabled {
             trace!("kv-save: persistence disabled for this run - no-op");
@@ -327,12 +323,11 @@ impl DefaultModelsService {
     }
 
     /// Restores the blob `<stem>__<key>.slot` into slot 0 for `(profile, cfg)` (design §9,
-    /// phase 3.2c — **unwired**: nothing calls this yet, that is 3.2d). A no-op when
+    /// phase 3.2c; called from the §9 case table in 3.2d). A no-op when
     /// persistence is disabled for this run (D30) or the canonical directory holds no blob
     /// for this `(profile, config key)` — a first-use profile simply proceeds with an empty
     /// slot. A failed `POST /slots/0?action=restore` is logged and the request proceeds
     /// empty. `id_slot` is always 0. No wall-clock timeouts (D20): the client has none.
-    #[allow(dead_code)] // called from the §9 case table in 3.2d
     async fn restore_kv(&self, profile: Profile, cfg: &Arc<LlamaCppConfigArgs>) {
         if !self.kv_persistence_enabled {
             trace!("kv-restore: persistence disabled for this run - no-op");
@@ -403,10 +398,11 @@ impl ModelsServiceInPort for DefaultModelsService {
         requested_model: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
-        // phase 3 (3.1): the request's profile and the configuration it resolves to drive the
+        // phase 3: the request's profile and the configuration it resolves to drive the
         // KV-cache identity state — `current_profile`, `last_known_cfg` and the per-(profile,
-        // config key) dirty flags (design §9, §13). No saving or restoring happens here yet
-        // (that is 3.2); no request behaviour changes.
+        // config key) dirty flags (design §9, §13). 3.2d: the §9 case table — the matching
+        // configuration does a save + restore of the profile's blob (no restart), a switch
+        // saves the running configuration *before* the stop and restores after the wait.
         let wanted_cfg = self
             .model_loader
             .get_model_configuration(requested_model)
@@ -423,52 +419,91 @@ impl ModelsServiceInPort for DefaultModelsService {
         {
             let _activation = self.activation_lock.lock().await;
 
-            // a model switch is about to stop the running backend, after which the process state
-            // no longer carries its configuration — remember it (design §9: the pre-stop save of
-            // 3.2 needs it). A matching configuration changes nothing.
+            // design §9 case table, under the one activation lock (D40):
             let state = self
                 .llamacpp_languagemodel_controller
                 .get_llamacpp_state()
                 .await;
+
             if let LlamaCppProcessState::Running(running) = &state
-                && running.args_handle.group_key() != wanted_cfg.group_key()
+                && *running.args_handle == *wanted_cfg
             {
-                let mut kv_state = self.kv_state.lock().unwrap();
-                kv_state.remember_config(running.args_handle.clone());
-                trace!(
-                    "kv-state: model switch away from '{}' - remembering the running configuration",
-                    running.args_handle.alias
-                );
-                // ctx-size variants of the same model are different processes: this switch is a
-                // kill + reload with the slot's KV lost, while the operator's mental model is
-                // "same model, different context" (KV-LOSS-FINDINGS C5) — say so.
-                if let Some((old_ctx, new_ctx)) =
-                    ctx_variant_switch(&running.args_handle, &wanted_cfg)
-                {
-                    warn!(
-                        "cache-invalidating switch: '{}' -> '{}' (ctx {old_ctx} -> {new_ctx}): same model, different context size - full reload, the slot's KV is lost",
-                        running.args_handle.alias, wanted_cfg.alias
-                    );
+                // The wanted configuration is already running — a profile-only switch
+                // performs no restart (the whole point of the design).
+                let (current_profile, same_profile) = {
+                    let kv_state = self.kv_state.lock().unwrap();
+                    (
+                        kv_state.current_profile,
+                        kv_state.current_profile == Some(profile),
+                    )
+                };
+                if !same_profile {
+                    // save the outgoing profile's context, then install the requested one
+                    self.save_kv(current_profile, &running.args_handle).await;
+                    self.restore_kv(profile, &running.args_handle).await;
+                    self.kv_state.lock().unwrap().set_current_profile(profile);
                 }
-            }
+            } else {
+                // a model switch is about to stop the running backend, after which the
+                // process state no longer carries its configuration — remember it (design
+                // §9: the pre-stop save needs it). A matching configuration changes nothing.
+                if let LlamaCppProcessState::Running(running) = &state
+                    && running.args_handle.group_key() != wanted_cfg.group_key()
+                {
+                    let mut kv_state = self.kv_state.lock().unwrap();
+                    kv_state.remember_config(running.args_handle.clone());
+                    trace!(
+                        "kv-state: model switch away from '{}' - remembering the running configuration",
+                        running.args_handle.alias
+                    );
+                    // ctx-size variants of the same model are different processes: this switch
+                    // is a kill + reload with the slot's KV lost, while the operator's mental
+                    // model is "same model, different context" (KV-LOSS-FINDINGS C5) — say so.
+                    if let Some((old_ctx, new_ctx)) =
+                        ctx_variant_switch(&running.args_handle, &wanted_cfg)
+                    {
+                        warn!(
+                            "cache-invalidating switch: '{}' -> '{}' (ctx {old_ctx} -> {new_ctx}): same model, different context size - full reload, the slot's KV is lost",
+                            running.args_handle.alias, wanted_cfg.alias
+                        );
+                    }
+                }
 
-            trace!("ensuring profile '{profile}' serves '{requested_model}'");
-            self.wait_until_served(
-                &self.llamacpp_languagemodel_controller,
-                "languagemodel",
-                requested_model,
-                cancel,
-            )
-            .await?;
+                // the pre-stop save (design §9): the running profile's context is written
+                // *before* the stop inside the wait, using the configuration the process
+                // state no longer carries
+                let (save_profile, save_cfg) = {
+                    let kv_state = self.kv_state.lock().unwrap();
+                    (kv_state.current_profile, kv_state.last_known_cfg.clone())
+                };
+                if let (Some(save_profile), Some(save_cfg)) = (save_profile, save_cfg) {
+                    self.save_kv(Some(save_profile), &save_cfg).await;
+                }
 
-            {
+                trace!("ensuring profile '{profile}' serves '{requested_model}'");
+                self.wait_until_served(
+                    &self.llamacpp_languagemodel_controller,
+                    "languagemodel",
+                    requested_model,
+                    cancel,
+                )
+                .await?;
+
+                // the wanted configuration is served — install the requested profile's context
+                self.restore_kv(profile, &wanted_cfg).await;
+
                 let mut kv_state = self.kv_state.lock().unwrap();
                 kv_state.set_current_profile(profile);
                 kv_state.forget_config();
-                // a chat request is about to be forwarded to the slot (the caller only forwards on
-                // Ok) — the profile's context for this configuration is dirty from now on (§13)
-                kv_state.mark_dirty(profile, &config_key);
             }
+
+            // a chat request is about to be forwarded to the slot (the caller only forwards
+            // on Ok) — the profile's context for this configuration is dirty from now on
+            // (§13)
+            self.kv_state
+                .lock()
+                .unwrap()
+                .mark_dirty(profile, &config_key);
         }
 
         // C1b (2026-10-29): make KV loss on the one slot visible. The slot table as of *now*
@@ -2007,6 +2042,350 @@ mod kv_state_tests {
         assert_eq!(
             posts[0].1,
             format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key))
+        );
+    }
+
+    // --- 3.2d: the §9 case table in `ensure_requested_languagemodel_is_served` -----
+
+    /// A controllable stub backend: the slot table serves `tokens` prompt tokens and
+    /// save/restore fail on demand. Returns the backend plus the failure flags and the
+    /// recorded POSTs (in arrival order).
+    fn controllable_stub(
+        tokens: u64,
+    ) -> (
+        StubSlotBackend,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) {
+        let fail_save = Arc::new(AtomicBool::new(false));
+        let fail_restore = Arc::new(AtomicBool::new(false));
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            StubSlotBackend {
+                slot: Arc::new(std::sync::Mutex::new(SlotInfo {
+                    id: 0,
+                    is_processing: false,
+                    n_prompt_tokens: tokens,
+                })),
+                fail_save: fail_save.clone(),
+                fail_restore: fail_restore.clone(),
+                posts: posts.clone(),
+            },
+            fail_save,
+            fail_restore,
+            posts,
+        )
+    }
+
+    /// A persisted service with both `cfg_a` and `cfg_b` resolvable and `initial` as the
+    /// LLM state — the common setup of the §9 case-table tests.
+    fn persisted_switch_service(
+        port: u16,
+        store_dir: PathBuf,
+        min_tokens: usize,
+        initial: impl FnOnce(&Arc<LlamaCppConfigArgs>) -> LlamaCppProcessState,
+    ) -> (
+        DefaultModelsService,
+        Arc<std::sync::Mutex<KvSlotState>>,
+        Arc<LlamaCppConfigArgs>,
+        Arc<LlamaCppConfigArgs>,
+        PathBuf,
+    ) {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let cfg_b = test_args("modelB", "/m/b.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(initial(&cfg_a))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([
+                ("modelA".to_owned(), cfg_a.clone()),
+                ("modelB".to_owned(), cfg_b.clone()),
+            ]),
+        });
+        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        (
+            build_persisted_service(
+                llm,
+                emb,
+                loader,
+                kv.clone(),
+                client,
+                store_dir.clone(),
+                min_tokens,
+            ),
+            kv,
+            cfg_a,
+            cfg_b,
+            store_dir,
+        )
+    }
+
+    /// §9 case 1, `current_profile == Some(profile)`: the wanted configuration is running
+    /// and the slot already holds this profile's context — no save, no restore, no start.
+    #[tokio::test]
+    async fn a_matching_config_on_the_same_profile_performs_no_kv_actions() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _cfg_b, _dir) =
+            persisted_switch_service(port, temp_store_dir("case1a"), 2048, |cfg| {
+                LlamaCppProcessState::Running(run_config(cfg))
+            });
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+        kv.lock().unwrap().current_profile = Some(default);
+
+        service
+            .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
+            .await
+            .unwrap();
+
+        assert!(posts.lock().unwrap().is_empty(), "no save, no restore");
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(
+            kv.dirty.get(&(default, config_key_of(&cfg_a))),
+            Some(&true),
+            "the forwarded request keeps the flag dirty"
+        );
+    }
+
+    /// §9 case 1, `current_profile != profile`: the profile-only switch saves the outgoing
+    /// profile's blob and restores the requested one's — no restart (the whole point).
+    #[tokio::test]
+    async fn a_matching_config_on_another_profile_saves_then_restores() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _cfg_b, dir) =
+            persisted_switch_service(port, temp_store_dir("case1b"), 2048, |cfg| {
+                LlamaCppProcessState::Running(run_config(cfg))
+            });
+        let key = config_key_of(&cfg_a);
+        let slot1 = profile("slot-1");
+        // the outgoing profile's context is dirty and savable; the requested one's blob
+        // exists from an earlier save
+        kv.lock().unwrap().mark_dirty(profile("default"), &key);
+        kv.lock().unwrap().current_profile = Some(profile("default"));
+        std::fs::write(dir.join(slot_file_name("p1", &key)), b"blob").unwrap();
+
+        service
+            .ensure_requested_languagemodel_is_served(slot1, "modelA", &no_cancel())
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2, "save then restore");
+        assert_eq!(posts[0].0, "save");
+        assert_eq!(
+            posts[0].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key))
+        );
+        assert_eq!(posts[1].0, "restore");
+        assert_eq!(
+            posts[1].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p1", &key))
+        );
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(
+            kv.dirty.get(&(profile("default"), key.clone())),
+            Some(&false),
+            "cleared by the successful save"
+        );
+        assert_eq!(
+            kv.dirty.get(&(slot1, key)),
+            Some(&true),
+            "the new profile is dirty"
+        );
+    }
+
+    /// §9 case 1 with no recorded profile: the save is a no-op (nothing to save for) and
+    /// only the requested profile's blob is restored.
+    #[tokio::test]
+    async fn a_matching_config_with_no_current_profile_restores_only() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _cfg_b, dir) =
+            persisted_switch_service(port, temp_store_dir("case1c"), 2048, |cfg| {
+                LlamaCppProcessState::Running(run_config(cfg))
+            });
+        let key = config_key_of(&cfg_a);
+        let default = profile("default");
+        kv.lock().unwrap().mark_dirty(default, &key);
+        // current_profile is None: the save must be a no-op
+        std::fs::write(dir.join(slot_file_name("p0", &key)), b"blob").unwrap();
+
+        service
+            .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "the restore only");
+        assert_eq!(posts[0].0, "restore");
+        assert_eq!(
+            posts[0].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key))
+        );
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(kv.dirty.get(&(default, key)), Some(&true));
+    }
+
+    /// §9 case 2, a switch: the running configuration is saved *before* the stop (the
+    /// recorded POST order proves it — the start lands in between), then the requested
+    /// profile's blob is restored after the wait.
+    #[tokio::test]
+    async fn a_switch_saves_the_running_config_before_the_stop() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, cfg_b, dir) =
+            persisted_switch_service(port, temp_store_dir("case2a"), 2048, |cfg| {
+                LlamaCppProcessState::Running(run_config(cfg))
+            });
+        let key_a = config_key_of(&cfg_a);
+        let key_b = config_key_of(&cfg_b);
+        let slot1 = profile("slot-1");
+        kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
+        kv.lock().unwrap().current_profile = Some(profile("default"));
+        std::fs::write(dir.join(slot_file_name("p1", &key_b)), b"blob").unwrap();
+
+        service
+            .ensure_requested_languagemodel_is_served(slot1, "modelB", &no_cancel())
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2, "pre-stop save then post-wait restore");
+        assert_eq!(posts[0].0, "save");
+        assert_eq!(
+            posts[0].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key_a))
+        );
+        assert_eq!(posts[1].0, "restore");
+        assert_eq!(
+            posts[1].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p1", &key_b))
+        );
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(
+            kv.last_known_cfg, None,
+            "served again - the state carries it"
+        );
+        assert_eq!(
+            kv.dirty.get(&(profile("default"), key_a)),
+            Some(&false),
+            "cleared by the pre-stop save"
+        );
+        assert_eq!(kv.dirty.get(&(slot1, key_b)), Some(&true));
+    }
+
+    /// §9 case 2, nothing running and no recorded profile: the save is a no-op, the
+    /// restore has no blob — a cold start proceeds empty.
+    #[tokio::test]
+    async fn a_switch_with_nothing_running_restores_only() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _cfg_b, _dir) =
+            persisted_switch_service(port, temp_store_dir("case2b"), 2048, |_| {
+                LlamaCppProcessState::Stopped
+            });
+        let default = profile("default");
+
+        service
+            .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
+            .await
+            .unwrap();
+
+        assert!(
+            posts.lock().unwrap().is_empty(),
+            "no save, no blob to restore"
+        );
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(kv.dirty.get(&(default, config_key_of(&cfg_a))), Some(&true));
+    }
+
+    /// §9 case 2 with the pre-stop save gated: the slot holds fewer than `min_tokens`
+    /// tokens, so the save is skipped (the flag survives) while the restore still runs.
+    #[tokio::test]
+    async fn a_switch_skips_the_pre_stop_save_below_min_tokens() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(1000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, cfg_b, dir) =
+            persisted_switch_service(port, temp_store_dir("case2c"), 2048, |cfg| {
+                LlamaCppProcessState::Running(run_config(cfg))
+            });
+        let key_a = config_key_of(&cfg_a);
+        let key_b = config_key_of(&cfg_b);
+        let slot1 = profile("slot-1");
+        kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
+        kv.lock().unwrap().current_profile = Some(profile("default"));
+        std::fs::write(dir.join(slot_file_name("p1", &key_b)), b"blob").unwrap();
+
+        service
+            .ensure_requested_languagemodel_is_served(slot1, "modelB", &no_cancel())
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "the save was gated, the restore ran");
+        assert_eq!(posts[0].0, "restore");
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(profile("default"), key_a)),
+            Some(&true),
+            "skipped, not cleared"
+        );
+    }
+
+    /// §9 case 2 with a failing pre-stop save: the flag is kept (3.2c) and the switch
+    /// still completes — the save is best-effort, the request is unaffected (design §3.4).
+    #[tokio::test]
+    async fn a_failed_pre_stop_save_keeps_the_flag_and_the_switch_completes() {
+        let (stub, fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        fail_save.store(true, Ordering::SeqCst);
+        let (service, kv, cfg_a, cfg_b, dir) =
+            persisted_switch_service(port, temp_store_dir("case2d"), 2048, |cfg| {
+                LlamaCppProcessState::Running(run_config(cfg))
+            });
+        let key_a = config_key_of(&cfg_a);
+        let key_b = config_key_of(&cfg_b);
+        let slot1 = profile("slot-1");
+        kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
+        kv.lock().unwrap().current_profile = Some(profile("default"));
+        std::fs::write(dir.join(slot_file_name("p1", &key_b)), b"blob").unwrap();
+
+        service
+            .ensure_requested_languagemodel_is_served(slot1, "modelB", &no_cancel())
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(
+            posts.len(),
+            2,
+            "the save was attempted, the restore still ran"
+        );
+        assert_eq!(posts[0].0, "save");
+        assert_eq!(posts[1].0, "restore");
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(
+            kv.dirty.get(&(profile("default"), key_a)),
+            Some(&true),
+            "kept on failure"
         );
     }
 }
