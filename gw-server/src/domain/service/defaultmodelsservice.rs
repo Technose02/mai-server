@@ -1,4 +1,4 @@
-use crate::domain::model::config_key_of;
+use crate::domain::model::{config_key_of, slot_file_name};
 use crate::domain::ports::{
     LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, RequestCancel,
 };
@@ -11,6 +11,7 @@ use inference_backends::{
 use staticmodelconfig::{ContextSizeAwareAlias, ModelList};
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -79,6 +80,17 @@ pub struct DefaultModelsService {
     /// the slot client for `GET /slots` (C1b observation, 3.2 save/restore) — `None` when
     /// persistence is off for this run (`slot_save_path: None`, D30)
     kv_slot_client: Option<Arc<KvSlotClient>>,
+    /// whether KV-cache persistence is enabled for this run (`slot_save_path: Some`, D30):
+    /// `false` makes `save_kv`/`restore_kv` no-ops (3.2c)
+    #[allow(dead_code)] // wired into the request path in 3.2d
+    kv_persistence_enabled: bool,
+    /// the canonical KV-cache directory (D30): `restore_kv` only hands a blob to the backend
+    /// when this directory actually contains it (3.2c)
+    #[allow(dead_code)] // wired into the request path in 3.2d
+    kv_store_dir: Option<PathBuf>,
+    /// contexts shorter than this many tokens are never persisted (`KvCacheConfig.min_tokens`)
+    #[allow(dead_code)] // wired into the request path in 3.2d
+    kv_min_tokens: usize,
     /// the activation lock for the single LLM slot (D40): switch detection, the wait for the
     /// wanted configuration and the KV-state update run under it, so concurrent requests for
     /// different models serialize on the one slot instead of cancelling each other's loads
@@ -95,6 +107,9 @@ impl DefaultModelsService {
         threads_batch: i8,
         environment_args: HashMap<String, String>,
         kv_slot_client: Option<Arc<KvSlotClient>>,
+        kv_persistence_enabled: bool,
+        kv_store_dir: Option<PathBuf>,
+        kv_min_tokens: usize,
     ) -> Arc<dyn ModelsServiceInPort> {
         Arc::new(Self {
             llamacpp_languagemodel_controller,
@@ -107,6 +122,9 @@ impl DefaultModelsService {
             cached_model_list: OnceLock::new(),
             kv_state: Arc::new(std::sync::Mutex::new(KvSlotState::default())),
             kv_slot_client,
+            kv_persistence_enabled,
+            kv_store_dir,
+            kv_min_tokens,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -223,6 +241,132 @@ impl DefaultModelsService {
             controller.start_llamacpp_process(wanted).await;
             issued_start = true;
             tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    /// Saves the slot's KV blob for `(profile, cfg)` (design §9, phase 3.2c — **unwired**:
+    /// nothing calls this yet, that is 3.2d). A no-op when persistence is disabled for this
+    /// run (D30), `profile` is `None`, the `(profile, config key)` dirty flag is not set
+    /// (a clean slot is never written — the main protection against SSD wear), or the slot
+    /// holds fewer than `min_tokens` tokens. The slot table is read with `GET /slots` right
+    /// before deciding; an unavailable endpoint skips the save (log once, §15). The blob is
+    /// `slot_file_name(stem, key)` in the backend's save directory, `id_slot` always 0.
+    /// No wall-clock timeouts (D20): the client has none. On success the dirty flag is
+    /// cleared; on failure the request is unaffected and the previous blob state is kept.
+    #[allow(dead_code)] // called from the §9 case table in 3.2d
+    async fn save_kv(&self, profile: Option<Profile>, cfg: &Arc<LlamaCppConfigArgs>) {
+        if !self.kv_persistence_enabled {
+            trace!("kv-save: persistence disabled for this run - no-op");
+            return;
+        }
+        let Some(profile) = profile else {
+            trace!("kv-save: no profile to save for - no-op");
+            return;
+        };
+        let Some(client) = &self.kv_slot_client else {
+            // `enabled` implies the client exists (D30) — defensive no-op either way
+            trace!("kv-save: no slot client - no-op");
+            return;
+        };
+        let config_key = config_key_of(cfg);
+        {
+            let kv_state = self.kv_state.lock().unwrap();
+            if !kv_state
+                .dirty
+                .get(&(profile, config_key.clone()))
+                .copied()
+                .unwrap_or(false)
+            {
+                // a clean slot is never written (§13)
+                trace!("kv-save: ('{profile}', {config_key}) is not dirty - no-op");
+                return;
+            }
+        }
+        // the slot table as of *now* decides the min-tokens gate (§15)
+        let slots = match client.get_slots().await {
+            Ok(slots) => slots,
+            Err(error) => {
+                warn!(
+                    "kv-save: GET /slots unavailable ({error}) - skipping the save for ('{profile}', {config_key})"
+                );
+                return;
+            }
+        };
+        let Some(slot) = slots.iter().find(|s| s.id == 0) else {
+            warn!(
+                "kv-save: no slot 0 in the slot table - skipping the save for ('{profile}', {config_key})"
+            );
+            return;
+        };
+        if slot.n_prompt_tokens < self.kv_min_tokens as u64 {
+            trace!(
+                "kv-save: slot 0 holds {} tokens (< {} min) for ('{profile}', {config_key}) - not persisted",
+                slot.n_prompt_tokens, self.kv_min_tokens
+            );
+            return;
+        }
+        let filename = slot_file_name(profile.file_stem(), &config_key);
+        match client.save(0, &filename).await {
+            Ok(result) => {
+                self.kv_state
+                    .lock()
+                    .unwrap()
+                    .dirty
+                    .insert((profile, config_key.clone()), false);
+                info!(
+                    "kv-save: wrote {} tokens ({} bytes) to '{filename}' for ('{profile}', {config_key}) - the dirty flag is cleared",
+                    result.n_tokens, result.n_bytes
+                );
+            }
+            Err(error) => {
+                warn!(
+                    "kv-save: save of '{filename}' failed ({error}) - the request is unaffected, the previous blob state is kept"
+                );
+            }
+        }
+    }
+
+    /// Restores the blob `<stem>__<key>.slot` into slot 0 for `(profile, cfg)` (design §9,
+    /// phase 3.2c — **unwired**: nothing calls this yet, that is 3.2d). A no-op when
+    /// persistence is disabled for this run (D30) or the canonical directory holds no blob
+    /// for this `(profile, config key)` — a first-use profile simply proceeds with an empty
+    /// slot. A failed `POST /slots/0?action=restore` is logged and the request proceeds
+    /// empty. `id_slot` is always 0. No wall-clock timeouts (D20): the client has none.
+    #[allow(dead_code)] // called from the §9 case table in 3.2d
+    async fn restore_kv(&self, profile: Profile, cfg: &Arc<LlamaCppConfigArgs>) {
+        if !self.kv_persistence_enabled {
+            trace!("kv-restore: persistence disabled for this run - no-op");
+            return;
+        }
+        let Some(client) = &self.kv_slot_client else {
+            // `enabled` implies the client exists (D30) — defensive no-op either way
+            trace!("kv-restore: no slot client - no-op");
+            return;
+        };
+        let Some(store_dir) = &self.kv_store_dir else {
+            trace!("kv-restore: no store directory - no-op");
+            return;
+        };
+        let config_key = config_key_of(cfg);
+        let filename = slot_file_name(profile.file_stem(), &config_key);
+        if !store_dir.join(&filename).is_file() {
+            trace!(
+                "kv-restore: no blob '{filename}' for ('{profile}', {config_key}) - proceeding with an empty slot"
+            );
+            return;
+        }
+        match client.restore(0, &filename).await {
+            Ok(result) => {
+                info!(
+                    "kv-restore: restored {} tokens ({} bytes) from '{filename}' for ('{profile}', {config_key})",
+                    result.n_tokens, result.n_bytes
+                );
+            }
+            Err(error) => {
+                warn!(
+                    "kv-restore: restore of '{filename}' failed ({error}) - proceeding with an empty slot"
+                );
+            }
         }
     }
 }
@@ -674,6 +818,40 @@ mod kv_state_tests {
             cached_model_list: OnceLock::new(),
             kv_state: kv,
             kv_slot_client,
+            // persistence off: the C1b observation uses the client directly, and 3.2c's
+            // `save_kv`/`restore_kv` no-op on this flag
+            kv_persistence_enabled: false,
+            kv_store_dir: None,
+            kv_min_tokens: 2048,
+            activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// 3.2c: a service with persistence **enabled** (D30): the slot client, the canonical
+    /// store directory the blobs live in and the min-tokens gate.
+    fn build_persisted_service(
+        llm: Arc<TestController>,
+        emb: Arc<TestController>,
+        loader: Arc<TestLoader>,
+        kv: Arc<std::sync::Mutex<KvSlotState>>,
+        kv_slot_client: Arc<KvSlotClient>,
+        kv_store_dir: PathBuf,
+        kv_min_tokens: usize,
+    ) -> DefaultModelsService {
+        DefaultModelsService {
+            llamacpp_languagemodel_controller: llm,
+            llamacpp_embeddingmodel_controller: emb,
+            model_loader: loader,
+            parallel: 1,
+            threads: 1,
+            threads_batch: 1,
+            environment_args: Arc::new(HashMap::new()),
+            cached_model_list: OnceLock::new(),
+            kv_state: kv,
+            kv_slot_client: Some(kv_slot_client),
+            kv_persistence_enabled: true,
+            kv_store_dir: Some(kv_store_dir),
+            kv_min_tokens,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -1325,5 +1503,510 @@ mod kv_state_tests {
             "no observation was made"
         );
         assert_eq!(kv.current_profile, Some(profile("default")));
+    }
+
+    // --- 3.2c `save_kv` / `restore_kv`: the controllable stub slot server ------------
+
+    /// 3.2c: a controllable stub of the llama-server slot endpoints on a random localhost
+    /// port (the 2.5 `127.0.0.1:0` pattern): `GET /slots` serves one controllable slot, and
+    /// `POST /slots/0?action=save|restore` answers 200 with the canned upstream payloads —
+    /// 400 while the matching `fail_*` flag is set. Every POST is recorded with its body.
+    struct StubSlotBackend {
+        slot: Arc<std::sync::Mutex<SlotInfo>>,
+        fail_save: Arc<AtomicBool>,
+        fail_restore: Arc<AtomicBool>,
+        /// `(action, body)` for every POST in arrival order
+        posts: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl Clone for StubSlotBackend {
+        fn clone(&self) -> Self {
+            Self {
+                slot: self.slot.clone(),
+                fail_save: self.fail_save.clone(),
+                fail_restore: self.fail_restore.clone(),
+                posts: self.posts.clone(),
+            }
+        }
+    }
+
+    async fn spawn_stub_slot_server(backend: StubSlotBackend) -> u16 {
+        async fn stub_get_slots(
+            axum::extract::State(backend): axum::extract::State<StubSlotBackend>,
+        ) -> axum::response::Json<serde_json::Value> {
+            let slot = backend.slot.lock().unwrap().clone();
+            axum::response::Json(serde_json::json!([
+                { "id": slot.id, "is_processing": slot.is_processing, "n_prompt_tokens": slot.n_prompt_tokens }
+            ]))
+        }
+
+        async fn stub_action(
+            axum::extract::State(backend): axum::extract::State<StubSlotBackend>,
+            axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+            body: axum::body::Bytes,
+        ) -> axum::response::Response {
+            let action = query.get("action").cloned().unwrap_or_default();
+            backend
+                .posts
+                .lock()
+                .unwrap()
+                .push((action.clone(), String::from_utf8_lossy(&body).into_owned()));
+            let (status, payload) = match (action.as_str(), backend.slot.lock().unwrap().id) {
+                ("save", 0) if !backend.fail_save.load(Ordering::SeqCst) => (
+                    200,
+                    r#"{"id_slot": 0, "filename": "", "n_saved": 1000, "n_written": 4096, "timings": {"save_ms": 1.0}}"#,
+                ),
+                ("restore", 0) if !backend.fail_restore.load(Ordering::SeqCst) => (
+                    200,
+                    r#"{"id_slot": 0, "filename": "", "n_restored": 1000, "n_read": 4096, "timings": {"restore_ms": 1.0}}"#,
+                ),
+                _ => (
+                    400,
+                    r#"{"code": 400, "message": "stub failure", "type": "bad_request"}"#,
+                ),
+            };
+            let mut response = axum::response::Response::new(axum::body::Body::from(payload));
+            *response.status_mut() = axum::http::StatusCode::try_from(status).unwrap();
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            response
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slot server");
+        let port = listener.local_addr().expect("stub addr").port();
+        tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route("/slots", axum::routing::get(stub_get_slots))
+                .route("/slots/{id}", axum::routing::post(stub_action))
+                .with_state(backend);
+            axum::serve(listener, app).await.expect("stub slot server");
+        });
+        port
+    }
+
+    /// A fresh canonical store directory for one test (empty by construction).
+    fn temp_store_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mai-kvsavelore-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A persisted service wired to the controllable stub, with `cfg_a` running and the
+    /// `(profile, cfg_a)` dirty flag **not** set — the common setup of the 3.2c tests.
+    /// Returns the store directory the service was built with, so a test can place a
+    /// blob in it.
+    fn persisted_stub_service(
+        port: u16,
+        store_dir: PathBuf,
+        min_tokens: usize,
+    ) -> (
+        DefaultModelsService,
+        Arc<std::sync::Mutex<KvSlotState>>,
+        Arc<LlamaCppConfigArgs>,
+        PathBuf,
+    ) {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        (
+            build_persisted_service(
+                llm,
+                emb,
+                loader,
+                kv.clone(),
+                client,
+                store_dir.clone(),
+                min_tokens,
+            ),
+            kv,
+            cfg_a,
+            store_dir,
+        )
+    }
+
+    /// 3.2c no-op: persistence disabled for this run — no HTTP, the dirty flag survives.
+    #[tokio::test]
+    async fn save_kv_is_a_no_op_when_persistence_is_disabled() {
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub,
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
+        .await;
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        // enabled = false, like `build_service` for every pre-3.2c test
+        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let service = build_service(llm, emb, loader, kv.clone(), Some(client));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert!(
+            service
+                .kv_slot_client
+                .as_ref()
+                .unwrap()
+                .get_slots()
+                .await
+                .is_ok()
+        ); // the stub is live — the no-op was the flag, not the wire
+        // no save was attempted and the dirty flag survived
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.dirty.get(&(default, config_key_of(&cfg_a))), Some(&true));
+    }
+
+    /// 3.2c no-op: `profile` is `None` — nothing to save for, no HTTP.
+    #[tokio::test]
+    async fn save_kv_is_a_no_op_without_a_profile() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, _kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("nop"), 2048);
+
+        service.save_kv(None, &cfg_a).await;
+
+        assert!(posts.lock().unwrap().is_empty());
+    }
+
+    /// 3.2c no-op: the `(profile, key)` dirty flag is not set — a clean slot is never
+    /// written (§13), and the decision happens before any HTTP.
+    #[tokio::test]
+    async fn save_kv_is_a_no_op_on_a_clean_slot() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("clean"), 2048);
+        let default = profile("default");
+        // the flag starts `false` — no `mark_dirty` this time
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert!(posts.lock().unwrap().is_empty());
+        assert!(kv.lock().unwrap().dirty.is_empty());
+    }
+
+    /// 3.2c no-op: the slot holds fewer than `min_tokens` tokens — `GET /slots` was made
+    /// (the gate needs it) but no save was attempted.
+    #[tokio::test]
+    async fn save_kv_is_a_no_op_below_min_tokens() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 1000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("min"), 2048);
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert!(
+            posts.lock().unwrap().is_empty(),
+            "the GET decided it, not a save"
+        );
+        assert_eq!(
+            kv.lock()
+                .unwrap()
+                .dirty
+                .get(&(default, config_key_of(&cfg_a))),
+            Some(&true),
+            "still dirty - the next, larger context is still savable"
+        );
+    }
+
+    /// 3.2c no-op: `GET /slots` is unavailable — the save is skipped (log once, §15) and
+    /// the dirty flag survives for a later attempt.
+    #[tokio::test]
+    async fn save_kv_skips_when_the_slots_endpoint_is_unavailable() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        // port 1: nothing listens there
+        let client = KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig));
+        let service = build_persisted_service(
+            llm,
+            emb,
+            loader,
+            kv.clone(),
+            client,
+            temp_store_dir("unavail"),
+            2048,
+        );
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert_eq!(
+            kv.lock()
+                .unwrap()
+                .dirty
+                .get(&(default, config_key_of(&cfg_a))),
+            Some(&true),
+            "skipped, not cleared"
+        );
+    }
+
+    /// 3.2c success: the save POSTs the right blob name to slot 0 and clears the dirty flag.
+    #[tokio::test]
+    async fn a_successful_save_posts_the_blob_name_and_clears_the_dirty_flag() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("ok"), 2048);
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let key = config_key_of(&cfg_a);
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "save");
+        assert_eq!(
+            posts[0].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key))
+        );
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&false),
+            "cleared on success"
+        );
+    }
+
+    /// 3.2c failure: a failed save keeps the dirty flag (and the previous blob state) —
+    /// the request is unaffected.
+    #[tokio::test]
+    async fn a_failed_save_keeps_the_dirty_flag() {
+        let fail_save = Arc::new(AtomicBool::new(true));
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: fail_save.clone(),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("fail"), 2048);
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "the save was attempted");
+        assert_eq!(
+            kv.lock()
+                .unwrap()
+                .dirty
+                .get(&(default, config_key_of(&cfg_a))),
+            Some(&true),
+            "kept on failure"
+        );
+    }
+
+    /// 3.2c no-op: no blob in the canonical directory — a first-use profile proceeds with
+    /// an empty slot, no HTTP.
+    #[tokio::test]
+    async fn restore_kv_is_a_no_op_without_a_blob() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, _kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("noblob"), 2048);
+
+        service.restore_kv(profile("default"), &cfg_a).await;
+
+        assert!(posts.lock().unwrap().is_empty());
+    }
+
+    /// 3.2c: a failed restore is logged and the request proceeds empty — the method
+    /// returns and changes no state.
+    #[tokio::test]
+    async fn a_failed_restore_proceeds_with_an_empty_slot() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(true)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, dir) = persisted_stub_service(port, temp_store_dir("failr"), 2048);
+        let default = profile("default");
+        // the blob exists, so the restore is attempted — and fails
+        let key = config_key_of(&cfg_a);
+        std::fs::write(dir.join(slot_file_name("p0", &key)), b"blob").unwrap();
+        // and pre-set some state the failed restore must not touch
+        kv.lock().unwrap().mark_dirty(default, &key);
+
+        service.restore_kv(default, &cfg_a).await;
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "the restore was attempted");
+        assert_eq!(posts[0].0, "restore");
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&true),
+            "a failed restore changes no state"
+        );
+    }
+
+    /// 3.2c success: a present blob is restored into slot 0.
+    #[tokio::test]
+    async fn a_present_blob_is_restored() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, _kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("restored"), 2048);
+        let key = config_key_of(&cfg_a);
+        std::fs::write(dir.join(slot_file_name("p0", &key)), b"blob").unwrap();
+
+        service.restore_kv(profile("default"), &cfg_a).await;
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "restore");
+        assert_eq!(
+            posts[0].1,
+            format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key))
+        );
     }
 }

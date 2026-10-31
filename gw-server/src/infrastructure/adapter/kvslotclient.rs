@@ -1,6 +1,8 @@
 //! The **slot client**: a minimal HTTP client for llama.cpp's slot endpoints (design §16,
-//! phase 2.5). Phase 3 will use it to save and restore a profile's KV blob through the spawned
-//! LLM backend; until then it is inert — built, tested, and not wired into any service.
+//! phase 2.5). Phase 3 uses it to save and restore a profile's KV blob through the spawned
+//! LLM backend: as of 3.2c `DefaultModelsService::save_kv` / `restore_kv` are built on it
+//! (still unwired into the request path — that is 3.2d). The client itself is unit-tested
+//! against a local stub server.
 //!
 //! # Wire shape (verified against the installed source)
 //!

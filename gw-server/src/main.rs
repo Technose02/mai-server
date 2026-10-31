@@ -759,6 +759,11 @@ async fn create_app(
         kv_startup.slot_save_path.is_some().then(|| {
             KvSlotClient::create_adapter(backend_config.llm_port, security_config.clone())
         }),
+        // 3.2c: the persistence facts `save_kv`/`restore_kv` need (D30) — the canonical
+        // directory the blobs live in and the min-tokens gate from the startup policy
+        kv_startup.slot_save_path.is_some(),
+        kv_startup.slot_save_path.clone().map(PathBuf::from),
+        kv_startup.config.min_tokens,
     );
 
     if run_options.skip_default_embedding_startup {
