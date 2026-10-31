@@ -104,9 +104,10 @@ DONE P3.2d  the §9 case table in `ensure_requested_languagemodel_is_served`, un
           `current_profile = Some(profile)`. 7 new tests cover the table (mock controller +
           stub slot server).
           Green: 117 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.2e (closeout): all four gates green (counts grown) and the manual swift15
-          scenario (design §17) run once by the operator (AGENTS.md §1: ≥ 40 GiB available) —
-          plan in agentic-state/PROGRESS.md
+NEXT      Phase 3.2e (closeout): all four gates green 2026-10-30 (117 lib +1 ignored /
+          11 bin / 31 integration); the manual swift15 scenario (design §17) is run
+          **once, by the operator** (AGENTS.md §1: ≥ 40 GiB available, spare backend ports)
+          — plan in agentic-state/PROGRESS.md
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

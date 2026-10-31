@@ -335,8 +335,8 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    of the profile's blob **without a restart**, a switch saves the running configuration
    *before* the stop and restores after the wait.
    What still does not exist: the manifest write protocol (3.3), budget eviction (3.4), the
-   `/stop` save (3.5) and the shutdown hook (4.1); the phase-3 closeout (3.2e, the manual
-   swift15 scenario) is the operator's.
+   `/stop` save (3.5) and the shutdown hook (4.1); the phase-3 closeout (3.2e) is gates-green
+   (2026-10-30) with the manual swift15 scenario pending with the operator.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

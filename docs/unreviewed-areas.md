@@ -420,11 +420,15 @@ is a **path** parameter, `action` a query parameter — and the body must carry 
 `n_prompt_tokens_processed` and `n_prompt_tokens_cache`; there is no `n_past` field. The client
 is written to the verified wire, and the design's status blocks now say so.
 
-**c. The slot client is inert by design.** `kvslotclient` is built, unit-tested (against a local
-stub server speaking the verified shapes) and exported, but nothing in phase 2 calls it — the
-first caller is phase 3's save/restore orchestration. It has **no wall-clock timeouts** (D20):
+**c. The slot client is inert by design — until 3.2, which landed.** `kvslotclient` is built,
+unit-tested (against a local stub server speaking the verified shapes) and exported; the first
+callers landed in P3 3.2c (`save_kv`/`restore_kv`) and 3.2d (the §9 case table in
+`ensure_requested_languagemodel_is_served`). It has **no wall-clock timeouts** (D20):
 a 16 GiB save can take minutes, and a client-side deadline would kill exactly the writes the
-manifest-first protocol is built to make crash-safe.
+manifest-first protocol is built to make crash-safe. **Not yet verified live**: the save/restore
+trigger has only been exercised against the stub slot server — the manual swift15 scenario of
+the 3.2e closeout (design §17) is the first live evidence and is the operator's (2026-10-30:
+gates green, 117 lib +1 ignored / 11 bin / 31 integration; scenario pending).
 
 **d. Save/restore responses are field-pair collapsed in the client.** Upstream answers save with
 `n_saved`/`n_written` and restore with `n_restored`/`n_read`; `SlotActionResult` maps both pairs
