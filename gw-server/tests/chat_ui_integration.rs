@@ -14,7 +14,7 @@ use futures::StreamExt;
 use gw_server::application;
 use gw_server::domain::ports::{
     ModelManagerServiceInPort, ModelsServiceInPort, OpenAiClientOutPort,
-    OpenAiRequestForwardPServiceInPort, StableDiffusionServiceInPort,
+    OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
 };
 use gw_server::infrastructure::adapter::LocalLlamaCppClientAdapter;
 use gw_server::model::{ApplicationConfig, SecurityConfig};
@@ -176,6 +176,7 @@ impl ModelsServiceInPort for MockModelsService {
         &self,
         profile: gw_server::domain::profile::Profile,
         default_model_alias: &str,
+        _cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         self.ensure_any_calls
             .lock()
@@ -191,6 +192,7 @@ impl ModelsServiceInPort for MockModelsService {
         &self,
         profile: gw_server::domain::profile::Profile,
         requested_model_variant: &str,
+        _cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         self.ensure_llm_calls
             .lock()
@@ -205,6 +207,7 @@ impl ModelsServiceInPort for MockModelsService {
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,
+        _cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         self.ensure_embedding_calls
             .lock()

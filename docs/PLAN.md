@@ -79,10 +79,19 @@ DONE P3.2a  canonical model path (D41): `load_agents` (`staticmodelconfig`) `fs:
           carries an absolute `/model_data/...` path and `/model_data` is a real directory, so
           configured == canonical for the whole tree today — canonicalization changes no keys.
           Green: 97 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.2 (3.2b): the activation lock (D40) — one `tokio::sync::Mutex` for the
-          single LLM slot across `save → stop → start → wait_until_served → restore`,
-          latest-wins, `wait_until_served` exits on a re-target and on client disconnect,
-          no deadline (D20) — plan in agentic-state/PROGRESS.md
+DONE P3.2b  the activation lock (D40): one `tokio::sync::Mutex` in `DefaultModelsService` for
+          the single LLM slot — switch detection, `wait_until_served` and the KV-state update
+          run under it, so concurrent requests for different models serialize on the one slot
+          (latest-wins). `wait_until_served` gained the two D40 exits: the state is `Running`
+          a *different* configuration (re-targeted — it bails, no fight), and the client's
+          request was cancelled (a new `RequestCancel` port parameter, threaded from the axum
+          handlers; no deadline, D20). axum 0.8.x exposes no observable client cancellation
+          (no `cx.is_cancelled()`; the body stream is consumed before the wait) — the HTTP
+          layer passes the never-firing signal and the disconnect exit is wired at the port
+          level, unit-tested (unreviewed-areas §20h).
+          Green: 100 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.2 (3.2c): `save_kv` / `restore_kv` against the 2.5 slot client, unwired —
+          plan in agentic-state/PROGRESS.md
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

@@ -512,7 +512,23 @@ lock for the single LLM slot, **latest-wins** (a later differing start acquires 
 cancels the in-flight activation — the loop already re-issues `start` every 500 ms and a
 differing queued config cancels the running process), with two new exits in
 `wait_until_served`: the state is `Running` a *different* configuration, or the client's HTTP
-request is cancelled (axum `cx.is_cancelled()`). No deadline (D20). Landed in P3 step 3.2b.
+request is cancelled (axum `cx.is_cancelled()`). No deadline (D20). Landed in P3 step 3.2b —
+with one correction, recorded as §20h below.
+
+**h. axum 0.8.x has no observable client cancellation — the D40 disconnect exit is wired at
+the port level, not the HTTP layer.** D40's wording assumes a `cx.is_cancelled()`-style check
+in the handler. Verified against the vendored source (axum 0.8.8/0.8.9 + axum-core 0.5.6):
+`axum_core::body::Body` has no `is_canceled`, no clone, and no cancel API anywhere in the
+crate; the request's body stream is fully consumed by `read_request_head_and_body` *before*
+the activation wait, and a drained stream returns `None` (not an error) when the connection
+is later dropped — a post-body-read disconnect is not observable from the handler. So the
+`RequestCancel` parameter (the D40 "CancellationToken-style" seam) is threaded from the
+axum handlers with the never-firing `NeverCancelled`, and the disconnect exit is exercised
+by the service's unit tests (`a_cancelled_request_aborts_the_wait` with a flip-able
+`AtomicCancel`). Consequence is bounded: a vanished client's load runs to completion and the
+lock is released (same cost as pre-D40); the re-target exit still lets the next request take
+the slot without a fight. A future axum version (or a raw-connection hook) can supply the
+real signal by changing only `openairouter.rs::request_cancel()` — the domain is ready.
 
 *(Not a finding, recorded so it stays consistent with the rest of the tree: `kv_state.lock()
 .unwrap()` follows the house style — 17 plain lock-unwraps, zero `PoisonError` handling

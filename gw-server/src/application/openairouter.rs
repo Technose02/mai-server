@@ -1,11 +1,14 @@
 use crate::{
-    domain::profile::Profile,
     application::{
         middleware::{check_auth, check_bearer},
         model::{
             apply_request_defaults, normalize_chat_completions_payload,
             normalize_embeddings_payload, read_request_head_and_body,
         },
+    },
+    domain::{
+        ports::{NeverCancelled, RequestCancel},
+        profile::Profile,
     },
     model::ApplicationConfig,
     model::SecurityConfig,
@@ -22,6 +25,17 @@ use futures_util::stream;
 use staticmodelconfig::ModelList;
 use std::{collections::HashMap, sync::Arc};
 use tracing::{error, info, trace, warn};
+
+/// D40: the client-request cancellation signal for one HTTP request. axum 0.8.x exposes no
+/// observable client cancellation (verified in the vendored source: `axum_core::body::Body`
+/// has no `is_canceled` / `cx.is_cancelled()`, and the body stream is fully consumed before
+/// the activation wait, so a dropped connection is not observable from the handler) — the
+/// signal is the never-firing one, and the disconnect exit is wired at the port level and
+/// exercised by the service's unit tests. A future axum version (or a raw-connection hook)
+/// can supply the real signal without touching the domain (docs/unreviewed-areas.md §20h).
+fn request_cancel() -> Arc<dyn RequestCancel> {
+    Arc::new(NeverCancelled)
+}
 
 /// state shared by the chat-ui routes
 #[derive(Clone)]
@@ -299,6 +313,7 @@ async fn chat_ui_document_for(
     state: ChatUiState,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
+    let cancel = request_cancel();
     if !state.config.skip_chatui_model_ensure() {
         let default_model_alias = state
             .config
@@ -307,7 +322,7 @@ async fn chat_ui_document_for(
         state
             .config
             .models_service()
-            .ensure_any_languagemodel_is_served(profile, &default_model_alias)
+            .ensure_any_languagemodel_is_served(profile, &default_model_alias, &cancel)
             .await
             // 503 (not 500) so the ui treats it as "still starting" and retries
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -492,6 +507,7 @@ async fn post_chat_completions_impl(
     // too - `X-Conversation-Id` opts into upstream resumable streams and must not
     // be lost, and the uri `/model` & `/stop` commands keep working.
     let (client_headers, request_body) = read_request_head_and_body(request).await?;
+    let cancel = request_cancel();
 
     let default_model_alias = application_config
         .models_service()
@@ -583,7 +599,7 @@ async fn post_chat_completions_impl(
 
     application_config
         .models_service()
-        .ensure_requested_languagemodel_is_served(profile, &requested_model)
+        .ensure_requested_languagemodel_is_served(profile, &requested_model, &cancel)
         .await
         .map_err(|_| {
             error!("error serving requested model '{requested_model}'");
@@ -615,6 +631,7 @@ async fn post_embeddings_impl(
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     let (client_headers, request_body) = read_request_head_and_body(request).await?;
+    let cancel = request_cancel();
 
     let default_model_alias = application_config
         .models_service()
@@ -630,7 +647,7 @@ async fn post_embeddings_impl(
 
     application_config
         .models_service()
-        .ensure_requested_embeddingmodel_is_served(&requested_model)
+        .ensure_requested_embeddingmodel_is_served(&requested_model, &cancel)
         .await
         .map_err(|_| {
             error!("error serving requested embedding model '{requested_model}'");

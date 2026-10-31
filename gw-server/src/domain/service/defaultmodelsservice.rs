@@ -1,5 +1,7 @@
 use crate::domain::model::config_key_of;
-use crate::domain::ports::{LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort};
+use crate::domain::ports::{
+    LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, RequestCancel,
+};
 use crate::domain::profile::Profile;
 use crate::infrastructure::adapter::{KvSlotClient, SlotInfo};
 use async_trait::async_trait;
@@ -77,6 +79,10 @@ pub struct DefaultModelsService {
     /// the slot client for `GET /slots` (C1b observation, 3.2 save/restore) — `None` when
     /// persistence is off for this run (`slot_save_path: None`, D30)
     kv_slot_client: Option<Arc<KvSlotClient>>,
+    /// the activation lock for the single LLM slot (D40): switch detection, the wait for the
+    /// wanted configuration and the KV-state update run under it, so concurrent requests for
+    /// different models serialize on the one slot instead of cancelling each other's loads
+    activation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl DefaultModelsService {
@@ -101,6 +107,7 @@ impl DefaultModelsService {
             cached_model_list: OnceLock::new(),
             kv_state: Arc::new(std::sync::Mutex::new(KvSlotState::default())),
             kv_slot_client,
+            activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -122,12 +129,16 @@ impl DefaultModelsService {
     ///
     /// Deliberately **no wall-clock timeout**: loading a 90 GB model, prefilling a 200 k prompt
     /// and decoding may take as long as they take. The loop only gives up when something is
-    /// actually broken - the name cannot be resolved, or the backend dies over and over for it.
+    /// actually broken - the name cannot be resolved, or the backend dies over and over for it
+    /// (D20). D40 adds two exits on top: the state serves a *different* configuration (this
+    /// request was re-targeted by a newer start - latest-wins, it bails instead of fighting),
+    /// and the client's request was cancelled (`cancel`).
     async fn wait_until_served(
         &self,
         controller: &Arc<dyn LlamaCppControllerOutPort>,
         label: &str,
         requested_model: &str,
+        cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         // a backend that dies this often in a row for the same target is broken, not slow
         const MAX_CONSECUTIVE_DEATHS: u32 = 4;
@@ -140,6 +151,14 @@ impl DefaultModelsService {
         let mut consecutive_deaths = 0_u32;
 
         loop {
+            // D40: the client's request went away - the activation is no longer needed
+            if cancel.is_cancelled() {
+                warn!(
+                    "waiting for {label} backend '{requested_model}' aborted - the client request was cancelled"
+                );
+                return Err(());
+            }
+
             let wanted = match self
                 .model_loader
                 .get_model_configuration(requested_model)
@@ -162,6 +181,22 @@ impl DefaultModelsService {
                 && *running_config == wanted
             {
                 return Ok(());
+            }
+
+            // D40: a newer start re-targeted this slot while this request was waiting - the
+            // state now serves a *different* configuration. The later request owns the slot
+            // (latest-wins); re-issuing this start would cancel its load, so this request
+            // bails and the client may retry against the current configuration.
+            if issued_start {
+                if let LlamaCppProcessState::Running(running) = &state
+                    && running.args_handle.group_key() != wanted.args_handle.group_key()
+                {
+                    warn!(
+                        "{label} backend for '{requested_model}' was re-targeted to '{}' while this request was waiting - bailing (latest-wins)",
+                        running.args_handle.alias
+                    );
+                    return Err(());
+                }
             }
 
             if issued_start && matches!(&state, LlamaCppProcessState::Stopped) {
@@ -198,6 +233,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         &self,
         profile: Profile,
         default_model_alias: &str,
+        cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         match self
             .llamacpp_languagemodel_controller
@@ -211,7 +247,7 @@ impl ModelsServiceInPort for DefaultModelsService {
             | LlamaCppProcessState::Starting(_)
             | LlamaCppProcessState::Stopping(..) => Ok(()),
             LlamaCppProcessState::Stopped => {
-                self.ensure_requested_languagemodel_is_served(profile, default_model_alias)
+                self.ensure_requested_languagemodel_is_served(profile, default_model_alias, cancel)
                     .await
             }
         }
@@ -221,6 +257,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         &self,
         profile: Profile,
         requested_model: &str,
+        cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         // phase 3 (3.1): the request's profile and the configuration it resolves to drive the
         // KV-cache identity state — `current_profile`, `last_known_cfg` and the per-(profile,
@@ -235,49 +272,59 @@ impl ModelsServiceInPort for DefaultModelsService {
             })?;
         let config_key = config_key_of(&wanted_cfg);
 
-        // a model switch is about to stop the running backend, after which the process state
-        // no longer carries its configuration — remember it (design §9: the pre-stop save of
-        // 3.2 needs it). A matching configuration changes nothing.
-        let state = self
-            .llamacpp_languagemodel_controller
-            .get_llamacpp_state()
-            .await;
-        if let LlamaCppProcessState::Running(running) = &state
-            && running.args_handle.group_key() != wanted_cfg.group_key()
+        // D40: the activation block — switch detection, the wait for the wanted
+        // configuration and the KV-state update — runs under the one activation lock, so
+        // concurrent requests for different models serialize on the single LLM slot.
+        // No deadline (D20): the lock is held as long as the load takes.
         {
-            let mut kv_state = self.kv_state.lock().unwrap();
-            kv_state.remember_config(running.args_handle.clone());
-            trace!(
-                "kv-state: model switch away from '{}' - remembering the running configuration",
-                running.args_handle.alias
-            );
-            // ctx-size variants of the same model are different processes: this switch is a
-            // kill + reload with the slot's KV lost, while the operator's mental model is
-            // "same model, different context" (KV-LOSS-FINDINGS C5) — say so.
-            if let Some((old_ctx, new_ctx)) = ctx_variant_switch(&running.args_handle, &wanted_cfg)
+            let _activation = self.activation_lock.lock().await;
+
+            // a model switch is about to stop the running backend, after which the process state
+            // no longer carries its configuration — remember it (design §9: the pre-stop save of
+            // 3.2 needs it). A matching configuration changes nothing.
+            let state = self
+                .llamacpp_languagemodel_controller
+                .get_llamacpp_state()
+                .await;
+            if let LlamaCppProcessState::Running(running) = &state
+                && running.args_handle.group_key() != wanted_cfg.group_key()
             {
-                warn!(
-                    "cache-invalidating switch: '{}' -> '{}' (ctx {old_ctx} -> {new_ctx}): same model, different context size - full reload, the slot's KV is lost",
-                    running.args_handle.alias, wanted_cfg.alias
+                let mut kv_state = self.kv_state.lock().unwrap();
+                kv_state.remember_config(running.args_handle.clone());
+                trace!(
+                    "kv-state: model switch away from '{}' - remembering the running configuration",
+                    running.args_handle.alias
                 );
+                // ctx-size variants of the same model are different processes: this switch is a
+                // kill + reload with the slot's KV lost, while the operator's mental model is
+                // "same model, different context" (KV-LOSS-FINDINGS C5) — say so.
+                if let Some((old_ctx, new_ctx)) =
+                    ctx_variant_switch(&running.args_handle, &wanted_cfg)
+                {
+                    warn!(
+                        "cache-invalidating switch: '{}' -> '{}' (ctx {old_ctx} -> {new_ctx}): same model, different context size - full reload, the slot's KV is lost",
+                        running.args_handle.alias, wanted_cfg.alias
+                    );
+                }
             }
-        }
 
-        trace!("ensuring profile '{profile}' serves '{requested_model}'");
-        self.wait_until_served(
-            &self.llamacpp_languagemodel_controller,
-            "languagemodel",
-            requested_model,
-        )
-        .await?;
+            trace!("ensuring profile '{profile}' serves '{requested_model}'");
+            self.wait_until_served(
+                &self.llamacpp_languagemodel_controller,
+                "languagemodel",
+                requested_model,
+                cancel,
+            )
+            .await?;
 
-        {
-            let mut kv_state = self.kv_state.lock().unwrap();
-            kv_state.set_current_profile(profile);
-            kv_state.forget_config();
-            // a chat request is about to be forwarded to the slot (the caller only forwards on
-            // Ok) — the profile's context for this configuration is dirty from now on (§13)
-            kv_state.mark_dirty(profile, &config_key);
+            {
+                let mut kv_state = self.kv_state.lock().unwrap();
+                kv_state.set_current_profile(profile);
+                kv_state.forget_config();
+                // a chat request is about to be forwarded to the slot (the caller only forwards on
+                // Ok) — the profile's context for this configuration is dirty from now on (§13)
+                kv_state.mark_dirty(profile, &config_key);
+            }
         }
 
         // C1b (2026-10-29): make KV loss on the one slot visible. The slot table as of *now*
@@ -349,11 +396,13 @@ impl ModelsServiceInPort for DefaultModelsService {
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model: &str,
+        cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
         self.wait_until_served(
             &self.llamacpp_embeddingmodel_controller,
             "embeddingmodel",
             requested_model,
+            cancel,
         )
         .await
     }
@@ -449,8 +498,9 @@ fn ctx_variant_switch(
 #[cfg(test)]
 mod kv_state_tests {
     use super::*;
+    use crate::domain::ports::NeverCancelled;
     use inference_backends::{ContextSize, OnOffAutoValue};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// A [`LlamaCppConfigArgs`] with only the identifying fields set — enough for the state
     /// transitions, which only ever look at `group_key` / `config_key_of`.
@@ -522,6 +572,7 @@ mod kv_state_tests {
         }
     }
 
+    #[derive(Clone)]
     struct TestController {
         state: Arc<std::sync::Mutex<LlamaCppProcessState>>,
         starts: Arc<AtomicUsize>,
@@ -531,6 +582,12 @@ mod kv_state_tests {
         last_known_at_start: Arc<std::sync::Mutex<Option<Arc<LlamaCppConfigArgs>>>>,
         /// `true` = a start leaves the state `Stopped` (the backend dies on every attempt)
         die: bool,
+        /// `true` = a start leaves the state `Starting` (the load never finishes — for the
+        /// client-disconnect exit of D40, which is the only thing that can end the wait)
+        stuck: bool,
+        /// when set, a start leaves the state `Running` *this* configuration (a newer
+        /// request re-targeted the slot — for D40's re-target exit)
+        force: Option<Arc<LlamaCppConfigArgs>>,
     }
 
     impl TestController {
@@ -545,6 +602,25 @@ mod kv_state_tests {
                 kv,
                 last_known_at_start: Arc::new(std::sync::Mutex::new(None)),
                 die,
+                stuck: false,
+                force: None,
+            })
+        }
+
+        /// a start never finishes (D40's client-disconnect exit)
+        fn stuck(controller: Arc<Self>) -> Arc<Self> {
+            Arc::new(Self {
+                stuck: true,
+                ..(*controller).clone()
+            })
+        }
+
+        /// a start leaves the slot serving `cfg` instead of the requested one (D40's
+        /// re-target exit)
+        fn force(controller: Arc<Self>, cfg: Arc<LlamaCppConfigArgs>) -> Arc<Self> {
+            Arc::new(Self {
+                force: Some(cfg),
+                ..(*controller).clone()
             })
         }
     }
@@ -565,6 +641,10 @@ mod kv_state_tests {
             }
             let new_state = if self.die {
                 LlamaCppProcessState::Stopped
+            } else if self.stuck {
+                LlamaCppProcessState::Starting(llamacpp_config)
+            } else if let Some(forced) = &self.force {
+                LlamaCppProcessState::Running(run_config(forced))
             } else {
                 LlamaCppProcessState::Running(llamacpp_config)
             };
@@ -594,6 +674,22 @@ mod kv_state_tests {
             cached_model_list: OnceLock::new(),
             kv_state: kv,
             kv_slot_client,
+            activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// D40: a cancellation signal that never fires — the test default for the new
+    /// `cancel` parameter (the gateway's own startup callers use the same one).
+    fn no_cancel() -> Arc<dyn RequestCancel> {
+        Arc::new(NeverCancelled)
+    }
+
+    /// D40: a cancellation signal a test can flip while the wait loop runs.
+    struct AtomicCancel(Arc<AtomicBool>);
+
+    impl RequestCancel for AtomicCancel {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
         }
     }
 
@@ -646,7 +742,7 @@ mod kv_state_tests {
         );
 
         service
-            .ensure_any_languagemodel_is_served(profile("slot-1"), "modelA")
+            .ensure_any_languagemodel_is_served(profile("slot-1"), "modelA", &no_cancel())
             .await
             .unwrap();
 
@@ -673,7 +769,7 @@ mod kv_state_tests {
         let slot1 = profile("slot-1");
 
         service
-            .ensure_any_languagemodel_is_served(slot1, "modelA")
+            .ensure_any_languagemodel_is_served(slot1, "modelA", &no_cancel())
             .await
             .unwrap();
 
@@ -699,7 +795,7 @@ mod kv_state_tests {
 
         let default = profile("default");
         service
-            .ensure_requested_languagemodel_is_served(default, "modelA")
+            .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
             .await
             .unwrap();
 
@@ -727,7 +823,7 @@ mod kv_state_tests {
         for name in ["default", "slot-1"] {
             let p = profile(name);
             service
-                .ensure_requested_languagemodel_is_served(p, "modelA")
+                .ensure_requested_languagemodel_is_served(p, "modelA", &no_cancel())
                 .await
                 .unwrap();
         }
@@ -758,7 +854,7 @@ mod kv_state_tests {
         let slot1 = profile("slot-1");
 
         service
-            .ensure_requested_languagemodel_is_served(slot1, "modelB")
+            .ensure_requested_languagemodel_is_served(slot1, "modelB", &no_cancel())
             .await
             .unwrap();
 
@@ -791,7 +887,7 @@ mod kv_state_tests {
 
         assert!(
             service
-                .ensure_requested_languagemodel_is_served(profile("default"), "nope")
+                .ensure_requested_languagemodel_is_served(profile("default"), "nope", &no_cancel())
                 .await
                 .is_err()
         );
@@ -841,7 +937,11 @@ mod kv_state_tests {
         );
 
         service
-            .ensure_requested_languagemodel_is_served(profile("default"), "modelA-large")
+            .ensure_requested_languagemodel_is_served(
+                profile("default"),
+                "modelA-large",
+                &no_cancel(),
+            )
             .await
             .unwrap();
 
@@ -871,7 +971,7 @@ mod kv_state_tests {
         // 4 consecutive deaths give up (D20: no wall-clock timeout)
         assert!(
             service
-                .ensure_requested_languagemodel_is_served(profile("slot-1"), "modelB")
+                .ensure_requested_languagemodel_is_served(profile("slot-1"), "modelB", &no_cancel())
                 .await
                 .is_err()
         );
@@ -883,6 +983,148 @@ mod kv_state_tests {
         assert_eq!(kv.last_known_cfg, Some(cfg_a.clone()));
         assert!(kv.dirty.is_empty());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 4);
+    }
+
+    /// D40: two concurrent requests for *different* models serialize on the one activation
+    /// lock — neither wedges behind the other, and the slot ends on the later configuration
+    /// (latest-wins: the second request's first loop iteration re-targets the backend).
+    #[tokio::test]
+    async fn concurrent_differing_starts_do_not_wedge_behind_each_other() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let cfg_b = test_args("modelB", "/m/b.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([
+                ("modelA".to_owned(), cfg_a.clone()),
+                ("modelB".to_owned(), cfg_b.clone()),
+            ]),
+        });
+        let service = Arc::new(build_service(llm.clone(), emb, loader, kv.clone(), None));
+
+        let s1 = service.clone();
+        let s2 = service.clone();
+        let t1 = tokio::spawn(async move {
+            s1.ensure_requested_languagemodel_is_served(profile("default"), "modelA", &no_cancel())
+                .await
+        });
+        let t2 = tokio::spawn(async move {
+            s2.ensure_requested_languagemodel_is_served(profile("slot-1"), "modelB", &no_cancel())
+                .await
+        });
+
+        let (r1, r2) = tokio::join!(t1, t2);
+        assert!(r1.unwrap().is_ok());
+        assert!(r2.unwrap().is_ok());
+
+        // latest-wins: the slot ends on the later request's configuration, and its profile
+        // is the one recorded
+        if let LlamaCppProcessState::Running(running) = llm.get_llamacpp_state().await {
+            assert_eq!(running.args_handle.group_key(), cfg_b.group_key());
+        } else {
+            panic!("expected the slot to be Running")
+        }
+        assert_eq!(kv.lock().unwrap().current_profile, Some(profile("slot-1")));
+    }
+
+    /// D40: while this request was waiting, a newer start re-targeted the slot to a
+    /// *different* configuration — it bails (Err) after exactly one start, without
+    /// fighting the newer request, and records no state for the lost request.
+    #[tokio::test]
+    async fn a_retargeted_request_bails_after_one_start() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let cfg_b = test_args("modelB", "/m/b.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::force(
+            TestController::new(
+                Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+                Some(kv.clone()),
+                false,
+            ),
+            cfg_b.clone(),
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([
+                ("modelA".to_owned(), cfg_a.clone()),
+                ("modelB".to_owned(), cfg_b.clone()),
+            ]),
+        });
+        let service = build_service(llm.clone(), emb, loader, kv.clone(), None);
+
+        assert!(
+            service
+                .ensure_requested_languagemodel_is_served(
+                    profile("default"),
+                    "modelA",
+                    &no_cancel()
+                )
+                .await
+                .is_err()
+        );
+
+        // one start, then the re-target exit — no re-issue, no fight
+        assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, None);
+        assert_eq!(kv.last_known_cfg, None);
+        assert!(kv.dirty.is_empty());
+    }
+
+    /// D40: the client's request was cancelled — the wait loop bails on the next iteration,
+    /// no deadline involved (D20). A load that would otherwise never finish ends with it.
+    #[tokio::test]
+    async fn a_cancelled_request_aborts_the_wait() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        // the load never finishes: only the cancellation can end this wait
+        let llm = TestController::stuck(TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            Some(kv.clone()),
+            false,
+        ));
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        let service = Arc::new(build_service(llm.clone(), emb, loader, kv.clone(), None));
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let cancel: Arc<dyn RequestCancel> = Arc::new(AtomicCancel(flag.clone()));
+        let service2 = service.clone();
+        let task = tokio::spawn(async move {
+            service2
+                .ensure_requested_languagemodel_is_served(profile("default"), "modelA", &cancel)
+                .await
+        });
+
+        // let the loop issue a start, then cancel the client's request
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        flag.store(true, Ordering::SeqCst);
+        assert!(task.await.unwrap().is_err());
+
+        // it was waiting (at least one start) and recorded no state on the way out
+        assert!(llm.starts.load(Ordering::SeqCst) > 0);
+        let kv = kv.lock().unwrap();
+        assert_eq!(kv.current_profile, None);
+        assert!(kv.dirty.is_empty());
     }
 
     /// C1b: the observation decision is pure — a first sighting records a baseline, a
@@ -1024,7 +1266,7 @@ mod kv_state_tests {
         let default = profile("default");
 
         service
-            .ensure_requested_languagemodel_is_served(default, "modelA")
+            .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
             .await
             .unwrap();
         assert_eq!(
@@ -1038,7 +1280,7 @@ mod kv_state_tests {
         // the previous request's prefix shrank in between (divergence / eviction)
         stub.lock().unwrap().n_prompt_tokens = 500;
         service
-            .ensure_requested_languagemodel_is_served(default, "modelA")
+            .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
             .await
             .unwrap();
         assert_eq!(
@@ -1073,7 +1315,7 @@ mod kv_state_tests {
         let service = build_service(llm, emb, loader, kv.clone(), Some(client));
 
         service
-            .ensure_requested_languagemodel_is_served(profile("default"), "modelA")
+            .ensure_requested_languagemodel_is_served(profile("default"), "modelA", &no_cancel())
             .await
             .unwrap();
 

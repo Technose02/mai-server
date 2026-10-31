@@ -18,11 +18,11 @@ use axum_server::tls_rustls::RustlsConfig;
 use gw_server::{
     application,
     domain::{
-        profile::Profile,
         ports::{
-            ModelManagerServiceInPort, ModelsServiceInPort, OpenAiRequestForwardPServiceInPort,
-            StableDiffusionServiceInPort,
+            ModelManagerServiceInPort, ModelsServiceInPort, NeverCancelled,
+            OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
         },
+        profile::Profile,
         service::{
             DefaultModelsService, DefaultStableDiffusionService,
             InferenceBackendModelManagerService, OpenAiClientRequestForwardService,
@@ -766,10 +766,12 @@ async fn create_app(
     } else {
         // start default embeddings-model
         let default_model = models_service.get_default_embeddingmodel_alias();
+        // startup is not tied to an HTTP request: the cancellation signal never fires (D40)
+        let no_cancel: std::sync::Arc<dyn RequestCancel> = std::sync::Arc::new(NeverCancelled);
         // a failure here must not kill the gateway: on machines without spare
         // ram (or without the model file) this is a degraded, not a dead server
         if models_service
-            .ensure_requested_embeddingmodel_is_served(&default_model)
+            .ensure_requested_embeddingmodel_is_served(&default_model, &no_cancel)
             .await
             .is_err()
         {

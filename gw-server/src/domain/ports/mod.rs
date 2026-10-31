@@ -66,14 +66,19 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         &self,
         profile: Profile,
         default_model_alias: &str,
+        cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()>;
     async fn ensure_requested_languagemodel_is_served(
         &self,
         profile: Profile,
         requested_model_variant: &str,
+        cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()>;
-    async fn ensure_requested_embeddingmodel_is_served(&self, requested_model_variant: &str)
-    -> Result<(), ()>;
+    async fn ensure_requested_embeddingmodel_is_served(
+        &self,
+        requested_model_variant: &str,
+        cancel: &Arc<dyn RequestCancel>,
+    ) -> Result<(), ()>;
 
     /// returns the ModelList to return on the models-endpoint
     fn get_models(&self) -> Arc<ModelList>;
@@ -105,6 +110,24 @@ pub trait StableDiffusionServiceInPort: Send + Sync + 'static {
     async fn list_apis(&self) -> Result<Value, StatusCode>;
 
     async fn abort_all(&self);
+}
+
+/// The HTTP layer's signal that a client's request was cancelled - the connection was
+/// dropped or the request torn down. A long model-activation wait ends with it (D40).
+/// Deliberately **not** a deadline: loading a 90 GB model takes as long as it takes (D20).
+pub trait RequestCancel: Send + Sync + 'static {
+    fn is_cancelled(&self) -> bool;
+}
+
+/// A [`RequestCancel`] that never fires - for callers that are not tied to an HTTP request
+/// (the gateway's own startup sequence, D40).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NeverCancelled;
+
+impl RequestCancel for NeverCancelled {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// OUT-PORTS
