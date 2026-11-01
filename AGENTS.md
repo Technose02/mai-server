@@ -66,6 +66,24 @@ which is why that test is `#[ignore]`d. Note that `cargo test --workspace` reach
 and `cargo run -p … --example …` runs a real generator — both are ordinary commands whose cost is a
 model, so the ladder is what makes them safe, not a ban.
 
+**C. GTT — the pool `free` cannot see.** The ladder above measures system RAM. On this
+unified-memory machine the binding resource for a *second backend* is the ~115 GiB GTT pool,
+which the resident backend's weights/KV/activations/driver state already draw from and which
+`free -g` does not report. Measured failure mode (2026-11-01, `unreviewed-areas.md` §22):
+production on `build-vulkan` lost its device (`radv/amdgpu: Not enough memory for command
+submission` → `vk::DeviceLostError` → SIGABRT) while a 92 k-token prompt was re-prefilling —
+and the 3.2e probe had run a *second, different* GPU stack (`build-rocm`) alongside it hours
+earlier. Standing rules (full analysis in §22):
+
+* A probe uses the **same llama.cpp build as the production backend currently serving**
+  (check `pgrep -a -f llama-server` first; the active build is standing state in
+  `agentic-state/PROGRESS.md`) — never a second, *different* GPU stack while production is live.
+* Prefer running any weights-loading probe with the **production backend stopped**
+  (the operator's call). If it must run alongside: minimal GPU-side footprint — a smaller-ctx
+  alias of the same model (KV scales with ctx) and no `--cache-ram`.
+* `free -g` ≥ the rung is **necessary, not sufficient** for "starting something that loads
+  weights".
+
 Optional hardening: `printf -- -900 > /proc/$!/oom_score_adj` in `run_*.sh`, so a process that
 overreaches kills itself instead of the model.
 

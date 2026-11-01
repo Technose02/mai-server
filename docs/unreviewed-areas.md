@@ -597,6 +597,67 @@ into one plot.
 
 ---
 
+## 22. Vulkan device-loss crash + the shared-GTT question (2026-11-01)
+
+**What happened.** 2026-11-01 05:00 UTC the **production** `llama-server` (the `build-vulkan`
+build, port 11440, swift15 `…-cq8-max`, ctx 262144, q8_0 K+V, MTP draft, `mlock`) died mid-
+prompt of a ~92 k-token re-prefill (`n_tokens = 90515, progress = 0.99` at t = 595 s,
+~150 tok/s): `radv/amdgpu: Not enough memory for command submission` → `ggml_vulkan: device
+lost on Vulkan0` → `vk::DeviceLostError` thrown in `common_prompt_checkpoint::update_tgt` →
+`llama_context::state_seq_get_data` (SIGABRT, core dumped). The gateway respawned it 8 s
+later (by design, D20) and it served again in ~4 s; the 92 k prompt was lost with the process
+and re-prefilled from zero. Evidence: the operator's extract in this tree's `tmp/log-extract.txt`
+(production logs live in the other checkout, `/data0/dev/rust/mai-server/logs/`).
+
+**The mechanism, and what is and is not established.**
+
+* The failure is **GPU-side (GTT) memory exhaustion in the radv driver**, not a system-RAM
+  OOM: "Not enough memory for *command submission*" is radv failing to allocate driver/
+  command-pool memory out of the ~115 GiB GTT pool, and the exception is a *consequence*
+  of the device loss (the checkpoint code was reading slot state when the device died).
+* The production spawn env carries **`RADV_PERFTEST=nogttspill`** (set by the production
+  tree's run script, not this one): GTT pressure becomes a **hard failure** instead of a
+  spill to system RAM. That is what turns "the pool is full" into "the device is lost".
+  Changing it is the operator's call (production tree, out of scope here) — with spilling
+  allowed the same pressure would degrade, not kill.
+* **Not established:** that any specific process caused the 05:00 exhaustion. The 92 k-token
+  job's own GTT footprint (KV ~6.4 GB + batch-2048 activations + MTP draft context + radv
+  command pools) is a plausible sole cause; what pushed the pool over the top is not
+  measurable after the fact. The operator's fix — switching production from `build-vulkan`
+  to `build-rocm` — is an empirical test, not a diagnosis; stability after the switch is
+  the open observation.
+
+**The correlation with the 3.2e probe (2026-10-31 22:11-22:20 UTC) — recorded honestly.** The
+probe was fully torn down ~7 h before the crash (ports 11435/11998/11999 verified free,
+84 GiB available, no processes left), so **it did not cause this crash**. But while it ran,
+the machine carried **two different GPU stacks at once**: production on `build-vulkan` (radv)
+and the probe on `build-rocm` (amdgpu), each with a full copy of swift15's GPU-side
+footprint (12 GB weights, ~6.4 GB 262144-ctx q8_0 KV, MTP draft context; the probe added
+`--cache-ram 4096` and 2 × 4.8 GB blob writes). Two driver stacks claiming the same GTT
+pool is exactly the kind of pressure that primes a command-submission failure on *either*
+stack — and `free -g` (the AGENTS.md §1 ladder) never sees it, because on this
+unified-memory machine the binding resource for a second backend is the **GTT pool, not
+system RAM**.
+
+**Rules recorded (AGENTS.md §1 carries the operative version):**
+
+1. **A probe must use the same llama.cpp build as the production backend currently
+   serving** — never run a second, *different* GPU stack on this machine while production
+   is live. (The 3.2e probe violated this: it ran `build-rocm` while production ran
+   `build-vulkan`.)
+2. **Prefer running any weights-loading probe with the production backend stopped**
+   (the operator stops/starts services). If it must run alongside, keep the probe's
+   GPU-side footprint minimal: a smaller-ctx alias of the same model (KV allocation
+   scales with ctx — an 8 k alias cuts ~6 GB of the 262144-ctx allocation) and no
+   `--cache-ram`.
+3. **`free -g` is necessary, not sufficient** for the "start something that loads
+   weights" rung: it measures system RAM, and the resident backend's weights/KV/activations
+   draw from the GTT pool that `free` cannot see. The active production build (`build-vulkan`
+   vs `build-rocm`) is standing state in `agentic-state/PROGRESS.md` — check it before
+   planning any probe.
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the
