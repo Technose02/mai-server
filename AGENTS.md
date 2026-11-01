@@ -149,7 +149,11 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
-* **The persistence trigger is wired in the code (3.2a-d), not yet verified live.** Phase 2
+* The persistence trigger is wired in the code (3.2a-d) and **verified live 2026-10-31**
+  (3.2e closeout: the manual swift15 scenario ran on the spare backend ports — profile-only
+  switch saved `p0__<key>.slot` with no restart, the switch back saved `p2__<key>.slot` and
+  restored `p0__<key>.slot`, prompt-eval skipped the restored prefix; outcome in
+  `unreviewed-areas.md` §19c). Phase 2
   built the plumbing (flags/env, directory + `flock` + filesystem report, the §12 sweep,
   `--slot-save-path` in the LLM spawn with reaping above the sweep (D33), the slot client on
   the verified wire (D35)) and **3.1 added the identity state**
@@ -158,9 +162,8 @@ unless the step is about loading a model on purpose.
   `save_kv`/`restore_kv` and the §9 case table wired into
   `ensure_requested_languagemodel_is_served` — a profile-only switch does a save + restore with
   **no restart**, a model switch saves the running configuration *before* the stop and
-  restores after the wait. What remains: the **3.2e closeout** (the manual swift15 scenario,
-  run once by the operator), then the manifest write protocol (3.3), budget eviction (3.4),
-  the `/stop` save (3.5) and the shutdown hook (4.1).
+  restores after the wait. What remains: the manifest write protocol (3.3), budget eviction
+  (3.4), the `/stop` save (3.5) and the shutdown hook (4.1).
   Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
   directory disables persistence for that run instead of stopping the gateway** (D30).

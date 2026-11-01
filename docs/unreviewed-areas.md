@@ -420,15 +420,29 @@ is a **path** parameter, `action` a query parameter — and the body must carry 
 `n_prompt_tokens_processed` and `n_prompt_tokens_cache`; there is no `n_past` field. The client
 is written to the verified wire, and the design's status blocks now say so.
 
-**c. The slot client is inert by design — until 3.2, which landed.** `kvslotclient` is built,
-unit-tested (against a local stub server speaking the verified shapes) and exported; the first
-callers landed in P3 3.2c (`save_kv`/`restore_kv`) and 3.2d (the §9 case table in
-`ensure_requested_languagemodel_is_served`). It has **no wall-clock timeouts** (D20):
+**c. The slot client is wired and verified live (as of the 3.2e closeout, 2026-10-31).**
+`kvslotclient` is built, unit-tested (against a local stub server speaking the verified shapes)
+and exported; the first callers landed in P3 3.2c (`save_kv`/`restore_kv`) and 3.2d (the §9 case
+table in `ensure_requested_languagemodel_is_served`). It has **no wall-clock timeouts** (D20):
 a 16 GiB save can take minutes, and a client-side deadline would kill exactly the writes the
-manifest-first protocol is built to make crash-safe. **Not yet verified live**: the save/restore
-trigger has only been exercised against the stub slot server — the manual swift15 scenario of
-the 3.2e closeout (design §17) is the first live evidence and is the operator's (2026-10-30:
-gates green, 117 lib +1 ignored / 11 bin / 31 integration; scenario pending).
+manifest-first protocol is built to make crash-safe. **Verified live 2026-10-31** by the manual
+swift15 scenario (design §17; probe gateway on the spare backend ports 11999/11998, build
+`b12020-0ec4027a2`): 14 turns in `default` past the 2048-token gate (slot at 2146 tokens), a
+profile-only switch to `slot-2` saved `p0__3816561f1e1f706b.slot` (2146 tokens / 5 104 238 400
+bytes) and proceeded with an empty slot (no blob for a first-use profile), 13 turns in `slot-2`
+(2110 tokens), the switch back saved `p2__3816561f1e1f706b.slot` (2110 tokens) **and restored**
+`p0__3816561f1e1f706b.slot` (2146 tokens) — **one** `spawning backend` in the whole run, i.e. no
+restart on either switch. The post-restore turn re-prefilled **135 tokens** of a 2312-token prompt
+(the restored prefix was skipped; the following turn 139 of 2482), and the C1b observation WARNed
+the expected `2146 -> 224` shrink when `slot-2`'s first request diverged. Both blobs (4.8 GB
+each) sat on disk in `target/debug/persisted_kv_caches`; the log names the right file on every
+save/restore. Capture: `logs/kvprobe-32e.jsonl` + `logs/gateway-32e-20261031T221104Z.log`.
+What the scenario did **not** exercise: a *model* switch (save-before-stop + restore-after-wait),
+the failed-save/failed-restore branches, and the manifest write protocol (3.3) — the blobs
+above are manifest-less and will be swept as foreign at the next startup of a *different* build.
+(The startup line that used to say "save/restore is not implemented yet (phase 3)" was stale the
+moment 3.2d landed and now reads "KV-cache save/restore is live (P3.2)" — fixed in the same
+commit as this closeout.)
 
 **d. Save/restore responses are field-pair collapsed in the client.** Upstream answers save with
 `n_saved`/`n_written` and restore with `n_restored`/`n_read`; `SlotActionResult` maps both pairs

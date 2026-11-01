@@ -104,10 +104,19 @@ DONE P3.2d  the §9 case table in `ensure_requested_languagemodel_is_served`, un
           `current_profile = Some(profile)`. 7 new tests cover the table (mock controller +
           stub slot server).
           Green: 117 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.2e (closeout): all four gates green 2026-10-30 (117 lib +1 ignored /
-          11 bin / 31 integration); the manual swift15 scenario (design §17) is run
-          **once, by the operator** (AGENTS.md §1: ≥ 40 GiB available, spare backend ports)
-          — plan in agentic-state/PROGRESS.md
+DONE P3.2e  phase-3 closeout: gates green 2026-10-30 (117 lib +1 ignored / 11 bin / 31
+          integration) and the manual swift15 scenario (design §17) **verified live
+          2026-10-31** — profile-only switch `default` → `slot-2` saved `p0__<key>.slot`
+          (2146 tokens) with no backend restart, the switch back saved `p2__<key>.slot`
+          (2110 tokens) and restored `p0__<key>.slot` (2146 tokens), the prompt-eval
+          skipped the restored prefix (135 of a 2312-token prompt), both blobs on disk,
+          one `spawning backend` in the whole run (unreviewed-areas §19c; capture
+          `logs/kvprobe-32e.jsonl` + `logs/gateway-32e-20261031T221104Z.log`). The same
+          commit fixed the stale startup line ("not implemented yet (phase 3)" →
+          "KV-cache save/restore is live (P3.2)").
+          Green: 117 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.3 (manifest write protocol: delete manifest → save → atomic rename) +
+          validation
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

@@ -502,7 +502,10 @@ the 40 GiB band at implementation time.)
 > `save_kv(current_profile, last_known_cfg)` **before** the stop → `wait_until_served` →
 > `restore_kv(profile, wanted)` → `current_profile = Some(profile)`. **3.2e (the closeout):**
 > gates green 2026-10-30 (117 lib +1 ignored / 11 bin / 31 integration); the manual swift15
-> scenario below is run **once, by the operator**.
+> scenario below **ran live 2026-10-31** — profile-only switch `default` → `slot-2` saved
+> `p0__<key>.slot` with no backend restart, the switch back saved `p2__<key>.slot` and
+> restored `p0__<key>.slot`, the prompt-eval skipped the restored prefix (135 of a 2312-token
+> prompt), both blobs on disk (unreviewed-areas §19c; capture `logs/kvprobe-32e.jsonl`).
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state

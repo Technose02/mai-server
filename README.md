@@ -198,11 +198,12 @@ to that build.
 `--no-default-embedding-startup` · `--no-chatui-model-ensure` · `--chat-pwa`
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
-the startup sweep, P2.4 hands the directory to the spawned LLM backend** (the location is created
-and locked at startup, the filesystem under it is reported, every `*.slot` / manifest that cannot
-be restored is deleted before the first spawn, and the language-model `llama-server` receives
-`--slot-save-path`; saving itself still waits for phase 3, and the gateway says so in a `warn` line
-right after the policy line):
+the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d made saving and
+restoring live** (the location is created and locked at startup, the filesystem under it is
+reported, every `*.slot` / manifest that cannot be restored is deleted before the first spawn,
+the language-model `llama-server` receives `--slot-save-path`, and a profile or model switch
+saves and restores the profile's blob — the gateway says so in an `info` line right after the
+policy line):
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
@@ -325,18 +326,21 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    the LLM spawn (orphan reaping now runs before the sweep, D33), P2.5 the slot client
    (`GET /slots`, `POST /slots/{id_slot}?action=save|restore`, D35), and P3.1 the KV identity
    state in the model service — `current_profile`, `last_known_cfg` and the per-(profile,
-   config key) dirty flags (a chat request marks its profile dirty; nothing clears the flag yet).
-   P3.1 also gained the C1b observation (D39): the slot is read after each served request and a
+   config key) dirty flags (a chat request marks its profile dirty; a successful save clears
+   it). P3.1 also gained the C1b observation (D39): the slot is read after each served request and a
    prefix that shrank — or a busy slot — is WARNed, so interleaving on the one slot is visible in
    the log ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §21). P3.2a-d landed: the
    canonical model path (D41), the activation lock (D40: latest-wins, client-disconnect cancel),
    `save_kv` / `restore_kv` on the slot client, and the §9 case table wired into
    `ensure_requested_languagemodel_is_served` — a matching configuration does a save + restore
    of the profile's blob **without a restart**, a switch saves the running configuration
-   *before* the stop and restores after the wait.
+   *before* the stop and restores after the wait. **3.2e closed 2026-10-31:** the manual
+   swift15 scenario (design §17) ran live — profile-only switch `default` → `slot-2` saved
+   `p0__<key>.slot` with no backend restart, the switch back saved `p2__<key>.slot` and
+   restored `p0__<key>.slot`, and the prompt-eval skipped the restored prefix
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c).
    What still does not exist: the manifest write protocol (3.3), budget eviction (3.4), the
-   `/stop` save (3.5) and the shutdown hook (4.1); the phase-3 closeout (3.2e) is gates-green
-   (2026-10-30) with the manual swift15 scenario pending with the operator.
+   `/stop` save (3.5) and the shutdown hook (4.1).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

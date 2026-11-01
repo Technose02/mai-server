@@ -396,15 +396,15 @@ fn run_kv_cache_sweep(
 
 fn log_kv_cache_policy(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) {
     info!("{}", kv_cache_policy_summary(kv_cache, store));
-    // the honest version of "not yet": with an open store the directory really exists, is locked,
-    // the sweep above really did delete, and the spawned LLM backend really gets
-    // `--slot-save-path` — only saving and restoring is still missing
+    // the honest version of the state: with an open store the directory really exists, is
+    // locked, the sweep above really did delete, the spawned LLM backend really gets
+    // `--slot-save-path`, and a profile/model switch really saves and restores (P3.2c/d)
     match store {
-        KvCacheStoreStatus::Ready(_) => warn!(
-            "KV-cache save/restore is not implemented yet (phase 3) - the directory above exists, is locked, was swept, and the spawned LLM backend receives --slot-save-path, but nothing is saved or restored"
+        KvCacheStoreStatus::Ready(_) => info!(
+            "KV-cache save/restore is live (P3.2) - the directory above exists, is locked, was swept, the spawned LLM backend receives --slot-save-path, and a profile or model switch saves and restores the profile's blob"
         ),
         _ => warn!(
-            "KV-cache save/restore is not implemented yet (phase 3) - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, nothing saved or restored"
+            "KV-cache persistence is off for this run - the policy above is parsed and reported only: no cache directory touched, no sweep, no --slot-save-path in the backend, nothing saved or restored"
         ),
     }
 }
