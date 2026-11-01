@@ -162,6 +162,12 @@ DONE P3.3  closeout: the §8 write protocol (3.3a) and the §8/§9 restore-time 
           Green: 133 lib (+1 ignored) + 11 bin + 31 integration
 NEXT      Phase 3.4 (budget eviction: pre-save free-space gate, post-save LRU by
           `last_used_at` excluding the file just written, against `effective_budget_gib`)
+OPEN      two deep reviews pending, queued after 3.4 (2026-11-02): one of **P3.2**
+          (the activation lock D40, `save_kv`/`restore_kv`, the §9 case table, the live
+          closeout — incl. the un-exercised model switch and the failed save/restore
+          branches) and one of **P3.3** (the §8 manifest write protocol, the restore-time
+          validation, the unknown-build fail-closed pair); each gets its own report step,
+          with findings dispositioned into `docs/unreviewed-areas.md` and this file
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
