@@ -153,7 +153,15 @@ DONE P3.3b  the §8/§9 manifest validation in `restore_kv` (3.3, second of a/b/
           sibling test was flaking the new checks). 2 new store helpers
           (`ManifestCheck`, `check_manifest_for_restore`, `delete_blob_and_manifest`).
           Green: 133 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.3c closeout (gates, docs, tick 3.3)
+DONE P3.3  closeout: the §8 write protocol (3.3a) and the §8/§9 restore-time validation
+          (3.3b) are both live. The unknown-build case is fail-closed in both directions
+          (write skipped / restore skipped-without-deleting — unreviewed-areas §23a); the
+          3.2e manifest-less blobs on disk sweep as expected (§23b); `last_used_at` is
+          refreshed only by a successful restore (§23c). 16 new tests over 3.3a+b; the
+          3.2c/3.2d tests that planted manifest-less blobs now plant valid sidecars.
+          Green: 133 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.4 (budget eviction: pre-save free-space gate, post-save LRU by
+          `last_used_at` excluding the file just written, against `effective_budget_gib`)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

@@ -658,6 +658,36 @@ system RAM**.
 
 ---
 
+## 23. Findings from the manifest protocol (P3 steps 3.3a-3.3b, 2026-11-01)
+
+### 23a. The unknown-build case is fail-closed in both directions
+
+`llama_build_identity` is `None` only when the binary did not answer `--version` (pathological —
+that binary is what spawns the backend). The code still has to decide, and it decides
+fail-closed in **both** directions: **3.3a skips the manifest write** (a manifest-less blob
+is sweep rule 1, and the dirty flag stays set so a later save can replace it) and **3.3b
+skips the restore *without deleting*** (mirroring the sweep's rule 2 skip — keeping beats
+deleting what cannot be matched). Note the deliberate asymmetry: a manifest-less *blob* is
+deleted by the sweep, while an *unverifiable* entry is kept. That is rule 2's own
+distinction — "we cannot match it" (keep) vs "we can match it and it disagrees" (delete).
+
+### 23b. The 3.2e blobs on disk are manifest-less
+
+The 3.2e live run (2026-10-31) wrote two 4.8 GB blobs into
+`target/debug/persisted_kv_caches` **before** 3.3a existed — no sidecars. From 3.3b on,
+`restore_kv` rejects a manifest-less blob (deleting it), and the sweep already deleted one
+at startup (rule 1). They will be swept at the next gateway start from this tree —
+expected and safe (they are restorable only by the build that wrote them,
+`b12020-0ec4027a2`).
+
+### 23c. `last_used_at` is refreshed only by a *successful* restore
+
+Design §13 says "last save **or restore**". A failed `POST …?action=restore` is not a use:
+the sidecar keeps its old `last_used_at` and the blob's age stays honest. (Refreshing on
+*attempt* would let a repeatedly failing restore shield the blob from the age sweep.)
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the

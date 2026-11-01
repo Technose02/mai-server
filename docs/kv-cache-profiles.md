@@ -522,6 +522,8 @@ the 40 GiB band at implementation time.)
 > *safe*, not just possible: mismatched entries are logged, deleted (blob + manifest) and
 > the slot proceeds empty; an unverifiable build skips without deleting; a successful
 > restore refreshes `last_used_at` and rewrites the sidecar atomically (the §13/3.4 hook).
+> **3.3 is closed** — next is 3.4 (budget eviction: the pre-save free-space gate and the
+> post-save LRU by `last_used_at`, against the 2.2 `effective_budget_gib`).
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state
