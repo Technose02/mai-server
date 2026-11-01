@@ -132,9 +132,28 @@ DONE P3.3a  the §8 manifest write in `save_kv` (3.3, first of a/b/c). After a s
           tests against the stub slot server + a real temp store dir, 3 for the store
           helpers, 1 for `for_save`).
           Green: 126 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.3b (manifest validation in `restore_kv`: missing/corrupt/mismatched →
-          log, delete blob + manifest, proceed empty; `last_used_at` refresh) + 3.3c
-          closeout
+DONE P3.3b  the §8/§9 manifest validation in `restore_kv` (3.3, second of a/b/c). A
+          present blob is now restored only when its sidecar passes
+          `kv_cache_store::check_manifest_for_restore` — present, parseable,
+          current-format, `llama_build` matching this run's build, model file
+          present with the saved size and mtime, the manifest's fields hashing to
+          its own `config_key` (the sweep's rule 4 at restore time), and that key
+          matching `config_key_of(cfg)`. Outcomes: `Restorable(manifest)` →
+          `POST …?action=restore`, and only on success is `last_used_at` refreshed
+          and the sidecar rewritten via the 3.3a `.tmp` + `rename` helper (a failed
+          restore is not a use, §13); `Rejected(reason)` → log, `delete_blob_and_
+          manifest`, proceed empty (design §9); `UnverifiableBuild` → skip the
+          restore and delete **nothing** (the sweep's rule 2 skips the same way).
+          7 new tests (valid → restore + `last_used_at` refreshed on disk; missing
+          manifest, corrupt manifest, foreign build, changed model size/mtime,
+          config-key mismatch → both files deleted, no POST; unknown build → no
+          restore, nothing deleted). The 3.2c/3.2d tests that planted manifest-less
+          blobs for a restore now plant valid sidecars (`plant_valid_entry`); the
+          shared temp model file is created once per process (an mtime bump from a
+          sibling test was flaking the new checks). 2 new store helpers
+          (`ManifestCheck`, `check_manifest_for_restore`, `delete_blob_and_manifest`).
+          Green: 133 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.3c closeout (gates, docs, tick 3.3)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

@@ -515,6 +515,14 @@ the 40 GiB band at implementation time.)
 > purpose — the sweep deletes it — and keeps the dirty flag set. 3.3b adds the manifest
 > check on restore.
 >
+> **Status: 3.3b done (2026-11-01).** `restore_kv` now validates the sidecar before handing
+> the blob to the backend (`kv_cache_store::check_manifest_for_restore`): present,
+> parseable, current-format, matching build, matching model size/mtime, self-consistent
+> `config_key` matching the configuration being restored. A match is what makes a restore
+> *safe*, not just possible: mismatched entries are logged, deleted (blob + manifest) and
+> the slot proceeds empty; an unverifiable build skips without deleting; a successful
+> restore refreshes `last_used_at` and rewrites the sidecar atomically (the §13/3.4 hook).
+>
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state
 > transitions were re-derived against this design and re-verified; nothing in them is a defect.

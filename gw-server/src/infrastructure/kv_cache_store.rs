@@ -30,8 +30,9 @@
 
 use crate::domain::model::{
     KV_CACHE_MANIFEST_FORMAT, KV_CACHE_MANIFEST_SUFFIX, KV_CACHE_SLOT_EXTENSION, KvCacheManifest,
-    kv_cache_config_key, manifest_file_name, parse_slot_file_name,
+    config_key_of, kv_cache_config_key, manifest_file_name, parse_slot_file_name,
 };
+use inference_backends::LlamaCppConfigArgs;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -749,6 +750,151 @@ pub fn remove_manifest_if_present(dir: &Path, slot_name: &str) -> io::Result<()>
         return Ok(());
     };
     remove_file_if_present(&dir.join(sidecar_name))
+}
+
+/// The design §9 "on manifest mismatch" cleanup: the blob and its sidecar go together.
+/// `NotFound`-tolerant on both, so a repeated call is a no-op.
+pub fn delete_blob_and_manifest(dir: &Path, slot_name: &str) -> io::Result<()> {
+    remove_file_if_present(&dir.join(slot_name))?;
+    remove_manifest_if_present(dir, slot_name)
+}
+
+// ---------------------------------------------------------------------------
+// the restore-time manifest check (phase 3.3b)
+// ---------------------------------------------------------------------------
+
+/// The §8/§9 restore-time check of one blob's manifest: is this blob restorable into a
+/// slot that will run `cfg` on `current_build`? The field rules are the same ones the
+/// startup sweep applies (design §12) — format, build identity, model file, a
+/// self-consistent `config_key` — plus agreement with the configuration being restored.
+/// A match is what makes a restore *safe*, not just *possible*.
+#[derive(Debug)]
+pub enum ManifestCheck {
+    /// The manifest is present, parseable, current-format, and matches the configuration
+    /// being restored — the blob may be handed to the backend.
+    Restorable(KvCacheManifest),
+    /// Missing, unreadable, unparseable, unknown format, foreign build, weights changed,
+    /// or a config-key disagreement — the caller logs, deletes blob + sidecar
+    /// ([`delete_blob_and_manifest`]) and proceeds with an empty slot (design §9).
+    Rejected(String),
+    /// The current build could not be determined — nothing is deleted (the sweep's
+    /// rule 2 skips the same way: keeping beats deleting what cannot be matched), the
+    /// restore is simply not performed.
+    UnverifiableBuild(String),
+}
+
+/// Check the sidecar of `slot_name` in `dir` against the configuration being restored
+/// (`cfg`) on `current_build` — see [`ManifestCheck`] for the three outcomes. The
+/// sidecar name is derived from the blob name, so a missing sidecar is a `Rejected`,
+/// not an I/O error.
+pub fn check_manifest_for_restore(
+    dir: &Path,
+    slot_name: &str,
+    current_build: Option<&str>,
+    cfg: &LlamaCppConfigArgs,
+) -> io::Result<ManifestCheck> {
+    let sidecar_name = manifest_file_name(slot_name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{slot_name}' is not a blob name"),
+        )
+    })?;
+    let contents = match fs::read(dir.join(&sidecar_name)) {
+        Ok(contents) => contents,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(ManifestCheck::Rejected(format!(
+                "no manifest '{sidecar_name}' - a blob without a manifest is never restorable"
+            )));
+        }
+        Err(source) => {
+            return Ok(ManifestCheck::Rejected(format!(
+                "manifest '{sidecar_name}' cannot be read ({source}) - treated as unparseable, never restorable"
+            )));
+        }
+    };
+    let manifest: KvCacheManifest = match serde_json::from_slice(&contents) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            return Ok(ManifestCheck::Rejected(format!(
+                "manifest '{sidecar_name}' is not a readable manifest ({error})"
+            )));
+        }
+    };
+    if manifest.format != KV_CACHE_MANIFEST_FORMAT {
+        return Ok(ManifestCheck::Rejected(format!(
+            "manifest '{sidecar_name}' declares format {}, this gateway understands format {} - never restorable",
+            manifest.format, KV_CACHE_MANIFEST_FORMAT
+        )));
+    }
+    let Some(current_build) = current_build else {
+        return Ok(ManifestCheck::UnverifiableBuild(format!(
+            "this run could not read the llama.cpp build - the manifest of '{slot_name}' cannot be matched to a build; the restore is skipped and nothing is deleted"
+        )));
+    };
+    if manifest.llama_build != current_build {
+        return Ok(ManifestCheck::Rejected(format!(
+            "saved by llama.cpp '{}', this run starts '{current_build}' - never restorable",
+            manifest.llama_build
+        )));
+    }
+    // the weights the blob belongs to must still be the same bytes
+    match fs::metadata(&manifest.model_path) {
+        Err(_) => {
+            return Ok(ManifestCheck::Rejected(format!(
+                "model file '{}' is gone - the weights this blob was saved from are no longer there",
+                manifest.model_path
+            )));
+        }
+        Ok(model) => {
+            if model.len() != manifest.model_bytes {
+                return Ok(ManifestCheck::Rejected(format!(
+                    "model file changed since the blob was saved: {} -> {} bytes",
+                    manifest.model_bytes,
+                    model.len()
+                )));
+            }
+            let mtime_ns = model
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64);
+            if mtime_ns != Some(manifest.model_mtime_ns) {
+                return Ok(ManifestCheck::Rejected(match mtime_ns {
+                    Some(actual) => format!(
+                        "model file mtime changed since the blob was saved: {} -> {} ns",
+                        manifest.model_mtime_ns, actual
+                    ),
+                    None => format!(
+                        "model file '{}' has no readable mtime - the manifest's claim cannot be checked",
+                        manifest.model_path
+                    ),
+                }));
+            }
+        }
+    }
+    // self-consistent (the sweep's rule 4, first half) …
+    let expected_key = kv_cache_config_key(
+        &manifest.model_path,
+        manifest.ctx_size,
+        &manifest.cache_type_k,
+        &manifest.cache_type_v,
+        &manifest.flash_attn,
+    );
+    if expected_key != manifest.config_key {
+        return Ok(ManifestCheck::Rejected(format!(
+            "manifest config_key '{}' does not match its own fields (they hash to '{expected_key}') - corrupt",
+            manifest.config_key
+        )));
+    }
+    // … and agreeing with the configuration being restored (second half)
+    let wanted_key = config_key_of(cfg);
+    if manifest.config_key != wanted_key {
+        return Ok(ManifestCheck::Rejected(format!(
+            "manifest config_key '{}' does not match the configuration being restored (key '{wanted_key}')",
+            manifest.config_key
+        )));
+    }
+    Ok(ManifestCheck::Restorable(manifest))
 }
 
 fn remove_file_if_present(path: &Path) -> io::Result<()> {

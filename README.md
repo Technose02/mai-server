@@ -338,12 +338,15 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    swift15 scenario (design §17) ran live — profile-only switch `default` → `slot-2` saved
    `p0__<key>.slot` with no backend restart, the switch back saved `p2__<key>.slot` and
    restored `p0__<key>.slot`, and the prompt-eval skipped the restored prefix
-   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c). **3.3a (2026-11-01):** a
-   successful save now writes the §8 manifest next to the blob (previous sidecar deleted →
-   save → `.tmp` + atomic rename); a save that cannot be described by a manifest (unknown
-   build identity, model file gone) is left manifest-less and keeps the dirty flag set, so a
-   later save can replace it. What still does not exist: the manifest validation on restore
-   (3.3b), budget eviction (3.4), the
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c). **3.3a/3.3b (2026-11-01):**
+   a successful save writes the §8 manifest next to the blob (previous sidecar deleted →
+   save → `.tmp` + atomic rename), and a present blob is restored only when its manifest
+   matches the configuration being restored — build, model size/mtime, and `config_key`
+   (missing/corrupt/mismatched → logged, deleted, empty slot; an unverifiable build skips
+   without deleting); a successful restore refreshes `last_used_at`. A save that cannot be
+   described by a manifest (unknown build identity, model file gone) is left manifest-less
+   and keeps the dirty flag set, so a later save can replace it. What still does not exist:
+   budget eviction (3.4), the
    `/stop` save (3.5) and the shutdown hook (4.1).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
