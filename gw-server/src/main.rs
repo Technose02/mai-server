@@ -361,10 +361,10 @@ fn parse_build_identity_text(text: &str) -> Option<String> {
 fn run_kv_cache_sweep(
     store: &gw_server::infrastructure::kv_cache_store::KvCacheStore,
     kv_cache: &KvCacheConfig,
+    current_build: Option<String>,
     llama_command: &str,
     llama_execdir: &str,
 ) {
-    let current_build = llama_build_identity(llama_command, llama_execdir);
     match &current_build {
         Some(build) => info!(
             "kv-cache sweep: current llama.cpp build '{build}' (from '{llama_command}' in '{llama_execdir}')"
@@ -655,11 +655,14 @@ impl SecurityConfig for MySecurityConfig {
 
 /// The KV-cache outcome of startup handed to the app: the parsed policy and the canonical
 /// directory the spawned LLM backend receives as `--slot-save-path` (`None` = persistence off
-/// for this run). The store itself stays in `main` — dropping it would release the flock.
+/// for this run), plus the identity of the llama.cpp build this run spawns (the manifest's
+/// `llama_build` field, 3.3a; `None` = the binary did not answer `--version`). The store
+/// itself stays in `main` — dropping it would release the flock.
 #[derive(Clone)]
 struct KvCacheStartup {
     config: KvCacheConfig,
     slot_save_path: Option<String>,
+    current_build: Option<String>,
 }
 
 async fn create_app(
@@ -764,6 +767,8 @@ async fn create_app(
         kv_startup.slot_save_path.is_some(),
         kv_startup.slot_save_path.clone().map(PathBuf::from),
         kv_startup.config.min_tokens,
+        // 3.3a: the build identity the manifest's `llama_build` field carries
+        kv_startup.current_build.clone(),
     );
 
     if run_options.skip_default_embedding_startup {
@@ -1085,11 +1090,19 @@ async fn main() {
     log_kv_cache_store(&kv_store);
     // Phase 2.3: the §12 sweep of the directory we now hold — after the store report and before
     // the policy line (design §11), and above all before any controller exists, so no backend of
-    // this run can be running while files are deleted.
+    // this run can be running while files are deleted. The build identity is asked of the
+    // binary once and shared: the sweep's `llama_build` rule and the manifest's field (3.3a).
+    let current_build = kv_store.store().and_then(|_| {
+        llama_build_identity(
+            llamacpp_backend.llamacpp_command(),
+            &backend_config.llm_execdir,
+        )
+    });
     if let Some(store) = kv_store.store() {
         run_kv_cache_sweep(
             store,
             &kv_cache,
+            current_build.clone(),
             llamacpp_backend.llamacpp_command(),
             &backend_config.llm_execdir,
         );
@@ -1113,6 +1126,7 @@ async fn main() {
                 }
             }
         }),
+        current_build,
         config: kv_cache,
     };
 

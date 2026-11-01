@@ -30,7 +30,7 @@
 
 use crate::domain::model::{
     KV_CACHE_MANIFEST_FORMAT, KV_CACHE_MANIFEST_SUFFIX, KV_CACHE_SLOT_EXTENSION, KvCacheManifest,
-    kv_cache_config_key, parse_slot_file_name,
+    kv_cache_config_key, manifest_file_name, parse_slot_file_name,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -710,6 +710,45 @@ fn swap_file_suffix(name: &OsStr, remove: &str, append: &str) -> Option<OsString
     out.extend_from_slice(stem);
     out.extend_from_slice(append.as_bytes());
     Some(OsString::from_vec(out))
+}
+
+// ---------------------------------------------------------------------------
+// the §8 manifest write protocol (phase 3.3a)
+// ---------------------------------------------------------------------------
+
+/// Step 3 of the §8 write protocol: serialize the manifest to
+/// `<blob>.manifest.json.tmp` and `rename` it into place. The rename is atomic on the
+/// store filesystem, so the sidecar is ever observed as the old manifest or the new one,
+/// never half-written. A crash between the blob save and the rename leaves a manifest-less
+/// blob, which sweep rule 1 deletes — the protocol is crash-safe by construction.
+pub fn write_manifest_atomic(
+    dir: &Path,
+    slot_name: &str,
+    manifest: &KvCacheManifest,
+) -> io::Result<PathBuf> {
+    let sidecar_name = manifest_file_name(slot_name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{slot_name}' is not a blob name"),
+        )
+    })?;
+    let final_path = dir.join(&sidecar_name);
+    let tmp_path = dir.join(format!("{sidecar_name}.tmp"));
+    let bytes = serde_json::to_vec(manifest)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    fs::write(&tmp_path, &bytes)?;
+    fs::rename(&tmp_path, &final_path)?;
+    Ok(final_path)
+}
+
+/// Step 1 of the §8 write protocol: the previous sidecar of one blob, if there is one.
+/// `NotFound`-tolerant — a fresh entry has no manifest to remove, and a sidecar whose blob
+/// is already gone is exactly the orphan rule 6 deletes at the next sweep.
+pub fn remove_manifest_if_present(dir: &Path, slot_name: &str) -> io::Result<()> {
+    let Some(sidecar_name) = manifest_file_name(slot_name) else {
+        return Ok(());
+    };
+    remove_file_if_present(&dir.join(sidecar_name))
 }
 
 fn remove_file_if_present(path: &Path) -> io::Result<()> {
@@ -1656,5 +1695,82 @@ mod kv_cache_store_tests {
             "{:?}",
             report.deleted
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // the §8 manifest write protocol (phase 3.3a)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn write_manifest_atomic_lands_the_sidecar_and_leaves_no_tmp_behind() {
+        let base = TempPath::new("manifest-write");
+        let store = KvCacheStore::open(base.path()).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let manifest = honest_manifest(&model);
+        let blob_name = slot_file_name("p0", &manifest.config_key);
+
+        let final_path = write_manifest_atomic(&dir, &blob_name, &manifest).unwrap();
+        assert_eq!(
+            final_path,
+            dir.join(manifest_file_name(&blob_name).unwrap()),
+            "the rename lands on the documented sidecar name"
+        );
+        assert!(final_path.is_file(), "{final_path:?}");
+        assert!(
+            !dir.join(format!(
+                "{}{}{}",
+                blob_name, KV_CACHE_MANIFEST_SUFFIX, ".tmp"
+            ))
+            .exists(),
+            "no .tmp leftover"
+        );
+        // the landed manifest round-trips to what was written
+        let landed: KvCacheManifest =
+            serde_json::from_slice(&fs::read(&final_path).unwrap()).unwrap();
+        assert_eq!(landed, manifest);
+    }
+
+    #[test]
+    fn write_manifest_atomic_replaces_an_existing_sidecar() {
+        let base = TempPath::new("manifest-replace");
+        let store = KvCacheStore::open(base.path()).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut old = honest_manifest(&model);
+        old.n_tokens = 42;
+        let mut new = honest_manifest(&model);
+        new.n_tokens = 43;
+        let blob_name = slot_file_name("p0", &new.config_key);
+        plant_manifest(&dir, &blob_name, &old);
+
+        write_manifest_atomic(&dir, &blob_name, &new).unwrap();
+
+        let landed: KvCacheManifest = serde_json::from_slice(
+            &fs::read(dir.join(manifest_file_name(&blob_name).unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(landed.n_tokens, 43, "the rename replaced the old sidecar");
+    }
+
+    #[test]
+    fn remove_manifest_if_present_removes_only_the_sidecar_and_tolerates_absence() {
+        let base = TempPath::new("manifest-remove");
+        let store = KvCacheStore::open(base.path()).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let manifest = honest_manifest(&model);
+        let blob_name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &blob_name, 16);
+        let sidecar = plant_manifest(&dir, &blob_name, &manifest);
+
+        remove_manifest_if_present(&dir, &blob_name).unwrap();
+        assert!(!sidecar.exists(), "the sidecar went");
+        assert!(blob.exists(), "the blob is untouched");
+
+        // a second call on the now-absent sidecar is not an error
+        remove_manifest_if_present(&dir, &blob_name).unwrap();
+        // a name with no sidecar at all is tolerated too
+        remove_manifest_if_present(&dir, "p9__0000000000000000.slot").unwrap();
     }
 }

@@ -507,6 +507,14 @@ the 40 GiB band at implementation time.)
 > restored `p0__<key>.slot`, the prompt-eval skipped the restored prefix (135 of a 2312-token
 > prompt), both blobs on disk (unreviewed-areas §19c; capture `logs/kvprobe-32e.jsonl`).
 >
+> **Status: 3.3a done (2026-11-01).** A successful save writes the §8 manifest next to the
+> blob: the previous sidecar is deleted, the model file is stat'd, and the manifest lands
+> via `.tmp` + atomic `rename` (`KvCacheManifest::for_save`,
+> `kv_cache_store::write_manifest_atomic`). A save that cannot be described by a manifest
+> (unknown build identity, model file gone, write failure) is left manifest-less on
+> purpose — the sweep deletes it — and keeps the dirty flag set. 3.3b adds the manifest
+> check on restore.
+>
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state
 > transitions were re-derived against this design and re-verified; nothing in them is a defect.

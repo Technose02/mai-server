@@ -1,4 +1,4 @@
-use crate::domain::model::{config_key_of, slot_file_name};
+use crate::domain::model::{KvCacheManifest, config_key_of, slot_file_name};
 use crate::domain::ports::{
     LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, RequestCancel,
 };
@@ -88,6 +88,10 @@ pub struct DefaultModelsService {
     kv_store_dir: Option<PathBuf>,
     /// contexts shorter than this many tokens are never persisted (`KvCacheConfig.min_tokens`)
     kv_min_tokens: usize,
+    /// the identity of the llama.cpp build this run spawns (`b<build>-<commit>`), the
+    /// manifest's `llama_build` field (3.3a) — `None` when the binary did not answer
+    /// `--version`, in which case no manifest is written (never guessed at)
+    kv_llama_build: Option<String>,
     /// the activation lock for the single LLM slot (D40): switch detection, the wait for the
     /// wanted configuration and the KV-state update run under it, so concurrent requests for
     /// different models serialize on the one slot instead of cancelling each other's loads
@@ -107,6 +111,7 @@ impl DefaultModelsService {
         kv_persistence_enabled: bool,
         kv_store_dir: Option<PathBuf>,
         kv_min_tokens: usize,
+        kv_llama_build: Option<String>,
     ) -> Arc<dyn ModelsServiceInPort> {
         Arc::new(Self {
             llamacpp_languagemodel_controller,
@@ -122,6 +127,7 @@ impl DefaultModelsService {
             kv_persistence_enabled,
             kv_store_dir,
             kv_min_tokens,
+            kv_llama_build,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -304,15 +310,28 @@ impl DefaultModelsService {
         let filename = slot_file_name(profile.file_stem(), &config_key);
         match client.save(0, &filename).await {
             Ok(result) => {
-                self.kv_state
-                    .lock()
-                    .unwrap()
-                    .dirty
-                    .insert((profile, config_key.clone()), false);
-                info!(
-                    "kv-save: wrote {} tokens ({} bytes) to '{filename}' for ('{profile}', {config_key}) - the dirty flag is cleared",
-                    result.n_tokens, result.n_bytes
-                );
+                // §8 write protocol: the previous sidecar goes, the model is stat'd, and the
+                // fresh manifest lands via `.tmp` + `rename` (atomic). A save that succeeded
+                // but cannot be described by a manifest is not restorable (sweep rule 1),
+                // so the dirty flag stays set until a later save can replace the blob.
+                match self.write_save_manifest(profile, &filename, cfg, result.n_tokens) {
+                    Ok(()) => {
+                        self.kv_state
+                            .lock()
+                            .unwrap()
+                            .dirty
+                            .insert((profile, config_key.clone()), false);
+                        info!(
+                            "kv-save: wrote {} tokens ({} bytes) to '{filename}' (+ manifest) for ('{profile}', {config_key}) - the dirty flag is cleared",
+                            result.n_tokens, result.n_bytes
+                        );
+                    }
+                    Err(reason) => {
+                        warn!(
+                            "kv-save: manifest for '{filename}' not written ({reason}) - the blob is not restorable until a later save replaces it, the dirty flag stays set"
+                        );
+                    }
+                }
             }
             Err(error) => {
                 warn!(
@@ -320,6 +339,66 @@ impl DefaultModelsService {
                 );
             }
         }
+    }
+
+    /// The §8 write protocol after a successful save (3.3a): delete the previous sidecar (a
+    /// half-written blob must have no manifest), stat the model file, and write the fresh
+    /// manifest to `<sidecar>.tmp` then `rename` it into place (atomic on the store
+    /// filesystem). `Err(reason)` — the manifest is skipped on purpose, never guessed at —
+    /// when this run has no known build identity, the model file cannot be stat'd, or the
+    /// write itself fails; the blob is then left without a manifest, which the sweep
+    /// deletes at the next start.
+    fn write_save_manifest(
+        &self,
+        profile: Profile,
+        filename: &str,
+        cfg: &LlamaCppConfigArgs,
+        n_tokens: u64,
+    ) -> Result<(), String> {
+        let Some(store_dir) = &self.kv_store_dir else {
+            return Err("no store directory for this run".to_owned());
+        };
+        let Some(llama_build) = &self.kv_llama_build else {
+            return Err(
+                "this run could not read the llama.cpp build - the manifest is skipped".to_owned(),
+            );
+        };
+        // the previous sidecar goes first: between the save and the rename below the new
+        // blob has no manifest, and a half-written blob must never have one
+        crate::infrastructure::kv_cache_store::remove_manifest_if_present(store_dir, filename)
+            .map_err(|error| format!("cannot remove the previous manifest ({error})"))?;
+        // the manifest is honest about the weights at save time
+        let model = std::fs::metadata(&cfg.model_path).map_err(|error| {
+            format!(
+                "model file '{}' cannot be stat'd ({error}) - the manifest is skipped",
+                cfg.model_path
+            )
+        })?;
+        let model_mtime_ns = model
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .ok_or_else(|| {
+                format!(
+                    "model file '{}' has no readable mtime - the manifest is skipped",
+                    cfg.model_path
+                )
+            })?;
+        let manifest = KvCacheManifest::for_save(
+            llama_build,
+            profile,
+            cfg,
+            model.len(),
+            model_mtime_ns,
+            n_tokens,
+            chrono::Utc::now(),
+        );
+        crate::infrastructure::kv_cache_store::write_manifest_atomic(
+            store_dir, filename, &manifest,
+        )
+        .map_err(|error| format!("cannot write the manifest ({error})"))?;
+        Ok(())
     }
 
     /// Restores the blob `<stem>__<key>.slot` into slot 0 for `(profile, cfg)` (design §9,
@@ -684,10 +763,20 @@ mod kv_state_tests {
     /// A [`LlamaCppConfigArgs`] with only the identifying fields set — enough for the state
     /// transitions, which only ever look at `group_key` / `config_key_of`.
     fn test_args(alias: &str, model: &str, ctx: ContextSize) -> Arc<LlamaCppConfigArgs> {
+        test_args_with_model(alias, &PathBuf::from(model), ctx)
+    }
+
+    /// The same, with the model given as a path — 3.3a's manifest tests need a model file
+    /// that actually exists (the manifest is honest about its size and mtime).
+    fn test_args_with_model(
+        alias: &str,
+        model: &std::path::Path,
+        ctx: ContextSize,
+    ) -> Arc<LlamaCppConfigArgs> {
         Arc::new(LlamaCppConfigArgs {
             alias: alias.into(),
             api_key: None,
-            model_path: model.into(),
+            model_path: model.to_string_lossy().into_owned(),
             mmproj_path: None,
             model_draft: None,
             prio: None,
@@ -858,6 +947,7 @@ mod kv_state_tests {
             kv_persistence_enabled: false,
             kv_store_dir: None,
             kv_min_tokens: 2048,
+            kv_llama_build: None,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -872,6 +962,7 @@ mod kv_state_tests {
         kv_slot_client: Arc<KvSlotClient>,
         kv_store_dir: PathBuf,
         kv_min_tokens: usize,
+        kv_llama_build: Option<String>,
     ) -> DefaultModelsService {
         DefaultModelsService {
             llamacpp_languagemodel_controller: llm,
@@ -887,6 +978,7 @@ mod kv_state_tests {
             kv_persistence_enabled: true,
             kv_store_dir: Some(kv_store_dir),
             kv_min_tokens,
+            kv_llama_build,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -1631,6 +1723,17 @@ mod kv_state_tests {
         dir
     }
 
+    /// A small fake model file, outside the store directory (like a real GGUF is). 3.3a's
+    /// manifest is honest about its size and mtime, so it must exist.
+    fn temp_model_file(label: &str, bytes: usize) -> PathBuf {
+        let model = std::env::temp_dir().join(format!(
+            "mai-kvsavelore-{label}-{}-model.gguf",
+            std::process::id()
+        ));
+        std::fs::write(&model, vec![b'm'; bytes]).unwrap();
+        model
+    }
+
     /// A persisted service wired to the controllable stub, with `cfg_a` running and the
     /// `(profile, cfg_a)` dirty flag **not** set — the common setup of the 3.2c tests.
     /// Returns the store directory the service was built with, so a test can place a
@@ -1645,7 +1748,9 @@ mod kv_state_tests {
         Arc<LlamaCppConfigArgs>,
         PathBuf,
     ) {
-        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        // 3.3a: the manifest is honest about the model file, so it must exist
+        let model = temp_model_file("persisted", 4096);
+        let cfg_a = test_args_with_model("modelA", &model, ContextSize::T262144);
         let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
         let llm = TestController::new(
             Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
@@ -1672,6 +1777,8 @@ mod kv_state_tests {
                 client,
                 store_dir.clone(),
                 min_tokens,
+                // 3.3a: this run knows its build identity, so the manifest is written
+                Some("b11829-184f65360".to_owned()),
             ),
             kv,
             cfg_a,
@@ -1860,6 +1967,7 @@ mod kv_state_tests {
             client,
             temp_store_dir("unavail"),
             2048,
+            Some("b11829-184f65360".to_owned()),
         );
 
         service.save_kv(Some(default), &cfg_a).await;
@@ -1948,6 +2056,323 @@ mod kv_state_tests {
                 .get(&(default, config_key_of(&cfg_a))),
             Some(&true),
             "kept on failure"
+        );
+    }
+
+    // --- 3.3a: the §8 manifest write in `save_kv` --------------------------------
+
+    /// The store directory a 3.3a test's service was built with, resolved from the
+    /// returned tuple (named for the assertion sites).
+    ///
+    /// The §8 manifest next to a successfully saved blob: every field honest — the
+    /// build identity, the config key of the resolved cfg, the profile url name,
+    /// the model file's size and mtime at save time, the §6 fields, the token count
+    /// the backend reported — and no `.tmp` leftover.
+    #[tokio::test]
+    async fn a_successful_save_writes_the_manifest_next_to_the_blob() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("manifest"), 2048);
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let key = config_key_of(&cfg_a);
+        let sidecar_name = format!("p0__{key}.manifest.json");
+        let sidecar = dir.join(&sidecar_name);
+        assert!(sidecar.is_file(), "the sidecar was written");
+        assert!(
+            !dir.join(format!("{sidecar_name}.tmp")).exists(),
+            "no .tmp leftover"
+        );
+        let manifest: KvCacheManifest =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(
+            manifest.format,
+            crate::domain::model::KV_CACHE_MANIFEST_FORMAT
+        );
+        assert_eq!(manifest.llama_build, "b11829-184f65360");
+        assert_eq!(manifest.config_key, key);
+        assert_eq!(manifest.profile, "default");
+        // honest about the weights at save time
+        let model = std::fs::metadata(&cfg_a.model_path).unwrap();
+        assert_eq!(manifest.model_path, cfg_a.model_path);
+        assert_eq!(manifest.model_bytes, model.len());
+        let mtime_ns = model
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        assert_eq!(manifest.model_mtime_ns, mtime_ns);
+        // the §6 fields of the resolved configuration
+        assert_eq!(manifest.ctx_size, 262144);
+        assert_eq!(manifest.cache_type_k, "q8_0");
+        assert_eq!(manifest.cache_type_v, "q8_0");
+        assert_eq!(manifest.flash_attn, "on");
+        // the token count the stub backend reported for the save
+        assert_eq!(manifest.n_tokens, 1000);
+        assert!(manifest.saved_at <= chrono::Utc::now());
+        assert_eq!(manifest.last_used_at, manifest.saved_at, "a save is a use");
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&false),
+            "cleared with the manifest"
+        );
+    }
+
+    /// §8 step 1 + 3 together: a successful save **replaces** the previous sidecar of
+    /// the same blob (an older save's `n_tokens` must not survive a newer save).
+    #[tokio::test]
+    async fn a_save_replaces_the_previous_manifest_of_the_same_blob() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("replace-manifest"), 2048);
+        let default = profile("default");
+        let key = config_key_of(&cfg_a);
+        // an older sidecar for the same blob, as a previous run left it
+        let old_sidecar = KvCacheManifest {
+            n_tokens: 42,
+            saved_at: chrono::Utc::now() - chrono::Duration::hours(24),
+            ..KvCacheManifest::for_save(
+                "b11829-184f65360",
+                default,
+                &cfg_a,
+                1,
+                1,
+                42,
+                chrono::Utc::now(),
+            )
+        };
+        crate::infrastructure::kv_cache_store::write_manifest_atomic(
+            &dir,
+            &slot_file_name("p0", &key),
+            &old_sidecar,
+        )
+        .unwrap();
+        kv.lock().unwrap().mark_dirty(default, &key);
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let landed: KvCacheManifest = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(format!("p0__{key}.manifest.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(landed.n_tokens, 1000, "the rename replaced the old sidecar");
+        assert_eq!(kv.lock().unwrap().dirty.get(&(default, key)), Some(&false));
+    }
+
+    /// The 3.2c failure semantics survive the write protocol: a failed save writes no
+    /// manifest and leaves the previous sidecar (and its blob) exactly as they were.
+    #[tokio::test]
+    async fn a_failed_save_keeps_the_previous_manifest() {
+        let fail_save = Arc::new(AtomicBool::new(true));
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: fail_save.clone(),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("failed-save-manifest"), 2048);
+        let default = profile("default");
+        let key = config_key_of(&cfg_a);
+        let previous = KvCacheManifest::for_save(
+            "b11829-184f65360",
+            default,
+            &cfg_a,
+            1,
+            1,
+            42,
+            chrono::Utc::now(),
+        );
+        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+            &dir,
+            &slot_file_name("p0", &key),
+            &previous,
+        )
+        .unwrap();
+        kv.lock().unwrap().mark_dirty(default, &key);
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "the save was attempted");
+        let landed: KvCacheManifest =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(landed, previous, "the previous sidecar is untouched");
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&true),
+            "kept on failure"
+        );
+    }
+
+    /// No known build identity: the manifest is skipped (never guessed at), the blob is
+    /// left without one, and the dirty flag stays set for a later save to replace it.
+    #[tokio::test]
+    async fn a_save_without_a_known_build_writes_no_manifest() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let store_dir = temp_store_dir("no-build");
+        let model = temp_model_file("no-build", 4096);
+        let cfg_a = test_args_with_model("modelA", &model, ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let service = build_persisted_service(
+            llm,
+            emb,
+            loader,
+            kv.clone(),
+            client,
+            store_dir.clone(),
+            2048,
+            None, // the build identity is unknown for this run
+        );
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let key = config_key_of(&cfg_a);
+        assert_eq!(posts.lock().unwrap().len(), 1, "the save itself succeeded");
+        assert!(
+            !store_dir.join(format!("p0__{key}.manifest.json")).exists(),
+            "no manifest was written"
+        );
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&true),
+            "kept - the blob is not restorable without a manifest"
+        );
+    }
+
+    /// The model file is gone (deleted while the backend ran): the manifest cannot be
+    /// honest, so it is skipped and the dirty flag stays set.
+    #[tokio::test]
+    async fn a_save_with_a_gone_model_file_writes_no_manifest() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let store_dir = temp_store_dir("gone-model");
+        // the model path exists in the config but not on disk
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
+        });
+        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let service = build_persisted_service(
+            llm,
+            emb,
+            loader,
+            kv.clone(),
+            client,
+            store_dir.clone(),
+            2048,
+            Some("b11829-184f65360".to_owned()),
+        );
+        let default = profile("default");
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        let key = config_key_of(&cfg_a);
+        assert_eq!(posts.lock().unwrap().len(), 1, "the save itself succeeded");
+        assert!(
+            !store_dir.join(format!("p0__{key}.manifest.json")).exists(),
+            "no manifest was written"
+        );
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&true),
+            "kept - the manifest cannot be honest about a gone file"
         );
     }
 
@@ -2092,8 +2517,11 @@ mod kv_state_tests {
         Arc<LlamaCppConfigArgs>,
         PathBuf,
     ) {
-        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
-        let cfg_b = test_args("modelB", "/m/b.gguf", ContextSize::T262144);
+        // 3.3a: the manifest is honest about the model files, so they must exist
+        let model_a = temp_model_file("switch-a", 4096);
+        let model_b = temp_model_file("switch-b", 8192);
+        let cfg_a = test_args_with_model("modelA", &model_a, ContextSize::T262144);
+        let cfg_b = test_args_with_model("modelB", &model_b, ContextSize::T262144);
         let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
         let llm = TestController::new(
             Arc::new(std::sync::Mutex::new(initial(&cfg_a))),
@@ -2121,6 +2549,8 @@ mod kv_state_tests {
                 client,
                 store_dir.clone(),
                 min_tokens,
+                // 3.3a: this run knows its build identity, so the manifest is written
+                Some("b11829-184f65360".to_owned()),
             ),
             kv,
             cfg_a,

@@ -21,6 +21,7 @@
 //! Rust versions, so a compiler upgrade would orphan every cache on disk. FNV-1a/64 is a fixed
 //! algorithm over fixed bytes — this function will return the same value forever, or it is a bug.
 
+use crate::domain::profile::Profile;
 use inference_backends::LlamaCppConfigArgs;
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +79,65 @@ pub struct KvCacheManifest {
     pub last_used_at: chrono::DateTime<chrono::Utc>,
 }
 
+impl KvCacheManifest {
+    /// The §8 manifest of one successful save: the §6 fields of `cfg` (the canonical model
+    /// path, the effective ctx, the KV types and the flash-attn state — D41 guarantees
+    /// `model_path` is the canonical string the config key hashes), the model file's size
+    /// and mtime **at save time** (the caller stats it), and the token count the backend
+    /// reported for the save. `saved_at` and `last_used_at` are both `now` — a save is a
+    /// use (§13).
+    pub fn for_save(
+        llama_build: &str,
+        profile: Profile,
+        cfg: &LlamaCppConfigArgs,
+        model_bytes: u64,
+        model_mtime_ns: u64,
+        n_tokens: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn) = kv_key_fields(cfg);
+        Self {
+            format: KV_CACHE_MANIFEST_FORMAT,
+            llama_build: llama_build.to_owned(),
+            config_key: kv_cache_config_key(
+                &model_path,
+                ctx_size,
+                &cache_type_k,
+                &cache_type_v,
+                &flash_attn,
+            ),
+            profile: profile.url_name().to_owned(),
+            model_path,
+            model_bytes,
+            model_mtime_ns,
+            ctx_size,
+            cache_type_k,
+            cache_type_v,
+            flash_attn,
+            n_tokens,
+            saved_at: now,
+            last_used_at: now,
+        }
+    }
+}
+
+/// The §6 fields of a resolved configuration, as the config key and the manifest carry
+/// them: the canonical model path, the effective ctx (0 for an unset one), the KV cache
+/// types and the flash-attn state (empty strings for unset optionals). One place, so
+/// [`config_key_of`] and [`KvCacheManifest::for_save`] can never disagree.
+fn kv_key_fields(args: &LlamaCppConfigArgs) -> (String, u64, String, String, String) {
+    (
+        args.model_path.clone(),
+        args.ctx_size.as_ref().map(u64::from).unwrap_or(0),
+        args.cache_type_k.clone().unwrap_or_default(),
+        args.cache_type_v.clone().unwrap_or_default(),
+        args.flash_attn
+            .as_ref()
+            .map(|value| -> String { value.clone().into() })
+            .unwrap_or_default(),
+    )
+}
+
 /// The config key of one KV-cache entry (§6): FNV-1a/64 over
 /// `model_path \0 ctx_size \0 cache_type_k \0 cache_type_v \0 flash_attn`
 /// printed as 16 lowercase hex chars.
@@ -122,16 +182,9 @@ pub fn kv_cache_config_key(
 /// every alias; this only matters for hand-built configs in tests). The dirty flags and the
 /// slot/manifest file names of phase 3 are keyed by this value.
 pub fn config_key_of(args: &LlamaCppConfigArgs) -> String {
-    let ctx_size = args.ctx_size.as_ref().map(u64::from).unwrap_or(0);
-    let cache_type_k = args.cache_type_k.clone().unwrap_or_default();
-    let cache_type_v = args.cache_type_v.clone().unwrap_or_default();
-    let flash_attn = args
-        .flash_attn
-        .as_ref()
-        .map(|value| -> String { value.clone().into() })
-        .unwrap_or_default();
+    let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn) = kv_key_fields(args);
     kv_cache_config_key(
-        &args.model_path,
+        &model_path,
         ctx_size,
         &cache_type_k,
         &cache_type_v,
@@ -485,6 +538,55 @@ mod kvcache_tests {
         assert_eq!(
             config_key_of(&a),
             kv_cache_config_key(&a.model_path, 262144, "q8_0", "q8_0", "on")
+        );
+    }
+
+    #[test]
+    fn for_save_builds_the_manifest_from_the_cfg_fields_and_the_save_facts() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let cfg = args_with(
+            Some(ContextSize::T262144),
+            Some("q8_0".into()),
+            Some("q8_0".into()),
+            Some(OnOffAutoValue::On),
+        );
+        let manifest = KvCacheManifest::for_save(
+            "b11829-184f65360",
+            Profile::from_url_segment("slot-1").unwrap(),
+            &cfg,
+            1234,
+            5678,
+            4096,
+            now,
+        );
+        assert_eq!(manifest.format, KV_CACHE_MANIFEST_FORMAT);
+        assert_eq!(manifest.llama_build, "b11829-184f65360");
+        assert_eq!(manifest.profile, "slot-1");
+        assert_eq!(manifest.model_path, "/data0/models/m.gguf");
+        assert_eq!(manifest.model_bytes, 1234);
+        assert_eq!(manifest.model_mtime_ns, 5678);
+        assert_eq!(manifest.ctx_size, 262144);
+        assert_eq!(manifest.cache_type_k, "q8_0");
+        assert_eq!(manifest.cache_type_v, "q8_0");
+        assert_eq!(manifest.flash_attn, "on");
+        assert_eq!(manifest.n_tokens, 4096);
+        assert_eq!(manifest.saved_at, now);
+        assert_eq!(manifest.last_used_at, now, "a save is a use (§13)");
+        // the config key is exactly the key of the resolved configuration, and re-hashing
+        // the manifest's own fields reproduces it (the sweep's corruption rule relies on
+        // this property of every manifest this code writes)
+        assert_eq!(manifest.config_key, config_key_of(&cfg));
+        assert_eq!(
+            manifest.config_key,
+            kv_cache_config_key(
+                &manifest.model_path,
+                manifest.ctx_size,
+                &manifest.cache_type_k,
+                &manifest.cache_type_v,
+                &manifest.flash_attn
+            )
         );
     }
 

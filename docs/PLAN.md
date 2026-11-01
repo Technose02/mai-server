@@ -115,8 +115,26 @@ DONE P3.2e  phase-3 closeout: gates green 2026-10-30 (117 lib +1 ignored / 11 bi
           commit fixed the stale startup line ("not implemented yet (phase 3)" →
           "KV-cache save/restore is live (P3.2)").
           Green: 117 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.3 (manifest write protocol: delete manifest → save → atomic rename) +
-          validation
+DONE P3.3a  the §8 manifest write in `save_kv` (3.3, first of a/b/c). After a successful
+          `POST /slots/0?action=save`: the previous sidecar is deleted, the model file is
+          stat'd, and the fresh `KvCacheManifest` (`KvCacheManifest::for_save` — build
+          identity, config key, profile url name, model path/size/mtime, the §6 fields,
+          `n_tokens`, `saved_at` = `last_used_at`) is written to `<sidecar>.tmp` then
+          `rename`d into place (atomic — `kv_cache_store::write_manifest_atomic` /
+          `remove_manifest_if_present`). A save that cannot be described by a manifest
+          (this run has no known build identity, the model file cannot be stat'd, or the
+          write fails) is left manifest-less on purpose — the sweep deletes it at the next
+          start — and keeps the dirty flag set so a later save can replace it; a failed
+          save keeps the previous sidecar exactly as it was (the 3.2c failure semantics
+          survive). The build identity is asked of the binary once in `main` (the same
+          call the sweep already made) and shared: `KvCacheStartup.current_build` →
+          `DefaultModelsService` (new `create_service` parameter). 9 new tests (5 service
+          tests against the stub slot server + a real temp store dir, 3 for the store
+          helpers, 1 for `for_save`).
+          Green: 126 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.3b (manifest validation in `restore_kv`: missing/corrupt/mismatched →
+          log, delete blob + manifest, proceed empty; `last_used_at` refresh) + 3.3c
+          closeout
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

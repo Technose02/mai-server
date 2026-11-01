@@ -199,7 +199,7 @@ to that build.
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
 the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d made saving and
-restoring live** (the location is created and locked at startup, the filesystem under it is
+restoring live, P3.3a writes the §8 manifest** (the location is created and locked at startup, the filesystem under it is
 reported, every `*.slot` / manifest that cannot be restored is deleted before the first spawn,
 the language-model `llama-server` receives `--slot-save-path`, and a profile or model switch
 saves and restores the profile's blob — the gateway says so in an `info` line right after the
@@ -338,8 +338,12 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    swift15 scenario (design §17) ran live — profile-only switch `default` → `slot-2` saved
    `p0__<key>.slot` with no backend restart, the switch back saved `p2__<key>.slot` and
    restored `p0__<key>.slot`, and the prompt-eval skipped the restored prefix
-   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c).
-   What still does not exist: the manifest write protocol (3.3), budget eviction (3.4), the
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c). **3.3a (2026-11-01):** a
+   successful save now writes the §8 manifest next to the blob (previous sidecar deleted →
+   save → `.tmp` + atomic rename); a save that cannot be described by a manifest (unknown
+   build identity, model file gone) is left manifest-less and keeps the dirty flag set, so a
+   later save can replace it. What still does not exist: the manifest validation on restore
+   (3.3b), budget eviction (3.4), the
    `/stop` save (3.5) and the shutdown hook (4.1).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
