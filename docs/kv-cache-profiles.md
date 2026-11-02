@@ -249,9 +249,9 @@ ensure_served(profile, model_alias):
 > is the sweep's age bound: entries whose
 > `max(blob mtime, last_used_at)` is older than N days are deleted. A directory it cannot use — a
 > second instance holding the lock, an unwritable path — warns and turns persistence off **for that
-> run**; the gateway starts regardless (D30). Still inert: `--kv-cache-max-gb` bounds nothing yet
-> (3.4 evicts), `min-tokens` skips nothing yet (3.4), and nothing is saved or restored (phase 3 —
-> the flag alone only makes the child *able* to serve `POST /slots?action=…`).
+> run**; the gateway starts regardless (D30). With phase 3 the flag acts end to end: saves
+> and restores run on profile/model switches (3.2-3.3), `min-tokens` gates the save (3.2c),
+> and `--kv-cache-max-gb` is the post-save eviction budget (3.4).
 > `--kv-cache-profiles` gates the `/{profile}/…` routes, a defined-but-disabled profile being a
 > `404` (D28). Relative locations resolve against the executable's directory, never the cwd.
 
@@ -523,9 +523,23 @@ the 40 GiB band at implementation time.)
 > `config_key` matching the configuration being restored. A match is what makes a restore
 > *safe*, not just possible: mismatched entries are logged, deleted (blob + manifest) and
 > the slot proceeds empty; an unverifiable build skips without deleting; a successful
-> restore refreshes `last_used_at` and rewrites the sidecar atomically (the §13/3.4 hook).
-> **3.3 is closed** — next is 3.4 (budget eviction: the pre-save free-space gate and the
-> post-save LRU by `last_used_at`, against the 2.2 `effective_budget_gib`).
+> restore refreshes `last_used_at` and rewrites the sidecar atomically (the §13 hook).
+>
+> **Status: 3.4 done (2026-11-02) — phase 3 is closed except 3.5.** The §13 budget policy is
+> live in `save_kv`: **before** the save, a fresh `statfs` of the store directory refuses the
+> save with a warning when fewer than 1 GiB are free after the reserve (`pre_save_space_ok`,
+> `MIN_FREE_BEFORE_SAVE_BYTES`); **after** a successful save + manifest, `enforce_budget`
+> deletes the entry with the oldest `last_used_at` (manifest time, blob-mtime fallback),
+> never the file just written, until the directory total is within
+> `effective_budget_gib(max_gb)` of that fresh `statfs` — one `kv-budget: evicted …` line per
+> eviction (profile, tokens, age, size) plus a summary. The directory is re-scanned after
+> every deletion, so a delete race converges on the next-oldest (unreviewed-areas §24a:
+> the live eviction ran in the closeout probe; the 1 GiB skip and the race are unit-
+> tested only). `--kv-cache-max-gb` is threaded to the service (`kv_max_gb`); the budget is
+> always computed at call time, never from the startup report. 16 new tests (5 store +
+> 2 service, over the 3.3's 16); gates green: 140 lib (+1 ignored) + 11 bin + 31
+> integration. Next is 3.5 (`/stop` saves the current profile before stopping; D42 —
+> `/stop` stops the embeddings backend too, already in the code, pinned by a test).
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state

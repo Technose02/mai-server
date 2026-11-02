@@ -160,10 +160,23 @@ DONE P3.3  closeout: the §8 write protocol (3.3a) and the §8/§9 restore-time 
           refreshed only by a successful restore (§23c). 16 new tests over 3.3a+b; the
           3.2c/3.2d tests that planted manifest-less blobs now plant valid sidecars.
           Green: 133 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.4 (budget eviction: pre-save free-space gate, post-save LRU by
-          `last_used_at` excluding the file just written, against `effective_budget_gib`),
-          then 3.5 (`/stop` saves the current profile before stopping; D42 — `/stop`
-          stops the embeddings backend too, already in the code, pinned by a test)
+DONE P3.4  budget eviction live (2026-11-02): `save_kv` skips the save with a warning when a
+          fresh `statfs` of the store directory leaves under 1 GiB free after the reserve
+          (`pre_save_space_ok`), and after a successful save + manifest `enforce_budget`
+          deletes the oldest entries by `last_used_at` (blob-mtime fallback) — never the
+          file just written — until the directory total is within `effective_budget_gib`
+          of that fresh statfs; re-scan after every deletion, so a delete race converges.
+          7 new tests (5 store + 2 service). Live closeout probe (spare ports, build-rocm
+          `b12033-785322d17`, `--kv-cache-max-gb 1`): sweep deleted the two manifest-less
+          3.2e blobs (9.5 GiB), a switch saved `p0` (776.3 MiB) within budget, the switch
+          back saved `p2` (935.4 MiB) and evicted `p0` — log + summary lines as designed
+          (unreviewed-areas §24a). 24b: pre-existing flake found (stub slot server can
+          miss an early POST; verified on the pristine tree, not fixed). Green:
+          140 lib (+1 ignored) + 11 bin + 31 integration
+NEXT      Phase 3.5 (`/stop` saves the current profile before stopping via
+          `save_current_before_stop()` under the 3.2b activation lock; D42 — `/stop`
+          stops the embeddings backend too, already in the code, pinned by a test),
+          then the two queued deep reviews (P3.2, P3.3)
 OPEN      two deep reviews pending, queued after 3.4 and 3.5 (2026-11-02): one of **P3.2**
           (the activation lock D40, `save_kv`/`restore_kv`, the §9 case table, the live
           closeout — incl. the un-exercised model switch and the failed save/restore

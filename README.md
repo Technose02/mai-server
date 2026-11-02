@@ -208,9 +208,9 @@ policy line):
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
 | `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<dir of the executable>/persisted_kv_caches` | where the blobs live — **created, `flock`-ed, swept at startup (P2.2/P2.3) and passed to the spawned LLM backend as `--slot-save-path` (P2.4)**; `none` disables persistence and touches nothing. A relative path resolves against the **executable's directory**, never the cwd. Cannot use it (second instance holds `.lock`, path unwritable) → warn, persistence off **for this run**, gateway starts anyway (D30) |
-| `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | blob budget; the startup line also prints the number the filesystem actually allows — `min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`. Nothing acts on it before the 3.4 eviction |
+| `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | **live as of 3.4**: the post-save blob budget — the startup line prints the number the filesystem actually allows (`min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`), and after every successful save the oldest entries (never the one just written) are evicted until the directory total fits it, one `kv-budget: evicted …` log line each |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | **live as of P2.3**: the startup sweep deletes entries not used for N days — age measured from last use, `max(blob mtime, manifest last_used_at)`; a manifest-less, foreign-build, corrupt or weight-changed blob goes regardless of age |
-| `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | contexts shorter than this are never persisted |
+| `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | **live as of 3.2c**: contexts shorter than this are never persisted; a save is also skipped when the store filesystem has under 1 GiB free after the reserve (3.4) |
 | `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many entries of the profile table are enabled — **this gates the `/{profile}/…` routes already today**; out of range is clamped and named in the startup line |
 
 ### Environment
@@ -345,9 +345,13 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    (missing/corrupt/mismatched → logged, deleted, empty slot; an unverifiable build skips
    without deleting); a successful restore refreshes `last_used_at`. A save that cannot be
    described by a manifest (unknown build identity, model file gone) is left manifest-less
-   and keeps the dirty flag set, so a later save can replace it. What still does not exist:
-   budget eviction (3.4), the
-   `/stop` save (3.5) and the shutdown hook (4.1).
+   and keeps the dirty flag set, so a later save can replace it. **3.4 (2026-11-02):** the §13
+   budget policy — a save is skipped with a warning when the store filesystem has under
+   1 GiB free after the reserve, and after every successful save the oldest entries
+   (by `last_used_at`, never the one just written) are evicted until the directory total
+   fits the fs-bound budget ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §24a —
+   the live eviction ran in the closeout probe). What still does not exist: the `/stop`
+   save (3.5) and the shutdown hook (4.1).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

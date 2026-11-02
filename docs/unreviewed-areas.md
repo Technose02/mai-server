@@ -686,6 +686,35 @@ Design §13 says "last save **or restore**". A failed `POST …?action=restore` 
 the sidecar keeps its old `last_used_at` and the blob's age stays honest. (Refreshing on
 *attempt* would let a repeatedly failing restore shield the blob from the age sweep.)
 
+## 24. Findings from the budget policy (P3 step 3.4, 2026-11-02)
+
+### 24a. The live eviction ran; the two other branches were not exercised live
+
+The 3.4 closeout probe (2026-11-02, spare ports 11435/11999/11998, build-rocm
+`b12033-785322d17` — the same binary production serves, `--kv-cache-min-tokens 512
+--kv-cache-max-gb 1`, swift15 `-min` alias, 84 → 66 GiB available over the run, production
+backends 11440/11441 untouched): the startup sweep deleted the two manifest-less 3.2e blobs
+(9.5 GiB, rule 1) live; a profile switch saved `p0__10ff08f9e59802b4.slot` (758 tokens /
+776.3 MiB + manifest) — within budget, **no** eviction; the switch back saved
+`p2__10ff08f9e59802b4.slot` (1013 tokens / 935.4 MiB + manifest) and the budget pass evicted
+`p0` (oldest `last_used_at`, 136 s old) with the log line
+`kv-budget: evicted 'p0__…' (profile default, 758 tokens, last used 136 seconds ago, 776.3 MiB)`
+and summary `total 1.7 GiB -> 935.4 MiB against the 1 GiB budget`; only `p2` + its sidecar
+remained on disk. Capture: `logs/gateway-34c-20261102T051715Z.log`. Not exercised live:
+the pre-save 1 GiB free-space skip and the delete-race re-scan (unit-tested only — the
+store tests cover both, the skip with a fabricated `FsReport`, the race with a
+pre-deleted entry).
+
+### 24b. Pre-existing flake: the stub slot server can miss an early POST
+
+While verifying 3.4 the full `--lib` suite failed intermittently (one test per run,
+different tests — `a_present_blob_is_restored`, `a_restored_blob_gets_its_last_used_at_
+refreshed`, …) with "the restore/save was not attempted": the POST to the in-test stub
+arrives before the `tokio::spawn`ed axum server starts accepting, so it is refused. Verified
+pre-existing on the pristine tree (the same failure on `c5f5f37` before any 3.4 change);
+3.4's two extra concurrent stubs raise the per-run odds slightly. Not fixed (not asked for);
+the gate is run until green, as before.
+
 ---
 
 ## Deliberately not changed (so nobody "fixes" them by accident)
