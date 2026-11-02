@@ -203,7 +203,9 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 /// `statfs(2)` on a path that must exist.
-fn statfs(path: &Path) -> io::Result<FsReport> {
+/// Measure the filesystem under `path` fresh (the 2.2 report, recomputed on demand — 3.4's
+/// pre-save gate and eviction work against the numbers as of *now*, not as of startup).
+pub fn statfs(path: &Path) -> io::Result<FsReport> {
     let c_path = CString::new(OsStr::new(path.as_os_str()).as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))?;
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
@@ -902,6 +904,223 @@ fn remove_file_if_present(path: &Path) -> io::Result<()> {
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
+}
+
+// ---------------------------------------------------------------------------
+// the §13 budget policy: pre-save gate + post-save LRU eviction (phase 3.4)
+// ---------------------------------------------------------------------------
+
+/// Below this much free space (after the reserve) a save is skipped (design §13): never
+/// start a multi-GiB write the disk cannot finish.
+pub const MIN_FREE_BEFORE_SAVE_BYTES: u64 = GIB;
+
+/// The pre-save space gate (design §13): may a save start against this filesystem report?
+/// `available_for_cache_bytes` is `f_bavail` minus the reserve, so an exhausted disk and a
+/// disk full of reserves both refuse.
+pub fn pre_save_space_ok(fs: &FsReport) -> bool {
+    fs.available_for_cache_bytes() >= MIN_FREE_BEFORE_SAVE_BYTES
+}
+
+/// One eviction, for the per-file `info` line and the report. `profile`/`n_tokens`/
+/// `last_used_at` come from the entry's manifest when it can be read; a manifest-less
+/// entry is reported by its blob mtime alone (the §13 age fallback).
+#[derive(Clone, Debug)]
+pub struct EvictionDeletion {
+    /// bare blob name (blobs live in the store directory; the log adds no path)
+    pub file_name: String,
+    pub profile: Option<String>,
+    pub n_tokens: Option<u64>,
+    /// manifest `last_used_at`, falling back to the blob mtime
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub bytes: u64,
+}
+
+impl EvictionDeletion {
+    /// The entry's age at `now`, human-readable (the sweep's `max(mtime, last_used_at)` is the
+    /// age *rule*; the LRU key is the manifest time with the mtime fallback, §13).
+    pub fn display_age(&self, now: chrono::DateTime<chrono::Utc>) -> String {
+        display_last_use_age(self.last_used_at, now)
+    }
+
+    /// The entry's size, human-readable.
+    pub fn display_size(&self) -> String {
+        format_bytes(self.bytes)
+    }
+}
+
+fn display_last_use_age(
+    used: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    match used {
+        Some(used) if used <= now => {
+            let secs = (now - used).num_seconds();
+            if secs >= 86_400 {
+                format!("{:.1} days", secs as f64 / 86_400.0)
+            } else if secs >= 3_600 {
+                format!("{:.1} hours", secs as f64 / 3_600.0)
+            } else {
+                format!("{secs} seconds")
+            }
+        }
+        _ => "unknown".to_owned(),
+    }
+}
+
+/// The outcome of one [`enforce_budget`] pass: what was evicted and the totals it worked with.
+#[derive(Clone, Debug, Default)]
+pub struct EvictionReport {
+    /// evictions in the order they happened (oldest `last_used_at` first)
+    pub deleted: Vec<EvictionDeletion>,
+    /// total blob bytes before the pass
+    pub total_bytes_before: u64,
+    /// the fs-bound budget the pass worked against (`effective_budget_gib(max_gb)`, bytes)
+    pub budget_bytes: u64,
+}
+
+impl EvictionReport {
+    pub fn total_bytes_after(&self) -> u64 {
+        self.total_bytes_before
+            .saturating_sub(self.deleted.iter().map(|d| d.bytes).sum())
+    }
+
+    /// The `info` summary of one pass: nothing when the budget held, evictions and the
+    /// before/after totals when it did not.
+    pub fn summary_line(&self) -> String {
+        if self.deleted.is_empty() {
+            format!(
+                "kv-budget: {} within the {} GiB budget - nothing evicted",
+                format_bytes(self.total_bytes_before),
+                self.budget_bytes / GIB
+            )
+        } else {
+            format!(
+                "kv-budget: evicted {} file(s) ({}), total {} -> {} against the {} GiB budget",
+                self.deleted.len(),
+                format_bytes(self.deleted.iter().map(|d| d.bytes).sum()),
+                format_bytes(self.total_bytes_before),
+                format_bytes(self.total_bytes_after()),
+                self.budget_bytes / GIB
+            )
+        }
+    }
+}
+
+/// One blob as the eviction pass sees it: the size from the filesystem (the source of
+/// truth) and the LRU key from the manifest, with the §13 mtime fallback.
+struct BudgetEntry {
+    file_name: String,
+    bytes: u64,
+    profile: Option<String>,
+    n_tokens: Option<u64>,
+    last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Scan the store directory for `*.slot` blobs the way the sweep does (byte-level suffix
+/// test, so a non-UTF-8 name cannot go unnoticed), reading each manifest for the LRU key.
+/// A manifest that is missing or unreadable is not an error here — the sweep deletes it at
+/// the next start, the eviction only needs the mtime fallback.
+fn scan_budget_entries(dir: &Path) -> io::Result<Vec<BudgetEntry>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if !name
+            .as_bytes()
+            .ends_with(KV_CACHE_SLOT_EXTENSION.as_bytes())
+        {
+            continue;
+        }
+        let meta = match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => meta,
+            _ => continue,
+        };
+        // the §13 age fallback: the blob's own mtime, when there is no usable manifest time
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| chrono::DateTime::UNIX_EPOCH + d);
+        let sidecar =
+            dir.join(manifest_file_name(name.to_string_lossy().as_ref()).unwrap_or_default());
+        let (profile, n_tokens, used) = match fs::read(&sidecar) {
+            Ok(contents) => match serde_json::from_slice::<KvCacheManifest>(&contents) {
+                Ok(manifest) => (
+                    Some(manifest.profile),
+                    Some(manifest.n_tokens),
+                    Some(manifest.last_used_at),
+                ),
+                Err(_) => (None, None, None),
+            },
+            Err(source) if source.kind() == io::ErrorKind::NotFound => (None, None, None),
+            Err(_) => (None, None, None),
+        };
+        entries.push(BudgetEntry {
+            file_name: name.to_string_lossy().into_owned(),
+            bytes: meta.len(),
+            profile,
+            n_tokens,
+            last_used_at: used.or(mtime),
+        });
+    }
+    Ok(entries)
+}
+
+/// The post-save budget policy (design §13): while the total of all `*.slot` blobs in `dir`
+/// exceeds the fs-bound budget — `effective_budget_gib(max_gb)` of a **fresh** `statfs`, never
+/// the startup number — delete the entry with the **oldest `last_used_at`** (manifest time,
+/// mtime fallback), never `just_written`: the blob this save just wrote must not be evicted by
+/// the save that triggered the pass. The report carries one entry per eviction (profile,
+/// tokens, age key, size) and a `summary_line`; the caller does the logging, the way it does
+/// for the sweep.
+///
+/// The filesystem is the source of truth: the directory is re-scanned after every deletion, so
+/// an entry that vanished in the meantime (a delete race) is simply not there on the next
+/// pass and the loop converges on the next-oldest. An I/O error that is not "the file is
+/// gone" aborts with the error — the save itself already succeeded; the caller logs and the
+/// next save tries again (deletion is idempotent).
+///
+/// Call this only while the instance owns the directory lock — as of 3.4 it is called from
+/// `save_kv`, which runs under the 3.2b activation lock, and this gateway is the only writer.
+pub fn enforce_budget(dir: &Path, max_gb: u64, just_written: &str) -> io::Result<EvictionReport> {
+    let fs = statfs(dir)?;
+    let budget_bytes = fs.effective_budget_gib(max_gb) * GIB;
+    let mut report = EvictionReport {
+        total_bytes_before: 0,
+        budget_bytes,
+        deleted: Vec::new(),
+    };
+    let mut entries = scan_budget_entries(dir)?;
+    report.total_bytes_before = entries.iter().map(|e| e.bytes).sum();
+    loop {
+        let total: u64 = entries.iter().map(|e| e.bytes).sum();
+        if total <= budget_bytes {
+            break;
+        }
+        let Some(victim) = entries
+            .iter()
+            .filter(|e| e.file_name != just_written)
+            .min_by_key(|e| e.last_used_at)
+        else {
+            // over budget, but the only entry left is the one just written — nothing else may go
+            break;
+        };
+        let victim_name = victim.file_name.clone();
+        delete_blob_and_manifest(dir, &victim_name)?;
+        report.deleted.push(EvictionDeletion {
+            file_name: victim_name,
+            profile: victim.profile.clone(),
+            n_tokens: victim.n_tokens,
+            last_used_at: victim.last_used_at,
+            bytes: victim.bytes,
+        });
+        // the filesystem is the source of truth: re-scan, so a delete race converges on the
+        // next-oldest instead of chasing a name that is already gone
+        entries = scan_budget_entries(dir)?;
+    }
+    Ok(report)
 }
 
 /// What one startup sweep should enforce. `current_build` is the identity of the llama.cpp binary
@@ -1918,5 +2137,181 @@ mod kv_cache_store_tests {
         remove_manifest_if_present(&dir, &blob_name).unwrap();
         // a name with no sidecar at all is tolerated too
         remove_manifest_if_present(&dir, "p9__0000000000000000.slot").unwrap();
+    }
+
+    // --- 3.4: the §13 pre-save gate and the post-save LRU eviction -------------
+
+    /// A sparse blob: `set_len` reserves the apparent size without writing it, so the
+    /// GiB-scale entries the eviction tests need land in microseconds.
+    fn plant_sparse_blob(dir: &Path, name: &str, size_bytes: u64) -> PathBuf {
+        let blob = dir.join(name);
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&blob)
+            .unwrap();
+        file.set_len(size_bytes).unwrap();
+        blob
+    }
+
+    /// A valid entry whose `last_used_at` (the LRU key under test) is `used` and whose blob
+    /// is the sparse `size_bytes`.
+    fn plant_dated_entry(
+        dir: &Path,
+        stem: &str,
+        model: &Path,
+        used: chrono::DateTime<chrono::Utc>,
+        size_bytes: u64,
+    ) -> String {
+        let mut manifest = honest_manifest(model);
+        manifest.saved_at = used;
+        manifest.last_used_at = used;
+        let name = slot_file_name(stem, &manifest.config_key);
+        plant_sparse_blob(dir, &name, size_bytes);
+        plant_manifest(dir, &name, &manifest);
+        name
+    }
+
+    /// Push a file's mtime back to `secs` since the epoch — the §13 age fallback under test.
+    fn set_mtime(path: &Path, secs: i64) {
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let times = [libc::timeval {
+            tv_sec: secs,
+            tv_usec: 0,
+        }; 2];
+        assert_eq!(
+            unsafe { libc::utimes(c_path.as_ptr(), times.as_ptr()) },
+            0,
+            "utimes"
+        );
+    }
+
+    #[test]
+    fn the_pre_save_gate_needs_a_full_gib_free_after_the_reserve() {
+        // 100 GiB disk, 14 GiB free → 10 GiB reserve → 4 GiB for the cache: yes
+        assert!(pre_save_space_ok(&ext4(100, 14)));
+        // 11 GiB free → 10 GiB reserve → exactly 1 GiB: the gate is `>=`, so yes
+        assert!(pre_save_space_ok(&ext4(100, 11)));
+        // 10.5 GiB free → 0.5 GiB for the cache: no
+        assert!(!pre_save_space_ok(&fs_report(
+            MAGIC_EXT,
+            100 * GIB,
+            10_500 * 1024 * 1024
+        )));
+        // an exhausted disk budgets 0: no
+        assert!(!pre_save_space_ok(&ext4(100, 3)));
+    }
+
+    #[test]
+    fn enforce_budget_evicts_oldest_last_use_first_and_never_the_just_written() {
+        // assumes the test filesystem leaves at least 1 GiB free after its reserve, so
+        // `effective_budget_gib(1)` is 1 GiB (this machine: hundreds of GiB)
+        let base = TempPath::new("budget-evict");
+        fs::create_dir_all(base.path()).unwrap();
+        let dir = base.path().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let now = chrono::Utc::now();
+        let day = chrono::Duration::days(1);
+        let a = plant_dated_entry(&dir, "p0", &model, now - day * 3, 2 * GIB);
+        let b = plant_dated_entry(&dir, "p1", &model, now - day * 2, 2 * GIB);
+        let c = plant_dated_entry(&dir, "p2", &model, now - day, 2 * GIB);
+        let d = plant_dated_entry(&dir, "p3", &model, now, 2 * GIB);
+
+        let report = enforce_budget(&dir, 1, &d).unwrap();
+        assert_eq!(
+            report
+                .deleted
+                .iter()
+                .map(|e| e.file_name.as_str())
+                .collect::<Vec<_>>(),
+            vec![a.as_str(), b.as_str(), c.as_str()],
+            "the oldest `last_used_at` goes first; the just-written one is excluded even though it alone is over budget"
+        );
+        assert!(dir.join(&d).exists(), "the just-written blob survives");
+        assert!(!dir.join(&a).exists() && !dir.join(&b).exists() && !dir.join(&c).exists());
+        assert!(
+            !dir.join(manifest_file_name(&a).unwrap()).exists(),
+            "sidecars go with blobs"
+        );
+        assert_eq!(report.budget_bytes, GIB);
+        assert_eq!(report.total_bytes_before, 8 * GIB);
+        assert_eq!(report.total_bytes_after(), 2 * GIB);
+        // the report carries the manifest facts for the log line
+        assert_eq!(report.deleted[0].profile.as_deref(), Some("default"));
+        assert_eq!(report.deleted[0].n_tokens, Some(4096));
+        assert!(report.deleted[0].display_age(now).ends_with("days"));
+        let line = report.summary_line();
+        println!("{line}");
+        assert!(line.contains("evicted 3 file(s)"), "{line}");
+        assert!(line.contains("8.0 GiB -> 2.0 GiB"), "{line}");
+    }
+
+    #[test]
+    fn enforce_budget_does_nothing_within_the_budget() {
+        let base = TempPath::new("budget-within");
+        fs::create_dir_all(base.path()).unwrap();
+        let dir = base.path().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let now = chrono::Utc::now();
+        let a = plant_dated_entry(&dir, "p0", &model, now - chrono::Duration::days(2), GIB);
+        let d = plant_dated_entry(&dir, "p3", &model, now, GIB);
+
+        let report = enforce_budget(&dir, 4, &d).unwrap();
+        assert!(report.deleted.is_empty(), "{:?}", report.deleted);
+        assert_eq!(report.total_bytes_before, 2 * GIB);
+        assert!(dir.join(&a).exists() && dir.join(&d).exists());
+        let line = report.summary_line();
+        println!("{line}");
+        assert!(line.contains("nothing evicted"), "{line}");
+    }
+
+    #[test]
+    fn a_vanished_oldest_entry_is_skipped_and_the_next_oldest_goes() {
+        // the delete race, made deterministic: the oldest entry is gone (deleted by
+        // somebody else) before the pass starts — the re-scan simply does not see it
+        let base = TempPath::new("budget-race");
+        fs::create_dir_all(base.path()).unwrap();
+        let dir = base.path().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let now = chrono::Utc::now();
+        let day = chrono::Duration::days(1);
+        let a = plant_dated_entry(&dir, "p0", &model, now - day * 3, 2 * GIB);
+        let b = plant_dated_entry(&dir, "p1", &model, now - day * 2, 2 * GIB);
+        let d = plant_dated_entry(&dir, "p3", &model, now, 2 * GIB);
+        delete_blob_and_manifest(&dir, &a).unwrap();
+
+        let report = enforce_budget(&dir, 1, &d).unwrap();
+        assert_eq!(report.deleted.len(), 1, "{:?}", report.deleted);
+        assert_eq!(
+            report.deleted[0].file_name, b,
+            "the next-oldest goes, the race converges"
+        );
+        assert!(dir.join(&d).exists());
+    }
+
+    #[test]
+    fn a_manifest_less_blob_uses_its_mtime_as_the_lru_key() {
+        let base = TempPath::new("budget-fallback");
+        fs::create_dir_all(base.path()).unwrap();
+        let dir = base.path().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let now = chrono::Utc::now();
+        // the orphan (no sidecar) is older by mtime than the dated entry's `last_used_at`
+        let orphan = plant_sparse_blob(&dir, "p9__0000000000000000.slot", 2 * GIB);
+        set_mtime(&orphan, 1_700_000_000);
+        let d = plant_dated_entry(&dir, "p3", &model, now - chrono::Duration::days(1), 2 * GIB);
+
+        let report = enforce_budget(&dir, 1, &d).unwrap();
+        assert_eq!(report.deleted.len(), 1, "{:?}", report.deleted);
+        assert_eq!(
+            report.deleted[0].file_name,
+            orphan.file_name().unwrap().to_string_lossy().into_owned(),
+            "the mtime fallback orders the orphan first"
+        );
+        // a manifest-less entry is reported without the manifest facts
+        assert!(report.deleted[0].profile.is_none());
+        assert!(report.deleted[0].n_tokens.is_none());
+        assert!(report.deleted[0].display_age(now).ends_with("days"));
+        assert!(dir.join(&d).exists());
     }
 }
