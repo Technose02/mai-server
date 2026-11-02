@@ -109,11 +109,11 @@ impl Default for LlamaCppBackendConfig {
 /// **2.4 hands the directory to the spawned LLM backend (`--slot-save-path`).** With a location
 /// set, startup creates it, holds `flock(.lock)` for the life of the process, reports the
 /// filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
-/// before anything is spawned. Still inert: nothing is saved or restored (phase 3), and
-/// `max_gb`/`min_tokens` bound nothing yet (3.4). The one field that already affects requests is
-/// `profiles`, which gates the `/{profile}/…` routes: a defined but
-/// disabled profile is a `404`, so the url surface and the set of profiles persistence may write are
-/// the same set (unreviewed-areas §16c).
+/// before anything is spawned. The fields act: `max_age_days` bounds the sweep (2.3),
+/// `min_tokens` gates the save (3.2c), `max_gb` is the post-save eviction budget (3.4), and
+/// `profiles` gates the `/{profile}/…` routes: a defined but disabled profile is a `404`, so
+/// the url surface and the set of profiles persistence may write are the same set
+/// (unreviewed-areas §16c).
 #[derive(Clone, Debug)]
 pub struct KvCacheConfig {
     /// where the blobs will live; `None` = persistence disabled (`none`, or no default location).
@@ -767,6 +767,9 @@ async fn create_app(
         kv_startup.slot_save_path.is_some(),
         kv_startup.slot_save_path.clone().map(PathBuf::from),
         kv_startup.config.min_tokens,
+        // 3.4: the `--kv-cache-max-gb` flag; the eviction works against
+        // `effective_budget_gib(max_gb)` of a fresh statfs
+        kv_startup.config.max_gb,
         // 3.3a: the build identity the manifest's `llama_build` field carries
         kv_startup.current_build.clone(),
     );

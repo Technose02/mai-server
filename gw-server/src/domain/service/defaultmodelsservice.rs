@@ -88,6 +88,9 @@ pub struct DefaultModelsService {
     kv_store_dir: Option<PathBuf>,
     /// contexts shorter than this many tokens are never persisted (`KvCacheConfig.min_tokens`)
     kv_min_tokens: usize,
+    /// the `--kv-cache-max-gb` flag as configured (3.4): the post-save eviction works against
+    /// `effective_budget_gib(max_gb)` of a **fresh** statfs, never this number alone
+    kv_max_gb: u64,
     /// the identity of the llama.cpp build this run spawns (`b<build>-<commit>`), the
     /// manifest's `llama_build` field (3.3a) — `None` when the binary did not answer
     /// `--version`, in which case no manifest is written (never guessed at)
@@ -111,6 +114,7 @@ impl DefaultModelsService {
         kv_persistence_enabled: bool,
         kv_store_dir: Option<PathBuf>,
         kv_min_tokens: usize,
+        kv_max_gb: u64,
         kv_llama_build: Option<String>,
     ) -> Arc<dyn ModelsServiceInPort> {
         Arc::new(Self {
@@ -127,6 +131,7 @@ impl DefaultModelsService {
             kv_persistence_enabled,
             kv_store_dir,
             kv_min_tokens,
+            kv_max_gb,
             kv_llama_build,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
@@ -270,6 +275,11 @@ impl DefaultModelsService {
             trace!("kv-save: no slot client - no-op");
             return;
         };
+        let Some(store_dir) = &self.kv_store_dir else {
+            // `enabled` implies the directory exists (D30) — defensive no-op either way
+            trace!("kv-save: no store directory - no-op");
+            return;
+        };
         let config_key = config_key_of(cfg);
         {
             let kv_state = self.kv_state.lock().unwrap();
@@ -307,6 +317,25 @@ impl DefaultModelsService {
             );
             return;
         }
+        // the §13 pre-save gate: a **fresh** statfs decides (never the startup number) —
+        // never start a multi-GiB write the disk cannot finish
+        match crate::infrastructure::kv_cache_store::statfs(store_dir) {
+            Ok(report) if crate::infrastructure::kv_cache_store::pre_save_space_ok(&report) => {}
+            Ok(report) => {
+                warn!(
+                    "kv-save: only {} bytes free for the cache ({} minimum) - skipping the save for ('{profile}', {config_key})",
+                    report.available_for_cache_bytes(),
+                    crate::infrastructure::kv_cache_store::MIN_FREE_BEFORE_SAVE_BYTES
+                );
+                return;
+            }
+            Err(error) => {
+                warn!(
+                    "kv-save: cannot measure the store filesystem ({error}) - skipping the save for ('{profile}', {config_key})"
+                );
+                return;
+            }
+        }
         let filename = slot_file_name(profile.file_stem(), &config_key);
         match client.save(0, &filename).await {
             Ok(result) => {
@@ -325,6 +354,37 @@ impl DefaultModelsService {
                             "kv-save: wrote {} tokens ({} bytes) to '{filename}' (+ manifest) for ('{profile}', {config_key}) - the dirty flag is cleared",
                             result.n_tokens, result.n_bytes
                         );
+                        // the §13 post-save budget pass: while the directory total is over the
+                        // fs-bound budget, the oldest entry (never the one just written) goes
+                        match crate::infrastructure::kv_cache_store::enforce_budget(
+                            store_dir,
+                            self.kv_max_gb,
+                            &filename,
+                        ) {
+                            Ok(report) => {
+                                for deletion in &report.deleted {
+                                    info!(
+                                        "kv-budget: evicted '{}' (profile {}, {} tokens, last used {} ago, {})",
+                                        deletion.file_name,
+                                        deletion.profile.as_deref().unwrap_or("unknown"),
+                                        deletion
+                                            .n_tokens
+                                            .map(|t| t.to_string())
+                                            .unwrap_or_else(|| "?".to_owned()),
+                                        deletion.display_age(chrono::Utc::now()),
+                                        deletion.display_size()
+                                    );
+                                }
+                                if !report.deleted.is_empty() {
+                                    info!("{}", report.summary_line());
+                                }
+                            }
+                            Err(error) => {
+                                warn!(
+                                    "kv-save: budget pass after saving '{filename}' failed ({error}) - the save itself succeeded, the next save tries again"
+                                );
+                            }
+                        }
                     }
                     Err(reason) => {
                         warn!(
@@ -994,6 +1054,7 @@ mod kv_state_tests {
             kv_persistence_enabled: false,
             kv_store_dir: None,
             kv_min_tokens: 2048,
+            kv_max_gb: 64,
             kv_llama_build: None,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -1009,6 +1070,7 @@ mod kv_state_tests {
         kv_slot_client: Arc<KvSlotClient>,
         kv_store_dir: PathBuf,
         kv_min_tokens: usize,
+        kv_max_gb: u64,
         kv_llama_build: Option<String>,
     ) -> DefaultModelsService {
         DefaultModelsService {
@@ -1025,6 +1087,7 @@ mod kv_state_tests {
             kv_persistence_enabled: true,
             kv_store_dir: Some(kv_store_dir),
             kv_min_tokens,
+            kv_max_gb,
             kv_llama_build,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -1830,6 +1893,7 @@ mod kv_state_tests {
         port: u16,
         store_dir: PathBuf,
         min_tokens: usize,
+        max_gb: u64,
     ) -> (
         DefaultModelsService,
         Arc<std::sync::Mutex<KvSlotState>>,
@@ -1865,6 +1929,7 @@ mod kv_state_tests {
                 client,
                 store_dir.clone(),
                 min_tokens,
+                max_gb,
                 // 3.3a: this run knows its build identity, so the manifest is written
                 Some("b11829-184f65360".to_owned()),
             ),
@@ -1946,7 +2011,8 @@ mod kv_state_tests {
             posts: posts.clone(),
         })
         .await;
-        let (service, _kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("nop"), 2048);
+        let (service, _kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("nop"), 2048, 64);
 
         service.save_kv(None, &cfg_a).await;
 
@@ -1971,7 +2037,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, kv, cfg_a, _dir) =
-            persisted_stub_service(port, temp_store_dir("clean"), 2048);
+            persisted_stub_service(port, temp_store_dir("clean"), 2048, 64);
         let default = profile("default");
         // the flag starts `false` — no `mark_dirty` this time
 
@@ -1998,7 +2064,8 @@ mod kv_state_tests {
             posts: posts.clone(),
         })
         .await;
-        let (service, kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("min"), 2048);
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("min"), 2048, 64);
         let default = profile("default");
         kv.lock()
             .unwrap()
@@ -2055,6 +2122,7 @@ mod kv_state_tests {
             client,
             temp_store_dir("unavail"),
             2048,
+            64,
             Some("b11829-184f65360".to_owned()),
         );
 
@@ -2086,7 +2154,8 @@ mod kv_state_tests {
             posts: posts.clone(),
         })
         .await;
-        let (service, kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("ok"), 2048);
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("ok"), 2048, 64);
         let default = profile("default");
         kv.lock()
             .unwrap()
@@ -2127,7 +2196,8 @@ mod kv_state_tests {
             posts: posts.clone(),
         })
         .await;
-        let (service, kv, cfg_a, _dir) = persisted_stub_service(port, temp_store_dir("fail"), 2048);
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("fail"), 2048, 64);
         let default = profile("default");
         kv.lock()
             .unwrap()
@@ -2172,7 +2242,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("manifest"), 2048);
+            persisted_stub_service(port, temp_store_dir("manifest"), 2048, 64);
         let default = profile("default");
         kv.lock()
             .unwrap()
@@ -2242,7 +2312,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("replace-manifest"), 2048);
+            persisted_stub_service(port, temp_store_dir("replace-manifest"), 2048, 64);
         let default = profile("default");
         let key = config_key_of(&cfg_a);
         // an older sidecar for the same blob, as a previous run left it
@@ -2296,7 +2366,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("failed-save-manifest"), 2048);
+            persisted_stub_service(port, temp_store_dir("failed-save-manifest"), 2048, 64);
         let default = profile("default");
         let key = config_key_of(&cfg_a);
         let previous = KvCacheManifest::for_save(
@@ -2375,6 +2445,7 @@ mod kv_state_tests {
             client,
             store_dir.clone(),
             2048,
+            64,
             None, // the build identity is unknown for this run
         );
         let default = profile("default");
@@ -2442,6 +2513,7 @@ mod kv_state_tests {
             client,
             store_dir.clone(),
             2048,
+            64,
             Some("b11829-184f65360".to_owned()),
         );
         let default = profile("default");
@@ -2482,7 +2554,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, _kv, cfg_a, _dir) =
-            persisted_stub_service(port, temp_store_dir("noblob"), 2048);
+            persisted_stub_service(port, temp_store_dir("noblob"), 2048, 64);
 
         service.restore_kv(profile("default"), &cfg_a).await;
 
@@ -2506,7 +2578,8 @@ mod kv_state_tests {
             posts: posts.clone(),
         })
         .await;
-        let (service, kv, cfg_a, dir) = persisted_stub_service(port, temp_store_dir("failr"), 2048);
+        let (service, kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("failr"), 2048, 64);
         let default = profile("default");
         // the blob exists, so the restore is attempted — and fails
         let key = config_key_of(&cfg_a);
@@ -2543,7 +2616,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, _kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("restored"), 2048);
+            persisted_stub_service(port, temp_store_dir("restored"), 2048, 64);
         let key = config_key_of(&cfg_a);
         plant_valid_entry(&dir, "p0", &cfg_a, TEST_BUILD);
 
@@ -2579,7 +2652,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, _kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("refresh"), 2048);
+            persisted_stub_service(port, temp_store_dir("refresh"), 2048, 64);
         // a valid entry whose `last_used_at` is a day old (used, not created, §13)
         let model = std::fs::metadata(&cfg_a.model_path).unwrap();
         let mtime_ns = model
@@ -2638,7 +2711,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, _kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("no-manifest"), 2048);
+            persisted_stub_service(port, temp_store_dir("no-manifest"), 2048, 64);
         // a manifest-less blob, as the 3.2e run left its blobs
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         let blob = dir.join(&name);
@@ -2667,7 +2740,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, _kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("corrupt-manifest"), 2048);
+            persisted_stub_service(port, temp_store_dir("corrupt-manifest"), 2048, 64);
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         let blob = dir.join(&name);
         std::fs::write(&blob, b"blob").unwrap();
@@ -2699,7 +2772,7 @@ mod kv_state_tests {
         })
         .await;
         let (service, _kv, cfg_a, dir) =
-            persisted_stub_service(port, temp_store_dir("foreign-build"), 2048);
+            persisted_stub_service(port, temp_store_dir("foreign-build"), 2048, 64);
         // honest about everything except the build that saved it
         let (blob, sidecar) = plant_valid_entry(&dir, "p0", &cfg_a, "b99999-123456789");
 
@@ -2756,6 +2829,7 @@ mod kv_state_tests {
             client,
             store_dir.clone(),
             2048,
+            64,
             Some(TEST_BUILD.to_owned()),
         );
 
@@ -2856,6 +2930,7 @@ mod kv_state_tests {
             client,
             store_dir.clone(),
             2048,
+            64,
             Some(TEST_BUILD.to_owned()),
         );
 
@@ -2937,6 +3012,7 @@ mod kv_state_tests {
             client,
             store_dir.clone(),
             2048,
+            64,
             None, // the build identity is unknown for this run
         );
         let (blob, sidecar) = plant_valid_entry(&store_dir, "p0", &cfg_a, TEST_BUILD);
@@ -2946,6 +3022,146 @@ mod kv_state_tests {
         assert!(posts.lock().unwrap().is_empty(), "no restore was attempted");
         assert!(blob.exists(), "the blob is kept");
         assert!(sidecar.exists(), "the sidecar is kept");
+    }
+
+    // --- 3.4: the §13 budget policy in `save_kv` --------------------------------
+
+    /// 3.4: an entry over the budget — a valid pair for `stem` whose blob is the sparse
+    /// `size_bytes` and whose `last_used_at` is `used` (the LRU key under test). Assumes the
+    /// test filesystem leaves at least 1 GiB free after its reserve, so `max_gb = 1`
+    /// budgets 1 GiB (this machine: hundreds of GiB).
+    fn plant_over_budget_entry(
+        dir: &std::path::Path,
+        stem: &str,
+        cfg: &LlamaCppConfigArgs,
+        used: chrono::DateTime<chrono::Utc>,
+        size_bytes: u64,
+    ) -> String {
+        let model = std::fs::metadata(&cfg.model_path).unwrap();
+        let mtime_ns = model
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let manifest = KvCacheManifest::for_save(
+            TEST_BUILD,
+            profile("default"),
+            cfg,
+            model.len(),
+            mtime_ns,
+            1000,
+            used,
+        );
+        let name = slot_file_name(stem, &config_key_of(cfg));
+        let blob = dir.join(&name);
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&blob)
+            .unwrap();
+        file.set_len(size_bytes).unwrap();
+        crate::infrastructure::kv_cache_store::write_manifest_atomic(dir, &name, &manifest)
+            .unwrap();
+        name
+    }
+
+    /// 3.4: a successful save over the fs-bound budget evicts the oldest entry (never the
+    /// one just written) and clears the dirty flag of the save itself.
+    #[tokio::test]
+    async fn a_successful_save_evicts_the_oldest_entry_when_over_budget() {
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub,
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let dir = temp_store_dir("evict");
+        // max_gb = 1 → a 1 GiB budget; the planted entry alone is already over it
+        let (service, kv, cfg_a, dir) = persisted_stub_service(port, dir, 2048, 1);
+        let default = profile("default");
+        let old = plant_over_budget_entry(
+            &dir,
+            "p2",
+            &cfg_a,
+            chrono::Utc::now() - chrono::Duration::days(2),
+            2 * 1024 * 1024 * 1024,
+        );
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert!(!dir.join(&old).exists(), "the oldest blob went");
+        assert!(
+            !dir.join(crate::domain::model::manifest_file_name(&old).unwrap())
+                .exists(),
+            "the sidecar went with it"
+        );
+        let new_name = slot_file_name(default.file_stem(), &config_key_of(&cfg_a));
+        assert!(
+            dir.join(crate::domain::model::manifest_file_name(&new_name).unwrap())
+                .exists(),
+            "the save's own manifest landed"
+        );
+        assert!(
+            !kv.lock()
+                .unwrap()
+                .dirty
+                .get(&(default, config_key_of(&cfg_a)))
+                .copied()
+                .unwrap_or(false),
+            "the save's dirty flag is cleared"
+        );
+    }
+
+    /// 3.4: a save that lands the directory within the budget evicts nothing.
+    #[tokio::test]
+    async fn a_save_within_the_budget_evicts_nothing() {
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub,
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let dir = temp_store_dir("within-budget");
+        // max_gb = 4 → a 4 GiB budget; 1 GiB planted + the (stub-written) save fits
+        let (service, kv, cfg_a, dir) = persisted_stub_service(port, dir, 2048, 4);
+        let default = profile("default");
+        let old = plant_over_budget_entry(
+            &dir,
+            "p2",
+            &cfg_a,
+            chrono::Utc::now() - chrono::Duration::days(2),
+            1024 * 1024 * 1024,
+        );
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert!(dir.join(&old).exists(), "within the budget, nothing goes");
+        assert!(
+            dir.join(crate::domain::model::manifest_file_name(&old).unwrap())
+                .exists(),
+            "the sidecar stays with it"
+        );
     }
 
     // --- 3.2d: the §9 case table in `ensure_requested_languagemodel_is_served` -----
@@ -3027,6 +3243,7 @@ mod kv_state_tests {
                 client,
                 store_dir.clone(),
                 min_tokens,
+                64,
                 // 3.3a: this run knows its build identity, so the manifest is written
                 Some("b11829-184f65360".to_owned()),
             ),
