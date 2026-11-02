@@ -405,7 +405,9 @@ per deletion at `info`, a summary at the end.
 
 ## 14. `/stop`, shutdown, crash
 
-* `/stop` (prompt command): save the current profile first, then stop. Otherwise a manual stop
+* `/stop` (prompt command): save the current profile first, then stop **both backends** —
+  LLM and embeddings (D42: already in the code, pinned by a test in 3.5; the next
+  embeddings request restarts the embeddings backend lazily). Otherwise a manual stop
   silently drops the context.
 * Graceful shutdown: install a signal handler (SIGTERM/SIGINT) that saves the current profile,
   then stops the child. If that is not implemented in v1, log at startup that a hard stop loses

@@ -180,7 +180,7 @@ unless the step is about loading a model on purpose.
   `save_kv`/`restore_kv` and the §9 case table wired into
   `ensure_requested_languagemodel_is_served` — a profile-only switch does a save + restore with
   **no restart**, a model switch saves the running configuration *before* the stop and
-  restores after the wait. What remains: the manifest write protocol (3.3), budget eviction
+  restores after the wait. What remains: budget eviction
   (3.4), the `/stop` save (3.5) and the shutdown hook (4.1).
   Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
