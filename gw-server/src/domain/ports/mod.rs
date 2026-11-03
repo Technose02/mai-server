@@ -80,6 +80,12 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()>;
 
+    /// Saves the running slot's context before the backends are stopped (design §14, 3.5):
+    /// the `/stop` short-circuit calls this *before* stopping both managers, so a manual
+    /// stop does not silently drop the current context. Best-effort — a failed save logs
+    /// and the stop proceeds.
+    async fn save_current_before_stop(&self);
+
     /// returns the ModelList to return on the models-endpoint
     fn get_models(&self) -> Arc<ModelList>;
 
@@ -96,7 +102,6 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
     /// instead of restarting the process.
     async fn get_request_defaults(&self, requested_model: &str)
     -> Option<LlamaCppRequestDefaults>;
-
 }
 
 #[async_trait]

@@ -530,6 +530,12 @@ async fn post_chat_completions_impl(
         };
         use axum::response::sse::{Event, Sse};
         use std::convert::Infallible;
+        // 3.5 (design §14): the current context is saved *before* the stop - a manual
+        // /stop must not silently drop it (best-effort; a failed save never blocks it)
+        application_config
+            .models_service()
+            .save_current_before_stop()
+            .await;
         application_config
             .languagemodelmanager_service()
             .stop_llamacpp_process()

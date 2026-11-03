@@ -155,7 +155,7 @@ Agents are added beside it, never instead of it.
 | `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | unchanged, profile `default` |
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
-| `/model <name>` and `/stop` prompt commands | unchanged |
+| `/model <name>` and `/stop` prompt commands | `/stop` **saves the current context before stopping** (3.5, design §14) and stops **both** backends (D42) — the embeddings backend restarts lazily on the next embeddings request |
 | `/{profile}/chat/…`, `/{profile}/api/v1/{*path}` | **live** (P1.4 1.4): the same routers, scoped to a profile; unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Since P2.1 only the **enabled** subset routes (`--kv-cache-profiles`, default 3 → `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
 | `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps) |
@@ -350,8 +350,12 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    1 GiB free after the reserve, and after every successful save the oldest entries
    (by `last_used_at`, never the one just written) are evicted until the directory total
    fits the fs-bound budget ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §24a —
-   the live eviction ran in the closeout probe). What still does not exist: the `/stop`
-   save (3.5) and the shutdown hook (4.1).
+   the live eviction ran in the closeout probe). **3.5 (2026-11-02):** the `/stop`
+   short-circuit saves the current context *before* stopping — `save_current_before_stop()`
+   under the 3.2b activation lock, inheriting the 3.2c no-op branches (best-effort; a
+   failed save never blocks the stop) — and D42 is pinned by a test (`/stop` stops both
+   backends; the embeddings backend restarts lazily on the next embeddings request).
+   What still does not exist: the shutdown hook (4.1).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

@@ -401,6 +401,33 @@ impl DefaultModelsService {
         }
     }
 
+    /// Saves the running slot's context before the backends are stopped (design §14, 3.5).
+    /// Called from the `/stop` short-circuit *before* the two manager stops, so a manual
+    /// stop does not silently drop the current context. Under the 3.2b activation lock:
+    /// the process state is read, and for a `Running`/`Starting` configuration the slot is
+    /// handed to `save_kv(current_profile, cfg)` — inheriting the 3.2c no-op branches
+    /// (persistence off, no profile, clean slot, below `min_tokens`). `Stopped`/nothing
+    /// known → no-op. Best-effort: a failed save logs inside `save_kv` and the stop
+    /// proceeds.
+    async fn save_current_before_stop_impl(&self) {
+        let _activation = self.activation_lock.lock().await;
+        let state = self
+            .llamacpp_languagemodel_controller
+            .get_llamacpp_state()
+            .await;
+        let cfg = match &state {
+            LlamaCppProcessState::Running(cfg) | LlamaCppProcessState::Starting(cfg) => {
+                cfg.args_handle.clone()
+            }
+            _ => {
+                trace!("kv-stop: the LLM slot is not running - nothing to save");
+                return;
+            }
+        };
+        let profile = self.kv_state.lock().unwrap().current_profile;
+        self.save_kv(profile, &cfg).await;
+    }
+
     /// The §8 write protocol after a successful save (3.3a): delete the previous sidecar (a
     /// half-written blob must have no manifest), stat the model file, and write the fresh
     /// manifest to `<sidecar>.tmp` then `rename` it into place (atomic on the store
@@ -770,6 +797,14 @@ impl ModelsServiceInPort for DefaultModelsService {
             cancel,
         )
         .await
+    }
+
+    /// Saves the running slot's context before the backends are stopped (design §14, 3.5):
+    /// the `/stop` short-circuit calls this *before* stopping both managers, so a manual
+    /// stop does not silently drop the current context. Best-effort — a failed save logs
+    /// and the stop proceeds.
+    async fn save_current_before_stop(&self) {
+        self.save_current_before_stop_impl().await
     }
 
     fn get_default_embeddingmodel_alias(&self) -> String {
@@ -3162,6 +3197,122 @@ mod kv_state_tests {
                 .exists(),
             "the sidecar stays with it"
         );
+    }
+
+    // --- 3.5: `save_current_before_stop` (the `/stop` pre-stop save, design §14) -------
+
+    /// 3.5: a running, dirty slot with a recorded profile saves before the stop — one
+    /// `POST /slots/0?action=save` with the right filename, and the dirty flag is cleared.
+    #[tokio::test]
+    async fn save_current_before_stop_saves_the_running_dirty_slot() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("stoprun"), 2048, 64);
+        let default = profile("default");
+        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_current_before_stop_impl().await;
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "one save, nothing else");
+        assert_eq!(posts[0].0, "save");
+        let expected = format!(
+            r#"{{"filename":"{}"}}"#,
+            slot_file_name("p0", &config_key_of(&cfg_a))
+        );
+        assert_eq!(posts[0].1, expected, "the right profile's blob");
+        assert_eq!(
+            kv.lock()
+                .unwrap()
+                .dirty
+                .get(&(default, config_key_of(&cfg_a))),
+            Some(&false),
+            "the successful save clears the flag"
+        );
+    }
+
+    /// 3.5: `Starting` counts as running — a model that is still loading has a
+    /// configuration to save, and the slot's context is what it will hold once served.
+    #[tokio::test]
+    async fn save_current_before_stop_saves_a_starting_slot() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _cfg_b, _dir) =
+            persisted_switch_service(port, temp_store_dir("stopstarting"), 2048, |cfg| {
+                LlamaCppProcessState::Starting(run_config(cfg))
+            });
+        let default = profile("default");
+        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_current_before_stop_impl().await;
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "save");
+    }
+
+    /// 3.5: nothing running (or known) — `Stopped` is a no-op, the stop proceeds with no
+    /// save attempted.
+    #[tokio::test]
+    async fn save_current_before_stop_is_a_no_op_when_the_slot_is_stopped() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _cfg_b, _dir) =
+            persisted_switch_service(port, temp_store_dir("stopstopped"), 2048, |_cfg| {
+                LlamaCppProcessState::Stopped
+            });
+        let default = profile("default");
+        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock()
+            .unwrap()
+            .mark_dirty(default, &config_key_of(&cfg_a));
+
+        service.save_current_before_stop_impl().await;
+
+        assert!(
+            posts.lock().unwrap().is_empty(),
+            "nothing to save - not even a GET /slots"
+        );
+    }
+
+    /// 3.5: inherits the 3.2c no-op branches — a running slot with no recorded profile
+    /// has nothing to save for.
+    #[tokio::test]
+    async fn save_current_before_stop_is_a_no_op_without_a_profile() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("stoppof"), 2048, 64);
+        kv.lock()
+            .unwrap()
+            .mark_dirty(profile("default"), &config_key_of(&cfg_a));
+        // current_profile stays `None`
+
+        service.save_current_before_stop_impl().await;
+
+        assert!(posts.lock().unwrap().is_empty());
+    }
+
+    /// 3.5: inherits the 3.2c no-op branches — a clean slot is never written (§13),
+    /// even at a manual stop.
+    #[tokio::test]
+    async fn save_current_before_stop_is_a_no_op_on_a_clean_slot() {
+        let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
+        let port = spawn_stub_slot_server(stub).await;
+        let (service, _kv, _cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("stopclean"), 2048, 64);
+        // no `mark_dirty`, no `current_profile` — nothing was ever forwarded
+
+        service.save_current_before_stop_impl().await;
+
+        assert!(posts.lock().unwrap().is_empty());
     }
 
     // --- 3.2d: the §9 case table in `ensure_requested_languagemodel_is_served` -----

@@ -173,11 +173,20 @@ DONE P3.4  budget eviction live (2026-11-02): `save_kv` skips the save with a wa
           (unreviewed-areas §24a). 24b: pre-existing flake found (stub slot server can
           miss an early POST; verified on the pristine tree, not fixed). Green:
           140 lib (+1 ignored) + 11 bin + 31 integration
-NEXT      Phase 3.5 (`/stop` saves the current profile before stopping via
-          `save_current_before_stop()` under the 3.2b activation lock; D42 — `/stop`
-          stops the embeddings backend too, already in the code, pinned by a test),
-          then the two queued deep reviews (P3.2, P3.3)
-OPEN      two deep reviews pending, queued after 3.4 and 3.5 (2026-11-02): one of **P3.2**
+DONE P3.5  `/stop` saves the current context before stopping (2026-11-02): the `/stop`
+          short-circuit calls `save_current_before_stop()` (new `ModelsServiceInPort`
+          method on `DefaultModelsService`, under the 3.2b activation lock) *before*
+          stopping both managers — a `Running`/`Starting` configuration is saved as
+          `save_kv(current_profile, cfg)`, inheriting the 3.2c no-op branches
+          (persistence off, no profile, clean slot, below `min_tokens`); a failed save
+          logs and the stop proceeds (design §14). D42 pinned, not implemented: the
+          handler already stopped both backends; the new integration test asserts the
+          order `save → stop → stop` with the mock controllers. 6 new tests (5 service
+          + 1 integration). Green: 145 lib (+1 ignored) + 11 bin + 32 integration
+NEXT      the two queued deep reviews: one of P3.2 (activation lock D40,
+          `save_kv`/`restore_kv`, the §9 case table, the live closeout) and one of
+          P3.3 (the §8 manifest write protocol, the restore-time validation)
+OPEN      two deep reviews pending (2026-11-02): one of **P3.2**
           (the activation lock D40, `save_kv`/`restore_kv`, the §9 case table, the live
           closeout — incl. the un-exercised model switch and the failed save/restore
           branches) and one of **P3.3** (the §8 manifest write protocol, the restore-time

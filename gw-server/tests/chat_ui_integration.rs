@@ -160,7 +160,9 @@ impl OpenAiClientOutPort for MockClient {
 
 /// records model-ensure calls; never spawns anything. The profile each call was
 /// made for is recorded separately, so profile routing is asserted without
-/// churning the existing alias assertions.
+/// churning the existing alias assertions. `ordering` shares one timeline with the
+/// model-manager mocks, so a test can pin that the 3.5 pre-stop save lands before
+/// the two manager stops.
 #[derive(Default)]
 struct MockModelsService {
     ensure_any_calls: Arc<Mutex<Vec<String>>>,
@@ -168,6 +170,7 @@ struct MockModelsService {
     ensure_llm_calls: Arc<Mutex<Vec<String>>>,
     ensure_llm_profiles: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
+    ordering: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -215,6 +218,9 @@ impl ModelsServiceInPort for MockModelsService {
             .push(requested_model_variant.to_string());
         Ok(())
     }
+    async fn save_current_before_stop(&self) {
+        self.ordering.lock().unwrap().push("save".to_string());
+    }
     async fn get_request_defaults(
         &self,
         _requested_model: &str,
@@ -239,14 +245,18 @@ impl ModelsServiceInPort for MockModelsService {
 }
 
 #[derive(Default)]
-struct MockModelManagerService;
+struct MockModelManagerService {
+    ordering: Arc<Mutex<Vec<String>>>,
+}
 
 #[async_trait::async_trait]
 impl ModelManagerServiceInPort for MockModelManagerService {
     async fn get_llamacpp_state(&self) -> LlamaCppProcessState {
         managed_process::ProcessState::Stopped
     }
-    async fn stop_llamacpp_process(&self) {}
+    async fn stop_llamacpp_process(&self) {
+        self.ordering.lock().unwrap().push("stop".to_string());
+    }
     async fn start_llamacpp_process(&self, _config: LlamaCppRunConfig) -> LlamaCppProcessState {
         managed_process::ProcessState::Stopped
     }
@@ -320,6 +330,9 @@ struct TestApp {
     ensure_llm_calls: Arc<Mutex<Vec<String>>>,
     ensure_llm_profiles: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
+    /// one timeline shared by the models service ("save") and both model managers
+    /// ("stop") — pins the 3.5 pre-stop save ordering (D42)
+    ordering: Arc<Mutex<Vec<String>>>,
 }
 
 impl TestApp {
@@ -333,11 +346,14 @@ impl TestApp {
         let ensure_llm_calls = models.ensure_llm_calls.clone();
         let ensure_llm_profiles = models.ensure_llm_profiles.clone();
         let ensure_embedding_calls = models.ensure_embedding_calls.clone();
+        let ordering = models.ordering.clone();
         let forward_service: Arc<dyn OpenAiRequestForwardPServiceInPort> =
             gw_server::domain::service::OpenAiClientRequestForwardService::create_service(client);
         let config: Arc<dyn ApplicationConfig> = Arc::new(TestConfig {
             forward_service,
-            model_manager: Arc::new(MockModelManagerService),
+            model_manager: Arc::new(MockModelManagerService {
+                ordering: ordering.clone(),
+            }),
             models,
             stable_diffusion: Arc::new(MockStableDiffusionService),
             skip_chatui_model_ensure,
@@ -355,6 +371,7 @@ impl TestApp {
             ensure_llm_calls,
             ensure_llm_profiles,
             ensure_embedding_calls,
+            ordering,
         }
     }
 
@@ -556,6 +573,37 @@ async fn post_chat_v1_chat_completions_re_enters_the_pipeline() {
         .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(app2.captures().is_empty());
+}
+
+/// 3.5 / D42: an exact `/stop` saves the current context *before* stopping **both**
+/// backends — the language-model and the embeddings manager each get their stop, in
+/// that order (a failed save would never block the stops; the mock records only the
+/// order of the three calls).
+#[tokio::test]
+async fn a_stop_command_saves_then_stops_both_backends() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({
+        "model": "mock-alias",
+        "messages": [{"role": "user", "content": "/stop"}]
+    });
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/chat/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = body_to_string(&mut response).await;
+    assert_eq!(
+        app.ordering.lock().unwrap().as_slice(),
+        ["save".to_string(), "stop".to_string(), "stop".to_string()],
+        "the pre-stop save lands before both manager stops"
+    );
 }
 
 #[tokio::test]
@@ -1186,10 +1234,10 @@ mod upstream {
                 self.0.clone()
             }
             fn languagemodelmanager_service(&self) -> Arc<dyn ModelManagerServiceInPort> {
-                Arc::new(MockModelManagerService)
+                Arc::new(MockModelManagerService::default())
             }
             fn embeddingmodelmanager_service(&self) -> Arc<dyn ModelManagerServiceInPort> {
-                Arc::new(MockModelManagerService)
+                Arc::new(MockModelManagerService::default())
             }
             fn models_service(&self) -> Arc<dyn ModelsServiceInPort> {
                 // no-op mock: never spawns anything

@@ -538,8 +538,19 @@ the 40 GiB band at implementation time.)
 > tested only). `--kv-cache-max-gb` is threaded to the service (`kv_max_gb`); the budget is
 > always computed at call time, never from the startup report. 16 new tests (5 store +
 > 2 service, over the 3.3's 16); gates green: 140 lib (+1 ignored) + 11 bin + 31
-> integration. Next is 3.5 (`/stop` saves the current profile before stopping; D42 —
-> `/stop` stops the embeddings backend too, already in the code, pinned by a test).
+> integration.
+>
+> **Status: 3.5 done (2026-11-02) — phase 3 is closed.** The `/stop` short-circuit now
+> saves the current context *before* stopping: `save_current_before_stop()` on
+> `DefaultModelsService` (new `ModelsServiceInPort` method) runs under the 3.2b
+> activation lock, reads the process state and, for a `Running`/`Starting`
+> configuration, calls `save_kv(current_profile, cfg)` — inheriting the 3.2c no-op
+> branches (persistence off, no profile, clean slot, below `min_tokens`); a failed
+> save logs and the stop proceeds (design §14, D42). D42 is pinned, not implemented:
+> the handler already stopped both managers; the new integration test asserts the
+> order `save → stop → stop` with the mock controllers. 6 new tests (5 service +
+> 1 integration); gates green: 145 lib (+1 ignored) + 11 bin + 32 integration. Next
+> is the two queued deep reviews (P3.2, P3.3).
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state
