@@ -686,7 +686,7 @@ Design §13 says "last save **or restore**". A failed `POST …?action=restore` 
 the sidecar keeps its old `last_used_at` and the blob's age stays honest. (Refreshing on
 *attempt* would let a repeatedly failing restore shield the blob from the age sweep.)
 
-## 24. Findings from the budget policy (P3 step 3.4, 2026-11-02)
+## 24. Findings from the budget policy (P3 step 3.4, 2026-11-02) and the P3.2 review (2026-11-03)
 
 ### 24a. The live eviction ran; the two other branches were not exercised live
 
@@ -714,6 +714,45 @@ arrives before the `tokio::spawn`ed axum server starts accepting, so it is refus
 pre-existing on the pristine tree (the same failure on `c5f5f37` before any 3.4 change);
 3.4's two extra concurrent stubs raise the per-run odds slightly. Not fixed (not asked for);
 the gate is run until green, as before.
+
+**Measured again 2026-11-03** (the P3.2 review's gates), and it is worse than "run until
+green" implies: 8 consecutive full `--lib` runs, **4 red** (1, 3, 4 and 1 failures) — a ~50 %
+rate, and earlier in the same session a run needed a 4th attempt. The failures move between
+the tests that POST to a stub (`a_present_blob_is_restored`,
+`a_matching_config_on_another_profile_saves_then_restores`,
+`a_matching_config_with_no_current_profile_restores_only`,
+`a_switch_skips_the_pre_stop_save_below_min_tokens`,
+`a_failed_pre_stop_save_keeps_the_flag_and_the_switch_completes`, …) with the same signature
+("the restore/save was not attempted"), so same cause: the POST is issued before the
+`tokio::spawn`ed axum server accepts.
+
+Still not a correctness problem and still unfixed (not asked for) — but at a coin-flip rate
+the gate stops being a signal, so the small local fix is recorded here for whoever asks: bind
+the listener before the spawn (`spawn_stub_slots_server` already does exactly that and does
+not flake) and hand out the port only once it accepts, or retry only the first connection.
+
+### 24c. The C1b observation runs outside the activation lock — `last_n_prompt_tokens` can be one observation stale (P3.2 deep review, 2026-11-03: noted, **no action**)
+
+`observe_slot` and its `GET /slots` read happen **after** the activation lock is released
+(`ensure_requested_languagemodel_is_served`, the C1b block). Two concurrent requests for the
+same `(profile, config key)` therefore interleave freely:
+
+```
+A reads /slots → 5000            B reads /slots → 4000 (a real shrink)
+B writes last = 4000, WARNs       A writes last = 5000        ← stale, and it wins
+```
+
+The stored value ends up higher than the slot's actual prefix, so the *next* observation can
+WARN on a decrease that happened between A and B rather than between B and the next request —
+i.e. the WARN is real but its arithmetic is one observation off. Nothing is gated on this
+value: `last_n_prompt_tokens` feeds no save/restore/skip decision, and `dirty` is written
+only inside the lock (mark_dirty / the successful-save clear), so the persistence semantics
+are unaffected. Self-correcting on the next request.
+
+Left as-is deliberately. Moving the observation inside the lock would serialize a `GET
+/slots` round-trip behind model loads for a diagnostic, which is the wrong trade; making the
+write conditional (`store only if > last`) would hide real shrinks. If C1b is ever promoted
+from a WARN to a decision input, re-derive this first.
 
 ---
 

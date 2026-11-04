@@ -550,7 +550,8 @@ the 40 GiB band at implementation time.)
 > the handler already stopped both managers; the new integration test asserts the
 > order `save → stop → stop` with the mock controllers. 6 new tests (5 service +
 > 1 integration); gates green: 145 lib (+1 ignored) + 11 bin + 32 integration. Next
-> is the two queued deep reviews (P3.2, P3.3).
+> is the one remaining queued deep review (**P3.3** — the 3.2 review landed 2026-11-03 with
+> no defect), then phase 4.
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state
@@ -560,6 +561,15 @@ the 40 GiB band at implementation time.)
 > open items above: the canonical-path string behind §6 (§20f) and the missing serialization of
 > this algorithm (§20g); a third (§20a: what `ensure_any` records when the backend is `Stopped`)
 > is now pinned by tests.
+>
+> **Status 3.2 reviewed** (deep review of 3.2a-e, 2026-11-03): the activation work was
+> re-derived against §9/§13/§15 and re-verified — **no defect**. The lock really does serialize
+> the activation block (§20g's requirement), the 500 ms `start` re-issue is idempotent against
+> the `managed-process` state machine, and the D40 re-target exit is defensive only — nothing
+> outside the lock mutates the process state. The §13 dirty flag has exactly one clearer (a
+> successful save *and* manifest write), so a failed save cannot lose a context silently. The
+> one noted item (§24c: the C1b observation runs outside the lock, so `last_n_prompt_tokens`
+> can be one observation stale) is diagnostic-only and left as-is.
 `current_profile`/`last_known_cfg`, save-before-stop, restore-after-ready, in-process profile
 switch, dirty tracking, budget eviction, `last_used_at` refresh, `/stop` save.
 *Accept (manual, swift15):* chat in `default`, switch to `slot-2`, switch back → log shows

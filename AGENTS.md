@@ -181,8 +181,11 @@ unless the step is about loading a model on purpose.
   `ensure_requested_languagemodel_is_served` — a profile-only switch does a save + restore with
   **no restart**, a model switch saves the running configuration *before* the stop and
   restores after the wait. Phase 3 is closed (3.3 manifest protocol, 3.4 budget eviction
-  live-verified, 3.5 the `/stop` pre-stop save + D42 pin, all 2026-11). What remains: the
-  two queued deep reviews (P3.2, P3.3) and the shutdown hook (4.1).
+  live-verified, 3.5 the `/stop` pre-stop save + D42 pin, all 2026-11). **3.2 is deep-reviewed
+  (2026-11-03): no defect** — the lock serializes the activation block, the 500 ms re-issue is
+  idempotent, the D40 re-target exit is defensive only, and only a successful save + manifest
+  write clears the dirty flag (unreviewed-areas §24c). What remains: the **P3.3** deep review
+  and the shutdown hook (4.1).
   Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
   directory disables persistence for that run instead of stopping the gateway** (D30).

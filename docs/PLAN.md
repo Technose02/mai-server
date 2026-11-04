@@ -115,6 +115,24 @@ DONE P3.2e  phase-3 closeout: gates green 2026-10-30 (117 lib +1 ignored / 11 bi
           commit fixed the stale startup line ("not implemented yet (phase 3)" →
           "KV-cache save/restore is live (P3.2)").
           Green: 117 lib (+1 ignored) + 11 bin + 31 integration
+DONE      P3.2 reviewed (deep review of 3.2a-e, 2026-11-03): the four focus areas re-derived
+          and re-verified — **no defect**. (1) The activation lock serializes the whole
+          activation block, the 500 ms start re-issue is idempotent for an equal config
+          (`managed-process`: `Running`/`Starting`/`Stopping(_, Some(cfg)) == config` → no-op),
+          and the D40 re-target exit cannot fire through this service (nothing mutates the
+          process state outside the lock) — defensive, and correct if it ever did. (2) The
+          dirty flag is cleared by exactly one write — a successful save **and** a successful
+          manifest write; no other path touches it, a failed save keeps it. (3) The §15
+          `min_tokens` gate (policy, inside `save_kv`) and the C1b observation (diagnostic,
+          outside the lock) are independent — neither gates the other. (4) The live-verification
+          gap (a model switch, the failed save/restore branches) is a coverage note, not a
+          defect: the branches are unit-tested against the controllable stub and the wire was
+          verified in 2.5. One minor race noted and accepted: the C1b observation runs outside
+          the lock, so concurrent same-profile requests can leave `last_n_prompt_tokens` one
+          observation stale — diagnostic only, self-correcting, no action (§24c). Lock ordering
+          checked: `activation_lock` (tokio) always encloses `kv_state` (std), never the
+          reverse — no deadlock path. Report `archive/DEEP-REVIEW-P3-3.2.md` (no code changed;
+          gates unchanged at 145 lib +1 ignored / 11 bin / 32 integration).
 DONE P3.3a  the §8 manifest write in `save_kv` (3.3, first of a/b/c). After a successful
           `POST /slots/0?action=save`: the previous sidecar is deleted, the model file is
           stat'd, and the fresh `KvCacheManifest` (`KvCacheManifest::for_save` — build
@@ -183,15 +201,15 @@ DONE P3.5  `/stop` saves the current context before stopping (2026-11-02): the `
           handler already stopped both backends; the new integration test asserts the
           order `save → stop → stop` with the mock controllers. 6 new tests (5 service
           + 1 integration). Green: 145 lib (+1 ignored) + 11 bin + 32 integration
-NEXT      the two queued deep reviews: one of P3.2 (activation lock D40,
-          `save_kv`/`restore_kv`, the §9 case table, the live closeout) and one of
-          P3.3 (the §8 manifest write protocol, the restore-time validation)
-OPEN      two deep reviews pending (2026-11-02): one of **P3.2**
-          (the activation lock D40, `save_kv`/`restore_kv`, the §9 case table, the live
-          closeout — incl. the un-exercised model switch and the failed save/restore
-          branches) and one of **P3.3** (the §8 manifest write protocol, the restore-time
-          validation, the unknown-build fail-closed pair); each gets its own report step,
-          with findings dispositioned into `docs/unreviewed-areas.md` and this file
+NEXT      the one remaining queued deep review: **P3.3** (the §8 manifest write
+          protocol, the restore-time validation, the unknown-build fail-closed pair).
+          Then phase 4: 4.1 the graceful-shutdown save hook, 4.2 the docs final pass
+OPEN      one deep review pending (opened 2026-11-02, halved 2026-11-03): **P3.3** (the §8
+          manifest write protocol, the restore-time validation, the unknown-build fail-closed
+          pair, and the reason sets of `check_manifest_for_restore` against the sweep's rules
+          1/2/4), with its own report step and findings dispositioned into
+          `docs/unreviewed-areas.md` and this file. **The P3.2 review is done** (2026-11-03,
+          no defect — see the `DONE P3.2 reviewed` entry above and §24c)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
