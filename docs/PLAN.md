@@ -201,15 +201,53 @@ DONE P3.5  `/stop` saves the current context before stopping (2026-11-02): the `
           handler already stopped both backends; the new integration test asserts the
           order `save → stop → stop` with the mock controllers. 6 new tests (5 service
           + 1 integration). Green: 145 lib (+1 ignored) + 11 bin + 32 integration
-NEXT      the one remaining queued deep review: **P3.3** (the §8 manifest write
-          protocol, the restore-time validation, the unknown-build fail-closed pair).
-          Then phase 4: 4.1 the graceful-shutdown save hook, 4.2 the docs final pass
-OPEN      one deep review pending (opened 2026-11-02, halved 2026-11-03): **P3.3** (the §8
-          manifest write protocol, the restore-time validation, the unknown-build fail-closed
-          pair, and the reason sets of `check_manifest_for_restore` against the sweep's rules
-          1/2/4), with its own report step and findings dispositioned into
-          `docs/unreviewed-areas.md` and this file. **The P3.2 review is done** (2026-11-03,
-          no defect — see the `DONE P3.2 reviewed` entry above and §24c)
+DONE      P3.3 reviewed (deep review of 3.3a-c, 2026-11-04, tip `1e1b5a8`): **one defect.**
+          The **restore** side is upheld — `check_manifest_for_restore`'s reject reasons were
+          mapped rule by rule onto §12 and **agree** with the sweep's rules 1/2/4 (the
+          "manifest key ≠ the configuration being restored" row through rule 4's file-name half,
+          because `restore_kv` names the blob with `config_key_of(cfg)`), with one documented
+          conditional (D32's rule-2 skip) and one deliberate exemption (no age check at restore —
+          §12 runs before the first spawn, so uptime > `max-age-days` softens the age rule);
+          `UnverifiableBuild` deletes nothing; the `last_used_at` refresh is successful-restore-
+          only, rewrites the checked manifest (every identity field survives), and is what 3.4's
+          LRU keys off (§23c upheld). The **write** side is not: §8's step 1 (delete the sidecar
+          *before* the save) was implemented after the save, and llama.cpp gives that reordering no
+          protection — `llama_context::state_seq_save_file` opens the destination `"wb"` and the
+          server then makes two `ios::app` appendices, so an interrupted save leaves a partial blob
+          under the previous, valid-looking manifest, invisible to both gates (§12 reads the
+          manifest and the model file, never the blob; the manifest carries no blob length or
+          digest). F1. F2 is the same pair under an unknown build, where §23a's save-side argument
+          ("skips the manifest → manifest-less → rule 1") holds only for a fresh entry, since the
+          build check precedes the sidecar removal — a re-save leaves a sidecar vouching for a build
+          this run never observed. Severity bounded by upstream: a short read throws
+          (`llama_file::read_raw`), is caught, answers an HTTP error, and `restore_kv` proceeds
+          empty — an un-restorable zombie entry, not corrupt KV. Fix + the §15/log rewording = step
+          3.6 (operator decision). Also corrected: the `GGML_ASSERT`-compiled-out premise of D11/
+          D26/§8 (§25c), and a 3.4 ordering note (§25d). Report `archive/DEEP-REVIEW-P3-3.3.md`;
+          no code changed by the review. Green before and after: 126 + 9 + 10 lib (+1 ignored) +
+          11 bin + 32 integration
+NEXT      **step 3.6** — the F1/F2 fix from the P3.3 deep review (unreviewed-areas §25a): either
+          restore §8's step order (delete the sidecar *before* the save POST) or give the manifest
+          the blob's byte length (`SlotActionResult.n_bytes` already carries it) and check it in
+          `evaluate_blob` *and* `check_manifest_for_restore` — or both. Plus the two false claims
+          (§15's "save fails → keep the old file state", `save_kv`'s failure log line).
+          **Operator decision needed** (A reorders the documented protocol, B changes the manifest
+          type). Then phase 4: 4.1 the graceful-shutdown save hook, 4.2 the docs final pass
+OPEN      **the §8 write protocol does not deliver its crash invariant** (found by the P3.3 deep
+          review 2026-11-04, F1 + F2, full argument in unreviewed-areas §25a): llama.cpp truncates
+          and appends to the *final* blob path, so a save that dies midway leaves a partial blob
+          under the previous sidecar, and neither §12 nor the restore check can tell (the manifest
+          describes the configuration, never the blob's bytes). The unknown-build run has the same
+          shape by design — it skips the manifest write *after* the blob was rewritten, leaving a
+          sidecar that vouches for a build it never observed (§23a's save-side argument corrected).
+          Consequence bounded by upstream (a short read throws, is caught, answers an HTTP error →
+          empty slot): the entry becomes an un-restorable zombie until the age rule clears it, not
+          corrupt KV. Fix = step 3.6 above
+OPEN      no deep review is queued: **P3.3 landed 2026-11-04 with one defect** (the
+          `DONE P3.3 reviewed` entry above, the OPEN line above, and §25a). **P3.4 has never had
+          one**, and §25d already carries an ordering note for it (the budget pass runs before the
+          activation's restore, so at a tight budget it can evict the blob about to be restored) —
+          queue it if the operator wants one
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
@@ -279,7 +317,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D8 | **Both backends first-class.** Backend is a *process*-level property, flipped by `--rocm`/`--vulkan` | operator uses both; ROCm PP is 1.2–1.5× faster, Vulkan TG far faster → the better choice depends on prompt/output ratio |
 | D9 | No extra slots / `--kv-unified` for *concurrency* | single-user requirement |
 | D10 | KV persistence `min-tokens` = 2048 | blobs hold only used tokens: 2 k ≈ 26–66 MiB, already saves ~10 s |
-| D11 | Gateway-side **manifest** per KV blob | restore validates only magic+version; `GGML_ASSERT` is compiled out in Release → silent corruption |
+| D11 | Gateway-side **manifest** per KV blob | restore validates only magic+version — the blob carries no model/ctx/KV/build identity at all (`state_write_data`'s own TODO). *(Premise corrected 2026-11-04, unreviewed-areas §25c: the "`GGML_ASSERT` is compiled out in Release → silent corruption" half is wrong on b12098 — `GGML_ASSERT` aborts unconditionally, and a wrong-but-complete blob usually fails as a caught `std::runtime_error` → an error, not corrupt KV. The decision stands: upstream still cannot refuse a blob from the wrong weights/ctx/build, which is exactly what the manifest is for.)* |
 | D12 | Delete the `-cq8` alias family | a 93 GB reload to save 1.7 GiB of KV on hybrid models |
 | D13 | **No credential/log hardening** | single-operator machine: the key in argv and in your own logs is accepted as-is |
 | D14 | Scope filter (§1) governs; side findings stay in the audit doc, not in this plan | keeps the rework small and reviewable |
@@ -290,7 +328,7 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D23 | **A profile is a persisted KV identity carried in the URL path** (`/{profile}/chat/…`, `/{profile}/api/v1/…`); stateless paths mean `default` | the operator's model: one instance, model still chosen by alias, the *only* new information is which KV cache to save to / restore from |
 | D24 | **Profiles never affect the process identity**; a profile change with an unchanged model is an in-process `save` + `restore` via `POST /slots`, not a restart | llama.cpp can swap a slot's KV at runtime, so switching agent context must not cost a 60 s model load |
 | D25 | **One blob per (profile, config)**, file name `<stem>__<fnv1a(config)>.slot`; filename never contains URL input | returning to an earlier model restores its context; a changed ctx/KV type is a different KV shape and must not share a file |
-| D26 | **Manifest is the only compatibility gate**; manifest-first write protocol; mismatch → delete, never restore | upstream validates only magic+version and `GGML_ASSERT` is compiled out in Release |
+| D26 | **Manifest is the only compatibility gate**; manifest-first write protocol; mismatch → delete, never restore | upstream validates only magic+version and nothing else about identity (same correction as D11 — the `GGML_ASSERT` clause was wrong; the manifest remains the only gate, and its job is to not make the request at all). **Its "manifest-first" half is what step 3.6 has to restore** — the write order implemented in 3.3a leaves an interrupted save described by the previous sidecar (unreviewed-areas §25a) |
 | D27 | **Bounded disk**: 64 GiB budget, LRU by last use, 6-day age sweep from *last use*, min 2048 tokens, dirty-flag skip, `flock` against a second instance | caches are large (up to ~16 GiB at full context) and experiments must not accumulate forever; see docs/kv-cache-profiles.md §12-13 |
 | D19 | **The ctx suffix in the alias is the transport for the context size** — kept, not removed | that is what the alias is for: `…-max`, `…-32768`, bare name. The agent's `runtime.ctx-size` is the *upper bound*; a suffix may ask for less, never more, and a bare name means the configured maximum. Reload on a ctx change is inherent (KV is allocated at process start) |
 | D21 | **Reap orphaned backends at startup + refuse a busy port explicitly** | `kill_on_drop` never runs on `SIGTERM`, so a stopped gateway leaves `llama-server` children holding ports and GTT. Orphans are re-parented to `systemd --user`, not PID 1 |

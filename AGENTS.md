@@ -138,6 +138,16 @@ overreaches kills itself instead of the model.
   binary + port, and a busy port is reported explicitly.
 * The chat UI is llama.cpp's own bundle proxied under `/chat`, document-relative — a
   `/{profile}/chat/` prefix needs no UI change.
+* A slot save is **not atomic upstream and writes its destination in place**: `llama_context::state_seq_save_file`
+  opens the final `<slot-save-path>/<name>` with `"wb"` (truncate) and the server then appends two
+  more passes (`save_slot_checkpoints`, `save_slot_draft`, both `ios::app`) — verified in
+  `/data0/inference/llama.cpp` @ `149f5641b` (b12098, what production serves 2026-11-04). A failed
+  save therefore destroys the previous blob; only the gateway's sidecar can be kept, which is why
+  §8 deletes the sidecar *before* the save and writes it only after one succeeded. Conversely a bad
+  blob is *caught*: a short read throws in `llama_file::read_raw`, `llama_state_seq_load_file`
+  catches it and the task answers an HTTP error (`GGML_ASSERT` is **not** compiled out in Release —
+  the old premise of D11/D26, corrected in unreviewed-areas §25c). The blob itself carries magic +
+  version and nothing else (`state_write_data`'s own TODO), so the manifest is the only identity gate.
 * The KV-cache directory is claimed with `flock(<dir>/.lock)` at startup and held for the life of the
   process. A second gateway that points at the same directory starts anyway and runs **without**
   persistence (D30) — that is what makes a probe instance safe; the hazard is only ever the backend
@@ -184,8 +194,14 @@ unless the step is about loading a model on purpose.
   live-verified, 3.5 the `/stop` pre-stop save + D42 pin, all 2026-11). **3.2 is deep-reviewed
   (2026-11-03): no defect** — the lock serializes the activation block, the 500 ms re-issue is
   idempotent, the D40 re-target exit is defensive only, and only a successful save + manifest
-  write clears the dirty flag (unreviewed-areas §24c). What remains: the **P3.3** deep review
-  and the shutdown hook (4.1).
+  write clears the dirty flag (unreviewed-areas §24c). **3.3 is deep-reviewed (2026-11-04): one
+  defect** — the restore side is upheld (its reject reasons are exactly the sweep's rules 1/2/4, and
+  it never deletes what it cannot match), but §8's step order (delete the sidecar *before* the save)
+  was implemented after the save, and llama.cpp truncates the destination path, so an interrupted
+  save leaves a partial blob under a valid-looking sidecar that no rule can see (F1/F2,
+  unreviewed-areas §25a; it fails as a restore error, never as wrong tokens). What remains: **step
+  3.6** (that fix — an operator decision: restore §8's order and/or put the blob's length in the
+  manifest) and the shutdown hook (4.1).
   Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
   directory disables persistence for that run instead of stopping the gateway** (D30).

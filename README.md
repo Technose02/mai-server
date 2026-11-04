@@ -339,13 +339,21 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    `p0__<key>.slot` with no backend restart, the switch back saved `p2__<key>.slot` and
    restored `p0__<key>.slot`, and the prompt-eval skipped the restored prefix
    ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c). **3.3a/3.3b (2026-11-01):**
-   a successful save writes the §8 manifest next to the blob (previous sidecar deleted →
-   save → `.tmp` + atomic rename), and a present blob is restored only when its manifest
+   a successful save writes the §8 manifest next to the blob (save → previous sidecar deleted →
+   `.tmp` + atomic rename), and a present blob is restored only when its manifest
    matches the configuration being restored — build, model size/mtime, and `config_key`
    (missing/corrupt/mismatched → logged, deleted, empty slot; an unverifiable build skips
    without deleting); a successful restore refreshes `last_used_at`. A save that cannot be
    described by a manifest (unknown build identity, model file gone) is left manifest-less
-   and keeps the dirty flag set, so a later save can replace it. **3.4 (2026-11-02):** the §13
+   and keeps the dirty flag set, so a later save can replace it. **The P3.3 deep review
+   (2026-11-04) found one defect in that write order**
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §25a): §8's step 1 (delete the sidecar
+   *before* the save) was implemented after it, and llama.cpp gives the reordering no protection —
+   it truncates and appends to the destination path — so a save interrupted midway leaves a partial
+   blob under the previous, still-valid-looking manifest, and neither the sweep nor the restore
+   check can see it (the manifest describes the configuration, never the blob's bytes). It fails as
+   a restore *error* and an empty slot, never as wrong tokens; the fix is step 3.6.
+ **3.4 (2026-11-02):** the §13
    budget policy — a save is skipped with a warning when the store filesystem has under
    1 GiB free after the reserve, and after every successful save the oldest entries
    (by `last_used_at`, never the one just written) are evicted until the directory total
@@ -355,7 +363,8 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    under the 3.2b activation lock, inheriting the 3.2c no-op branches (best-effort; a
    failed save never blocks the stop) — and D42 is pinned by a test (`/stop` stops both
    backends; the embeddings backend restarts lazily on the next embeddings request).
-   What still does not exist: the shutdown hook (4.1).
+   What still does not exist: the shutdown hook (4.1), and the §25a fix (step 3.6 — restore §8's
+   step order and/or put the blob's length in the manifest).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

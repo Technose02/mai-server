@@ -186,7 +186,12 @@ key = fnv1a64(
 Restore is allowed only if `format`, `llama_build`, `config_key`, `model_path`, `model_bytes`,
 `model_mtime_ns`, `ctx_size`, `cache_type_k/v`, `flash_attn` **all** match the configuration
 being started. Upstream validates only magic+version and `GGML_ASSERT` is compiled out in
-Release, so this check is mandatory.
+Release, so this check is mandatory. *(Corrected 2026-11-04, unreviewed-areas §25c: the
+`GGML_ASSERT`-is-compiled-out-in-Release half of this justification is wrong on the installed tree
+— `GGML_ASSERT` aborts unconditionally — and a complete-but-wrong blob usually fails as a caught
+`std::runtime_error`, i.e. an error rather than silent corruption. The identity half, which is the
+reason the manifest exists, is confirmed: `state_write_data` still carries* `// TODO: add more
+model-specific info which should prevent loading the session file if not identical`*.*
 
 **Write protocol** (a crash must never leave a restorable-looking file):
 
@@ -195,6 +200,18 @@ Release, so this check is mandatory.
    defers until the slot is idle);
 3. stat the blob; write the manifest to `X.manifest.json.tmp` then `rename` it into place;
 4. clear the dirty flag; update in-memory accounting.
+
+> **The step order is load-bearing, and 3.3a implemented it backwards** (unreviewed-areas §25a,
+> found by the P3.3 deep review 2026-11-04). llama.cpp truncates and writes **the destination
+> path** — `llama_context::state_seq_save_file` opens `llama_file file(filepath, "wb")` — and then
+> appends two more passes (`save_slot_checkpoints`, `save_slot_draft`, both `std::ios::app`);
+> there is nothing atomic about a save to spare. Deleting the sidecar *after* the save (what the
+> code does today, to protect a pair the truncate had already destroyed) therefore leaves an
+> interrupted save as a partial blob under the previous, still-valid-looking manifest, and neither
+> §12 nor this section's restore check can see it: the manifest describes the **configuration**,
+> never the blob's bytes. Fix queued as step 3.6 — restore this numbering, and/or give the
+> manifest the blob's length (the save response's `n_bytes` already carries the exact number) and
+> check it in both places.
 
 ## 9. Activation algorithm
 
@@ -424,7 +441,7 @@ per deletion at `info`, a summary at the end.
 | blob valid | restore; on success refresh `last_used_at` |
 | manifest mismatch | log, delete blob+manifest, proceed empty |
 | restore fails (llama.cpp error) | log, proceed empty |
-| save fails (disk full, llama error) | log, keep the old file state, request unaffected |
+| save fails (disk full, llama error) | log, keep the old file state, request unaffected *(**false as written** — unreviewed-areas §25a: llama.cpp opens the destination `"wb"`, so a failed save has already truncated the old blob and only the sidecar survives; rewording + fix queued as step 3.6)* |
 | lock held | warn once, persistence disabled for this run |
 | directory not creatable | warn, persistence disabled for this run |
 | `GET /slots` unavailable | skip the save (cannot know `n_tokens`), log once |
@@ -549,9 +566,24 @@ the 40 GiB band at implementation time.)
 > save logs and the stop proceeds (design §14, D42). D42 is pinned, not implemented:
 > the handler already stopped both managers; the new integration test asserts the
 > order `save → stop → stop` with the mock controllers. 6 new tests (5 service +
-> 1 integration); gates green: 145 lib (+1 ignored) + 11 bin + 32 integration. Next
-> is the one remaining queued deep review (**P3.3** — the 3.2 review landed 2026-11-03 with
-> no defect), then phase 4.
+> 1 integration); gates green: 145 lib (+1 ignored) + 11 bin + 32 integration. Next is step
+> **3.6** (the F1/F2 fix from the P3.3 review — §8's step order and/or the blob length in the
+> manifest), then phase 4.
+>
+> **Status 3.3 reviewed** (deep review of `fd5edab`/`431c866`/`dd9d6c0`, 2026-11-04, tip
+> `1e1b5a8`): **one defect.** The restore side (§8/§9 validation, `check_manifest_for_restore`, the
+> `last_used_at` refresh) is **upheld** — its reject reasons are exactly the sweep's rules 1/2/4
+> (the wanted-key row through rule 4's file-name half), it never deletes what it cannot match, and
+> the reasons-set agreement against §12 was verified rule by rule (§25b). The write side (§8's
+> numbering) is **not**: deleting the previous sidecar *after* the save cannot preserve anything a
+> crash would have spared, because llama.cpp writes the blob into its final path (`"wb"`, then two
+> `ios::app` appendices), so an interrupted save leaves a partial blob under a valid-looking
+> sidecar that no rule of §12 or of the restore check can see — and §15's "keep the old file state"
+> row is false for the same reason. F1/F2 (the unknown-build variant of the same pair) are open in
+> `docs/unreviewed-areas.md` §25a with two small closes; **step 3.6** is the fix. §23a's save-side
+> argument is corrected, §25c corrects the `GGML_ASSERT` premise of D11/D26/§8, and §25d records a
+> 3.4 ordering note (the budget pass runs before the activation's restore). Report:
+> `archive/DEEP-REVIEW-P3-3.3.md`; no code changed by the review itself.
 >
 > **Status 3.1 reviewed** (deep review of `11290d7`; the surviving findings are §20a-§20g, the
 > rejected one is §20e): the state

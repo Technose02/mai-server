@@ -662,6 +662,15 @@ system RAM**.
 
 ### 23a. The unknown-build case is fail-closed in both directions
 
+> **Corrected by §25a (the P3.3 deep review, 2026-11-04).** The *restore* half of this argument
+> holds. The *save* half — "skips the manifest write → a manifest-less blob → sweep rule 1" — is
+> true only for a **fresh** entry: the build-identity check precedes the sidecar removal
+> (`defaultmodelsservice.rs:448` before `:455`), so a re-save over an existing entry under an
+> unknown build leaves the **previous** sidecar standing next to a blob this run's binary wrote.
+> The pair is *not* manifest-less (so rule 1 never fires) and no rule can see the mismatch; worse,
+> the manifest goes on asserting a `llama_build` this run never observed. See §25a; fix queued
+> (PLAN OPEN, step 3.6).
+
 `llama_build_identity` is `None` only when the binary did not answer `--version` (pathological —
 that binary is what spawns the backend). The code still has to decide, and it decides
 fail-closed in **both** directions: **3.3a skips the manifest write** (a manifest-less blob
@@ -731,6 +740,9 @@ the gate stops being a signal, so the small local fix is recorded here for whoev
 the listener before the spawn (`spawn_stub_slots_server` already does exactly that and does
 not flake) and hand out the port only once it accepts, or retry only the first connection.
 
+**Measured a third time 2026-11-04** (the P3.3 review's gates): 8 full `--lib` runs, **4 red**
+(3, 1, 2 and 1 failures) — same ~50 %, same signature. Still unfixed.
+
 ### 24c. The C1b observation runs outside the activation lock — `last_n_prompt_tokens` can be one observation stale (P3.2 deep review, 2026-11-03: noted, **no action**)
 
 `observe_slot` and its `GET /slots` read happen **after** the activation lock is released
@@ -753,6 +765,151 @@ Left as-is deliberately. Moving the observation inside the lock would serialize 
 /slots` round-trip behind model loads for a diagnostic, which is the wrong trade; making the
 write conditional (`store only if > last`) would hide real shrinks. If C1b is ever promoted
 from a WARN to a decision input, re-derive this first.
+
+---
+
+## 25. Findings from the P3.3 deep review (the manifest protocol, 2026-11-04)
+
+Report: `agentic-state/archive/DEEP-REVIEW-P3-3.3.md` (tip `1e1b5a8`; no code changed by the
+review). Upstream evidence throughout: `/data0/inference/llama.cpp` @ `149f5641b` = **b12098**,
+which is what production serves on both `build-vulkan` and `build-rocm` (checked 2026-11-04).
+
+### 25a. OPEN — an interrupted save leaves a blob its sidecar misdescribes, and neither the sweep nor the restore can see it
+
+§8's protocol is numbered **delete the sidecar → save → write the sidecar**, and the step-1
+parenthetical says why: *"so a half-written blob has no manifest"*. The code runs **save → delete
+→ write** (`save_kv` posts at `defaultmodelsservice.rs:340`; `write_save_manifest` deletes at
+`:455`). The delete was moved so a *failed* save cannot destroy a valid pair
+(`a_failed_save_keeps_the_previous_manifest`) — a trade that buys almost nothing, because
+llama.cpp writes the blob **into its final path**:
+
+* `handle_slots_save` → `SERVER_TASK_TYPE_SLOT_SAVE` → `llama_state_seq_save_file`
+  (`tools/server/server-context.cpp:3214-3268`), and `llama_context::state_seq_save_file`
+  (`src/llama-context.cpp:3827`) opens `llama_file file(filepath, **"wb"**)` — truncate the
+  destination, stream the state in. No temp name, no rename, nothing atomic.
+* The server then makes **two more passes over the same path**, `save_slot_checkpoints` and
+  `save_slot_draft`, both `std::ios::app` (`server-context.cpp:2826`, `:2925`). Only the last
+  pass's failure is reported to the gateway.
+
+So the previous blob is destroyed the moment the save task starts writing, and with the delete
+placed after the save, an interrupted save (crash, kill, ENOSPC midway, power loss) leaves a
+**partial blob + the previous sidecar**. That pair is undetectable by both gates: `evaluate_blob`
+never reads the blob (it stats it for `len()`/`mtime` only — its own tests plant `b"blob"`-sized
+dummies and keep them), `check_manifest_for_restore` is the same manifest-vs-manifest/
+manifest-vs-model comparisons, and `KvCacheManifest` carries **nothing about the blob** (no length,
+no digest) — while every field that could differ is exactly a field that cannot (same run, same
+build, same weights, same key). §8's claim *"a crash must never leave a restorable-looking file"*
+is therefore **not** satisfied by the implemented order.
+
+Severity is bounded by upstream, and that is the only reason this is not corruption:
+`llama_file::read_raw` **throws** `"unexpectedly reached end of file"` on a short read
+(`src/llama-mmap.cpp:265-280`), `llama_state_seq_load_file` catches it and returns 0
+(`src/llama-context.cpp:4835`), the task answers `ERROR_TYPE_INVALID_REQUEST`
+(`server-context.cpp:3320`), and `restore_kv` logs and proceeds empty. A full-length but zero-filled
+blob (ext4 `data=writeback` after power loss) fails the magic check on the same path. What is left
+is a **zombie entry**: gigabytes that never restore, that no sweep rule will delete until the age
+limit expires, and that two pieces of documentation describe backwards — §15's "save fails → keep
+the old file state" and `save_kv`'s own log (`:398`) "the previous blob state is kept" (only the
+*sidecar* is).
+
+Two independent closes, either sufficient, both proposed as **step 3.6** (operator's call — A
+reorders the documented protocol, B changes the manifest type):
+
+* **A** — follow §8's numbering: move `remove_manifest_if_present` to just before `client.save`.
+  Every interrupted save then leaves a manifest-less blob, which is rule 1, which deletes it. Cost:
+  a save that fails *before opening the file* (invalid slot id, `tokens.serialize()` throwing
+  `ERROR_TYPE_NOT_SUPPORTED`) now loses a pair that was still good — the only case where today's
+  order is better, and not the crash-shaped failure §8 was written for.
+* **B** — let the manifest describe the blob: store the blob's byte length and compare it against
+  `metadata(blob).len()` in *both* `evaluate_blob` and `check_manifest_for_restore`. No new
+  plumbing: the exact number is already in hand as `SlotActionResult.n_bytes`
+  (`kvslotclient.rs:140`, parsed from the D35 wire, already logged by `save_kv`) = `file.tell()` +
+  the two appendix writes. Keeping it `Option<u64>` (`#[serde(default)]` = "written before the
+  check existed", check skipped) avoids a `format` bump and keeps the "every field is required"
+  fail-closed rule.
+
+### 25b. The reason sets **do** agree — with one conditional, one exemption, and two accepted asymmetries
+
+Every `ManifestCheck::Rejected` reason of `check_manifest_for_restore` maps to the sweep rule that
+deletes the same pair (rules per §12): no manifest / unreadable / unparseable / unknown `format` →
+rule 1 (same arms, same wording); `llama_build` ≠ current → rule 2; model gone / size / mtime /
+mtime-unreadable → rule 3 (identical code); `config_key` ≠ hash of its own fields → rule 4 first
+half (identical code); `config_key` ≠ the configuration being restored → **rule 4 second half**,
+because `restore_kv` names the blob with the wanted key, so "manifest key ≠ wanted key" ⟺ "file-name
+key ≠ manifest config_key". The sets agree; nothing the restore deletes would survive the next
+sweep.
+
+* **Conditional (D32's fail-open):** a sweep that cannot determine the build skips rule 2, so a
+  foreign-build blob rejected at restore time can survive *that* sweep. It can never also be
+  restored (that run's restore answers `UnverifiableBuild`), so the two paths cannot be both
+  permissive. Documented, accepted.
+* **Deliberate exemption:** the restore implements no age check (rule 5), because §12 runs the
+  sweep *before the first spawn* and never deletes while a backend runs. Consequence, now stated:
+  a gateway whose **uptime exceeds `--kv-cache-max-age-days`** still restores — and refreshes
+  `last_used_at` for another full period — a blob that a restart would have deleted. The age limit
+  is startup hygiene, not validity, and it is soft for long-lived processes.
+* **Asymmetry in the safe direction:** under an unknown build the restore bails out of the whole
+  check and deletes nothing, while the same run's sweep still deletes on rules 1/3/4/5 (none of
+  which needs the build). Restore is the more conservative of the two; such a run accumulates blobs
+  it cannot use. Accepted (§23a's asymmetry argument is correct *for the sweep* — only its save-side
+  application was wrong, §25a).
+* Two notes from the same comparison: both paths stat **`manifest.model_path`** and tie it to the
+  request only through `config_key_of` (FNV-1a/64 — fine against accidents, not against an adversary
+  that can name files; identical in both paths, so no asymmetry); and an orphan *sidecar* (blob
+  already gone) is not cleaned up by `restore_kv` — its `is_file()` check returns first — but by
+  rule 6 at the next start, matching §15's "no blob → nothing to restore".
+
+### 25c. `GGML_ASSERT` is **not** compiled out in Release — but the manifest is still the only identity gate
+
+The sentence "upstream validates only magic+version and `GGML_ASSERT` is compiled out in Release"
+(§8, D11, D26, and the module docs) is half wrong on b12098: `GGML_ASSERT(x)` is
+`if (!(x)) GGML_ABORT(…)` **unconditionally** (`ggml/include/ggml.h:287-288`); `NDEBUG` guards only
+`GGML_UNREACHABLE`. And the dominant outcome for a *complete but wrong* blob is neither corruption
+nor an abort: the kv-cache restore throws catchable `std::runtime_error`s (`"n_stream mismatch"`,
+*"mirrored cache holds cells this one does not"*, *"failed to restore kv cache"*,
+`src/llama-kv-cache.cpp:2287-2350`) which the same wrapper turns into an HTTP error → empty slot.
+What **is** true, and is the whole reason the manifest exists: the blob carries **no identity** —
+`state_write_data` still carries the comment `// TODO: add more model-specific info which should
+prevent loading the session file if not identical`. Model file, ctx size, KV types, flash-attn and
+build are not in the blob, so only the gateway can refuse to hand it over. D11/D26 unchanged;
+their rationale column and risk R1 now say "identity is not in the blob; what upstream does check
+fails loudly (error, or an assert → `SIGABRT` of the serving backend) — the manifest is the only
+gate on identity, and its job is to not make the request at all".
+
+### 25d. The §13 budget pass runs *before* the activation's restore — it can evict the blob about to be restored (**P3.4's** item)
+
+`enforce_budget` is called at the end of `save_kv`, i.e. before the `restore_kv` of the same
+activation, and §13 protects only "the file just written". With a budget that fits ~2 blobs the
+pass following `save(A)` deletes `B`, and `restore_kv(B)` then finds no blob and proceeds empty — at
+the 3.4c probe's `--kv-cache-max-gb 1` that is the normal outcome of a second switch; under the
+default 64 GiB it needs ~13 entries of the 5 GiB class. Not a defect against §13 as written. If the
+ping-pong is unwanted: exclude, or move the pass after, the entry the activation is about to
+restore. To be settled with the P3.4 review (which is not queued).
+
+For the record on §23c, which the review **upheld**: the refresh happens only after a successful
+restore, rewrites the *checked* manifest (so `saved_at`, `llama_build`, the model facts and every §6
+field survive), and `scan_budget_entries` falls back to the blob mtime with `Option` ordering
+putting a missing time first — so manifest-less blobs are evicted before dated ones and the restore
+refresh is load-bearing for the LRU.
+
+### 25e. `slot_file_name` does not validate its stem against `parse_slot_file_name` — noted, **no action**
+
+`parse_slot_file_name` rejects a stem containing `__` (it splits once and requires the key to be
+exactly 16 hex), so a hypothetical stem like `p0__x` would write blobs the next sweep deletes as
+corrupt. Unreachable with the closed table (`p0`-`p3`, `domain/profile.rs:47-51`); one
+`debug_assert`/test in `slot_file_name` would close it if a profile is ever added.
+
+### 25f. `llama_build` identifies a *commit*, not a *backend* — a Vulkan blob restores on ROCm (noted, **no action**, unverified either way)
+
+Related to §18h but a different axis: the identity is `b<build>-<commit>`, and measured 2026-11-04,
+`build-vulkan/bin/llama-server --version` and `build-rocm/bin/llama-server --version` both report
+`build 12098, commit 149f5641b`. Two backends of one commit are therefore **indistinguishable to
+rule 2 and to the manifest**, and the operator does switch between them (rocm → vulkan 2026-11-04,
+and the §22 switch the other way). Whether the slot state file is backend-independent was **not**
+established here — llama.cpp's seq-state format looks device-agnostic (raw KV bytes + sinfo), but
+that is a reading of the writer, not a measurement. If a cross-backend restore is ever suspected,
+this is the assumption to test; D16 covers the *commit drift* half, this note is the *backend*
+half.
 
 ---
 
