@@ -1,6 +1,8 @@
 # KV-cache profiles — complete design and implementation plan
 
-Status: **agreed with the operator, implementation not started.**
+Status: **agreed with the operator; implemented** — phases 1-3 are live and live-verified,
+phase 4 is closed (2026-11-05). A deep review of the 3.6 fix is planned (the operator's
+call; `agentic-state/PROGRESS.md`).
 This document is written to be sufficient on its own: a fresh session must be able to
 implement it without re-deriving any decision.
 
@@ -638,6 +640,22 @@ second file instead of overwriting.
 
 **Phase 4 — polish.** Shutdown save hook, retention logs, docs/README final pass, `unreviewed-areas`
 update.
+
+> **Status: phase 4 complete (2026-11-05).** 4.1: the graceful-shutdown save hook — a
+> SIGTERM/SIGINT handler on the tokio runtime (both signals race, first wins) saves the
+> current profile via the 3.5 `save_current_before_stop()` (best-effort, under the 3.2b
+> activation lock — a dead backend fails the save promptly, a save that is still running
+> finishes, D20) and then stops **both** backends (idempotent: a signal after `/stop` is a
+> no-op save over stopped backends) before the server drains in-flight requests
+> (`axum_server::Handle::graceful_shutdown(None)` — axum-server 0.8 has no
+> `serve_with_graceful_shutdown`, the `Handle` is the API). `kill -9` leaves no time for a
+> save: documented, not fixed. 2 new bin tests; live-verified 2026-11-05 on a model-less
+> probe gateway (SIGTERM and SIGINT, clean exits, no orphaned backends). The retention/
+> eviction logging this phase named already landed with 3.4 (the `kv-budget: evicted …`
+> lines) and 2.3 (the sweep summary). 4.2: the docs/README/unreviewed-areas final pass
+> (README gate counts and known gaps, this file's phase statuses, `unreviewed-areas.md`
+> §1c/§16b/§24b, `AGENTS.md` §5). Gates green: 149 lib (+1 ignored) + 13 bin + 32
+> integration. **The plan is complete.**
 
 ## 18. Tests
 

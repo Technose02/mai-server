@@ -207,7 +207,8 @@ unless the step is about loading a model on purpose.
   save verifies the length against a fresh stat before writing the manifest. **4.1 landed
   2026-11-05** (the graceful-shutdown save hook: SIGTERM/SIGINT → the 3.5
   `save_current_before_stop()` → both backends stopped → the server drains in-flight
-  requests; `kill -9` documented, not fixed). What remains: 4.2, the docs pass.
+  requests; `kill -9` documented, not fixed). **Phase 4 is complete** (4.2, the
+docs/README/unreviewed-areas final pass, 2026-11-05).
   Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
   directory disables persistence for that run instead of stopping the gateway** (D30).

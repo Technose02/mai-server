@@ -64,9 +64,11 @@ backend command **and** whose command line serves one of our ports; a port prefl
 spawn with a clear message. Note that orphans are re-parented to `systemd --user`, *not* to
 PID 1 — a `ppid == 1` check finds nothing on this machine.
 
-Not solved: a graceful shutdown path. `PR_SET_PDEATHSIG` would be the clean fix but is a footgun
-under tokio (the signal is tied to the *thread* that forked, and blocking-pool threads are
-reaped). If a shutdown hook is added later, that is the place.
+Solved in **4.1 (2026-11-05)**: the gateway installs a SIGTERM/SIGINT handler on the tokio
+runtime that saves the current context (`save_current_before_stop()`, the 3.5 method) and
+stops **both** backends before the server drains — no `PR_SET_PDEATHSIG` needed (the footgun
+above no longer matters, and none was added). Only `kill -9` still leaves children behind:
+documented, not fixed (design §14).
 
 ## 1d. Decode speed varies with sampling, not with the flags
 
@@ -247,11 +249,13 @@ And it would not even fix the visible symptom: the ui stores its replay offset p
 `/{slot-1}/chat/`. Switching profiles mid-stream would resume at the *other* profile's byte offset
 regardless of how the server key is namespaced.
 
-Verdict: **not implemented, deliberately** — deferred to phase 4 (`docs/PLAN.md` status block,
+Verdict: **not implemented, deliberately** — an open decision (`docs/PLAN.md` status block,
 OPEN line "stream-key isolation"). A clean
 fix needs a per-profile storage key in the ui *and* gateway-side namespacing of all three shapes;
-neither is phase-1 work, and neither is possible without a ui change — which the profile design
-explicitly avoided. Revisit in phase 4 together with the shutdown-save hook.
+neither is possible without a ui change — which the profile design
+explicitly avoided. Phase 4 arrived (2026-11-05) and did not touch this: the shutdown-save
+hook landed (4.1), the stream-key item stayed open on purpose — ask before fixing
+(`AGENTS.md` §5).
 
 **c. Routing accepted every defined profile, not the enabled subset — resolved in P2.1.** It used to be
 that `Profile::from_url_segment` matched the whole table (`default`, `slot-1`, `slot-2`, `slot-3`), so
@@ -743,6 +747,9 @@ not flake) and hand out the port only once it accepts, or retry only the first c
 
 **Measured a third time 2026-11-04** (the P3.3 review's gates): 8 full `--lib` runs, **4 red**
 (3, 1, 2 and 1 failures) — same ~50 %, same signature. Still unfixed.
+
+**Measured a fourth time 2026-11-05** (the step 4.1 gates): ~5 full `--lib` runs, **2 red** —
+same ~50 %, same signature. Still unfixed.
 
 ### 24c. The C1b observation runs outside the activation lock — `last_n_prompt_tokens` can be one observation stale (P3.2 deep review, 2026-11-03: noted, **no action**)
 

@@ -3,7 +3,9 @@
 Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measurements) ·
 `docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files).
 
-Branch: `review/llamacpp-runtime-audit`. **Status: P0 implemented and compiling; P1 next.**
+Branch: `continue-with-local-flash-next`. **Status: the KV-cache-profiles plan is complete**
+(phases 1-3 live and live-verified, phase 4 closed 2026-11-05); the deep review of the 3.6 fix
+is planned and is the operator's call (OPEN line below).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
@@ -262,15 +264,24 @@ DONE P4.1  the graceful-shutdown save hook (2026-11-05, design §14): a SIGTERM/
           2026-11-05 on a model-less probe gateway (spare ports 11435/11999/11998):
           SIGTERM and SIGINT each log the hook line and exit cleanly, no orphans.
           Green: 130 gw-server lib (+1 ignored) + 13 bin + 32 integration
-NEXT      **step 4.2** — the docs/README/unreviewed-areas final pass (the last step of
-          phase 4)
+DONE P4.2  the docs/README/unreviewed-areas final pass (2026-11-05, the last step of phase 4):
+          the README's gate counts and known-gap list brought current (persistence live,
+          the 4.1 shutdown behaviour, the stream-key item left open on purpose), the
+          PLAN status block and the design doc's phase status (phases 1-4 complete),
+          `unreviewed-areas.md` updated where phase 4 closed a finding (§1c graceful
+          shutdown, §16b's phase-4 deferral, the §24b flake re-measured at 4.1), and
+          `AGENTS.md` §5's "what remains" line. No code changed.
+          Green: 149 lib (+1 ignored) (130 gw-server + 9 + 10) + 13 bin + 32 integration
+NEXT      **phase 4 is complete** (4.1 + 4.2). Nothing is queued; the planned deep review
+          of the 3.6 fix is the operator's call (OPEN line below)
 OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a
           tight budget it can evict the blob about to be restored) — queue it if the operator
           wants one. A deep review of the **3.6** fix is planned (agentic-state/PROGRESS.md,
           after the operator asks)
-OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
-          evidence in docs/unreviewed-areas.md §16b
+OPEN      stream-key isolation — no gateway registry exists; phase 4 closed without touching
+          it (an open decision — ask before fixing, AGENTS.md §5); the evidence is in
+          docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
           and a `fit`/`n_gpu_layers` default while the key hashes the `Option`s, and the seven
           sampling flags (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`,

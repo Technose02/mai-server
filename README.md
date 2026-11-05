@@ -199,7 +199,8 @@ to that build.
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
 the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d made saving and
-restoring live, P3.3a writes the §8 manifest** (the location is created and locked at startup, the filesystem under it is
+restoring live, P3.3a/b write and validate the §8 manifest, P3.4 added the post-save budget, 3.5
+makes `/stop` save, and 4.1 makes SIGTERM/SIGINT save** (the location is created and locked at startup, the filesystem under it is
 reported, every `*.slot` / manifest that cannot be restored is deleted before the first spawn,
 the language-model `llama-server` receives `--slot-save-path`, and a profile or model switch
 saves and restores the profile's blob — the gateway says so in an `info` line right after the
@@ -265,10 +266,12 @@ because every variable that used to be set there was a no-op or harmful (see the
   deletion, then a summary with the per-profile remainder. The current build is asked of **the
   `llama-server` binary itself** (`--version`); if it cannot be read the sweep warns, skips only the
   build rule, and keeps entries it cannot match rather than clearing the store.
-* **Leftover backends are reaped at startup.** A gateway killed by a signal leaves its children
-  behind (they hold the ports and the GTT pool); the next start kills any `llama-server` that
-  uses its own binary *and* one of its own ports, and refuses to start on a port that is still
-  taken, with a clear message instead of a silent exit.
+* **Leftover backends are reaped at startup.** A SIGTERM/SIGINT no longer leaves children
+  behind — the 4.1 shutdown hook saves the current context and stops both backends before the
+  server drains — so only `kill -9` leaves `llama-server` children alive (they keep the ports
+  and the GTT pool). The next start kills any `llama-server` that uses its own binary *and*
+  one of its own ports, and refuses to start on a port that is still taken, with a clear
+  message instead of a silent exit.
 * **Prompt cache** lives in host RAM (`--cache-ram 4096`, overridable per agent). `cache-reuse`
   is silently disabled by llama.cpp for multimodal models.
 * **`--timeout`** passed to `llama-server` is 60000 *seconds*: an idle read/write timeout, not a
@@ -280,9 +283,9 @@ because every variable that used to be set there was a no-op or harmful (see the
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1   # 31 examples excluded
- cargo test  --workspace --lib          # 85 run + 1 ignored (69 gw-server, 9 staticmodelconfig, 7 inference-backends)
-cargo test  -p gw-server --bin gw-server         # 11 tests: KV flag/env parsing — --lib does NOT run bin tests
-cargo test  -p gw-server --test chat_ui_integration   # 31 tests, frozen-API + profile-routing guard
+ cargo test  --workspace --lib          # 149 run + 1 ignored (130 gw-server, 9 staticmodelconfig, 10 inference-backends)
+cargo test  -p gw-server --bin gw-server         # 13 tests: KV flag/env parsing + the shutdown save order — --lib does NOT run bin tests
+cargo test  -p gw-server --test chat_ui_integration   # 32 tests, frozen-API + profile-routing guard
 
 # inspect what the gateway will derive from a model
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
@@ -318,8 +321,8 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
 2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
    can panic a task and leave the state machine wedged.
 3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
-4. KV persistence across model switches is **designed; the plumbing and the state are in place,
-   the saving is not** ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the
+4. KV-cache persistence — **phases 1-3 are live and live-verified, phase 4 is closed**
+   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the
    flags/env and the enabled-subset routing gate, P2.2 the cache directory, its instance lock and
    the filesystem report, P2.3 the startup sweep (manifest type, config key and the full §12 rule
    table are live — nothing survives that could not be restored), P2.4 the `--slot-save-path` in
@@ -369,11 +372,14 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    before the server drains in-flight requests — a manual kill no longer silently
    drops the current context, and a signal-killed gateway no longer orphans the
    `llama-server` children. `kill -9` leaves no time for a save (documented, not
-   fixed). What remains of phase 4: 4.2, the docs/README/unreviewed-areas final pass.
+   fixed). **Phase 4 is closed** (4.2, the docs/README/unreviewed-areas final pass,
+   2026-11-05); the planned deep review of the 3.6 fix is the operator's call
+   (`agentic-state/PROGRESS.md`).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
-   profile prefixes sharing one conversation id are not isolated. Deferred to phase 4
-   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §16b).
+   profile prefixes sharing one conversation id are not isolated. Phase 4 did not touch it —
+   it is an open decision, ask before fixing ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md)
+   §16b, [`AGENTS.md`](AGENTS.md) §5).
 6. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
 
 ## License
