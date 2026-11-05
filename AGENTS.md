@@ -165,9 +165,9 @@ plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
-cargo test  -q --workspace --lib                      # 85 passed + 1 ignored (69 + 7 + 9)
+cargo test  -q --workspace --lib                      # 130 passed + 1 ignored (114 gw-server + 9 + 9, as of 3.6)
 cargo test  -q -p gw-server --bin gw-server           # 11  (--lib does NOT run bin tests)
-cargo test  -q -p gw-server --test chat_ui_integration # 31  (mocks only, ~20 s)
+cargo test  -q -p gw-server --test chat_ui_integration # 32  (mocks only, ~20 s)
 ```
 
 Commit only after those are green, and report what was verified. A step that needs a **second live
@@ -199,9 +199,13 @@ unless the step is about loading a model on purpose.
   it never deletes what it cannot match), but §8's step order (delete the sidecar *before* the save)
   was implemented after the save, and llama.cpp truncates the destination path, so an interrupted
   save leaves a partial blob under a valid-looking sidecar that no rule can see (F1/F2,
-  unreviewed-areas §25a; it fails as a restore error, never as wrong tokens). What remains: **step
-  3.6** (that fix — an operator decision: restore §8's order and/or put the blob's length in the
-  manifest) and the shutdown hook (4.1).
+  unreviewed-areas §25a; it fails as a restore error, never as wrong tokens). **3.6 landed
+  2026-11-04** (the §25a fix, operator decision: both closes plus the save-time check) — §8's
+  order is restored (the sidecar goes *before* the save POST, a failed removal aborts the
+  save), the manifest records the blob's length (`n_blob_bytes`, `Option<u64>` +
+  `#[serde(default)]`, no format bump) checked in the sweep *and* the restore check, and the
+  save verifies the length against a fresh stat before writing the manifest. What remains: the
+  shutdown hook (4.1).
   Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
   directory disables persistence for that run instead of stopping the gateway** (D30).

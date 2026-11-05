@@ -44,8 +44,10 @@ pub const KV_CACHE_MANIFEST_SUFFIX: &str = ".manifest.json";
 /// `profile` is **advisory**: it records which profile saved the blob, but the blob is found by
 /// file name, and the sweep never deletes over a profile disagreement.
 ///
-/// Every field is required on parse: a manifest missing a field is "unparseable" (§12) and its
-/// blob goes with it. Fail-closed is the only safe direction against a half-written sidecar.
+/// Every field is required on parse — a manifest missing a field is "unparseable" (§12) and
+/// its blob goes with it, **except** `n_blob_bytes` (optional: `None` means the sidecar was
+/// written before the length check existed, and the check is skipped for it). Fail-closed is
+/// the only safe direction against a half-written sidecar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvCacheManifest {
     /// layout version of this manifest, [`KV_CACHE_MANIFEST_FORMAT`] for what this build writes
@@ -73,6 +75,11 @@ pub struct KvCacheManifest {
     pub flash_attn: String,
     /// tokens in the slot at save time
     pub n_tokens: u64,
+    /// the blob file's byte length at save time (the save response's `n_bytes`) — checked
+    /// against `metadata(blob).len()` by the sweep and the restore check; `None` means the
+    /// sidecar was written before this check existed (check skipped)
+    #[serde(default)]
+    pub n_blob_bytes: Option<u64>,
     /// when the blob was written
     pub saved_at: chrono::DateTime<chrono::Utc>,
     /// last save **or restore** — the age rule measures use, not creation (§13)
@@ -84,7 +91,9 @@ impl KvCacheManifest {
     /// path, the effective ctx, the KV types and the flash-attn state — D41 guarantees
     /// `model_path` is the canonical string the config key hashes), the model file's size
     /// and mtime **at save time** (the caller stats it), and the token count the backend
-    /// reported for the save. `saved_at` and `last_used_at` are both `now` — a save is a
+    /// reported for the save, plus the blob's byte length (the save response's `n_bytes` —
+    /// `file.tell()` of the main payload plus the two appendix writes, i.e. the final file
+    /// size). `saved_at` and `last_used_at` are both `now` — a save is a
     /// use (§13).
     pub fn for_save(
         llama_build: &str,
@@ -93,6 +102,7 @@ impl KvCacheManifest {
         model_bytes: u64,
         model_mtime_ns: u64,
         n_tokens: u64,
+        n_blob_bytes: u64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn) = kv_key_fields(cfg);
@@ -115,6 +125,7 @@ impl KvCacheManifest {
             cache_type_v,
             flash_attn,
             n_tokens,
+            n_blob_bytes: Some(n_blob_bytes),
             saved_at: now,
             last_used_at: now,
         }
@@ -383,6 +394,7 @@ mod kvcache_tests {
             cache_type_v: "q8_0".into(),
             flash_attn: "on".into(),
             n_tokens: 11842,
+            n_blob_bytes: Some(5123480576),
             saved_at,
             last_used_at,
         };
@@ -396,6 +408,7 @@ mod kvcache_tests {
             "\"model_bytes\":93682584224",
             "\"ctx_size\":262144",
             "\"n_tokens\":11842",
+            "\"n_blob_bytes\":5123480576",
         ] {
             assert!(json.contains(field), "{field} missing from {json}");
         }
@@ -448,6 +461,15 @@ mod kvcache_tests {
                 "a manifest without '{field}' must not parse"
             );
         }
+        // `n_blob_bytes` is the one documented exception: absent (a sidecar written before
+        // the check existed) it defaults to `None` and the check is skipped
+        let mut with_len = complete.clone();
+        with_len["n_blob_bytes"] = serde_json::json!(4096);
+        let parsed: KvCacheManifest = serde_json::from_value(with_len.clone()).unwrap();
+        assert_eq!(parsed.n_blob_bytes, Some(4096));
+        with_len.as_object_mut().unwrap().remove("n_blob_bytes");
+        let parsed: KvCacheManifest = serde_json::from_value(with_len).unwrap();
+        assert_eq!(parsed.n_blob_bytes, None, "absent length defaults to None");
         // a garbage timestamp is unparseable too — no silent epoch fallback
         let mut broken = complete.clone();
         broken["last_used_at"] = serde_json::json!("yesterday");
@@ -559,6 +581,7 @@ mod kvcache_tests {
             1234,
             5678,
             4096,
+            5123480576,
             now,
         );
         assert_eq!(manifest.format, KV_CACHE_MANIFEST_FORMAT);
@@ -572,6 +595,7 @@ mod kvcache_tests {
         assert_eq!(manifest.cache_type_v, "q8_0");
         assert_eq!(manifest.flash_attn, "on");
         assert_eq!(manifest.n_tokens, 4096);
+        assert_eq!(manifest.n_blob_bytes, Some(5123480576));
         assert_eq!(manifest.saved_at, now);
         assert_eq!(manifest.last_used_at, now, "a save is a use (§13)");
         // the config key is exactly the key of the resolved configuration, and re-hashing

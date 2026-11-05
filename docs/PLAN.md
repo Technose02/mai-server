@@ -226,28 +226,36 @@ DONE      P3.3 reviewed (deep review of 3.3a-c, 2026-11-04, tip `1e1b5a8`): **on
           D26/§8 (§25c), and a 3.4 ordering note (§25d). Report `archive/DEEP-REVIEW-P3-3.3.md`;
           no code changed by the review. Green before and after: 126 + 9 + 10 lib (+1 ignored) +
           11 bin + 32 integration
-NEXT      **step 3.6** — the F1/F2 fix from the P3.3 deep review (unreviewed-areas §25a): either
-          restore §8's step order (delete the sidecar *before* the save POST) or give the manifest
-          the blob's byte length (`SlotActionResult.n_bytes` already carries it) and check it in
-          `evaluate_blob` *and* `check_manifest_for_restore` — or both. Plus the two false claims
-          (§15's "save fails → keep the old file state", `save_kv`'s failure log line).
-          **Operator decision needed** (A reorders the documented protocol, B changes the manifest
-          type). Then phase 4: 4.1 the graceful-shutdown save hook, 4.2 the docs final pass
-OPEN      **the §8 write protocol does not deliver its crash invariant** (found by the P3.3 deep
-          review 2026-11-04, F1 + F2, full argument in unreviewed-areas §25a): llama.cpp truncates
-          and appends to the *final* blob path, so a save that dies midway leaves a partial blob
-          under the previous sidecar, and neither §12 nor the restore check can tell (the manifest
-          describes the configuration, never the blob's bytes). The unknown-build run has the same
-          shape by design — it skips the manifest write *after* the blob was rewritten, leaving a
-          sidecar that vouches for a build it never observed (§23a's save-side argument corrected).
-          Consequence bounded by upstream (a short read throws, is caught, answers an HTTP error →
-          empty slot): the entry becomes an un-restorable zombie until the age rule clears it, not
-          corrupt KV. Fix = step 3.6 above
-OPEN      no deep review is queued: **P3.3 landed 2026-11-04 with one defect** (the
-          `DONE P3.3 reviewed` entry above, the OPEN line above, and §25a). **P3.4 has never had
-          one**, and §25d already carries an ordering note for it (the budget pass runs before the
-          activation's restore, so at a tight budget it can evict the blob about to be restored) —
-          queue it if the operator wants one
+DONE P3.6  the §25a fix from the P3.3 deep review (2026-11-04; operator decision: both closes
+          plus the save-time check): §8's step order is restored — `save_kv` removes the
+          previous sidecar **before** the save `POST` (a failed removal aborts the save), so an
+          interrupted save leaves a manifest-less blob (sweep rule 1), never a partial blob under
+          the previous sidecar; the manifest gains `n_blob_bytes` (`Option<u64>`,
+          `#[serde(default)]` — no format bump, `None` = written before the check existed),
+          populated from the save response's `n_bytes` (= `file.tell()` of the main payload plus
+          the two appendix writes, i.e. the final file size), compared against
+          `metadata(blob).len()` in `evaluate_blob` **and** `check_manifest_for_restore`, and
+          verified against a fresh stat **before** the manifest is written (design §8 step 3's
+          "stat the blob", which the code now actually does). F2 is closed by the same move (the
+          sidecar now goes before the unknown-build check). The two false claims went with it:
+          §15's "save fails → keep the old file state" and `save_kv`'s failure log line. 7 new
+          tests (the short-blob-under-an-honest-manifest state no test covered, at all three
+          levels; failed-save-leaves-no-manifest; unknown-build and gone-model re-saves over an
+          existing entry; save-with-length-mismatch). Also corrected in the same commit: §25a's
+          "only the last pass's failure is reported" (all three passes send errors,
+          `server-context.cpp:3247-3261`) and its severity classification (a truncated
+          *appendix* is ignored on restore — `load_slot_checkpoints` returns 0 — the zombie
+          class is main-payload truncation). Green: 130 gw-server lib (+1 ignored) + 11 bin
+          + 32 integration
+NEXT      **step 4.1** — the graceful-shutdown save hook: a SIGTERM/SIGINT path that saves the
+          current context (the 3.5 `save_current_before_stop` logic on the signal path) before
+          the process exits, so a manual kill of the gateway does not drop the current
+          profile's context. Then 4.2 the docs/README/unreviewed-areas final pass
+OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
+          ordering note for it (the budget pass runs before the activation's restore, so at a
+          tight budget it can evict the blob about to be restored) — queue it if the operator
+          wants one. A deep review of the **3.6** fix is planned (agentic-state/PROGRESS.md,
+          after the operator asks)
 OPEN      stream-key isolation — no gateway registry exists; deferred to phase 4 with the
           evidence in docs/unreviewed-areas.md §16b
 OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`

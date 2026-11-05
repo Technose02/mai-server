@@ -595,6 +595,19 @@ impl KvCacheStore {
             )));
         }
 
+        // the blob must be the length its manifest claims (3.6): a save interrupted
+        // mid-write leaves a short blob under a still-valid-looking sidecar, and this is
+        // the only rule that can see it. `None` = written before the check existed.
+        if let Some(expected) = manifest.n_blob_bytes {
+            if meta.len() != expected {
+                return Ok(Some(format!(
+                    "blob '{blob_name}' is {} bytes, the manifest says {} - never restorable",
+                    meta.len(),
+                    expected
+                )));
+            }
+        }
+
         // rule 2: build identity — a blob is not restorable across llama.cpp builds. When this
         // run cannot determine the build (the binary did not answer `--version`), the rule stays
         // silent: keeping one stale blob is recoverable, deleting every blob is not.
@@ -827,6 +840,26 @@ pub fn check_manifest_for_restore(
             "manifest '{sidecar_name}' declares format {}, this gateway understands format {} - never restorable",
             manifest.format, KV_CACHE_MANIFEST_FORMAT
         )));
+    }
+    // the blob must be the length its manifest claims (3.6): a save interrupted mid-write
+    // leaves a short blob under a still-valid-looking sidecar, and this is the only check
+    // that can see it. `None` = written before the check existed.
+    if let Some(expected) = manifest.n_blob_bytes {
+        match fs::metadata(dir.join(slot_name)) {
+            Err(source) => {
+                return Ok(ManifestCheck::Rejected(format!(
+                    "blob '{slot_name}' cannot be stat'd ({source}) - the manifest's length claim cannot be checked"
+                )));
+            }
+            Ok(blob) if blob.len() != expected => {
+                return Ok(ManifestCheck::Rejected(format!(
+                    "blob '{slot_name}' is {} bytes, the manifest says {} - never restorable",
+                    blob.len(),
+                    expected
+                )));
+            }
+            Ok(_) => {}
+        }
     }
     let Some(current_build) = current_build else {
         return Ok(ManifestCheck::UnverifiableBuild(format!(
@@ -1611,6 +1644,9 @@ mod kv_cache_store_tests {
             cache_type_v: "q8_0".to_string(),
             flash_attn: "on".to_string(),
             n_tokens: 4096,
+            // `None` = written before the length check existed; the length-specific tests
+            // set the field explicitly
+            n_blob_bytes: None,
             saved_at: chrono::Utc::now(),
             last_used_at: chrono::Utc::now(),
         }
@@ -1676,6 +1712,36 @@ mod kv_cache_store_tests {
         let line = report.summary_line();
         println!("{line}");
         assert!(line.contains("p0: 1"), "{line}");
+    }
+
+    /// 3.6 (the P3.3 review's F1): a blob that is not the length its manifest claims is a
+    /// save interrupted mid-write under a previous, still-valid-looking sidecar — the only
+    /// rule that can see it is the length check.
+    #[test]
+    fn a_blob_whose_length_disagrees_with_its_manifest_is_swept() {
+        let base = TempPath::new("sweep-len-mismatch");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+        let mut manifest = honest_manifest(&model);
+        // the blob is the usual 4096; the sidecar claims 8192 (the shape a save that died
+        // mid-write under the previous sidecar leaves)
+        manifest.n_blob_bytes = Some(8192);
+        let name = slot_file_name("p0", &manifest.config_key);
+        let blob = plant_blob(&dir, &name, 4096);
+        let sidecar = plant_manifest(&dir, &name, &manifest);
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        assert_eq!(report.deleted.len(), 2, "blob and sidecar");
+        assert!(
+            report.deleted[0]
+                .reason
+                .contains("is 4096 bytes, the manifest says 8192"),
+            "{:?}",
+            report.deleted
+        );
+        assert!(!blob.exists() && !sidecar.exists(), "the pair went");
+        assert_eq!(report.remaining_blobs, 0);
     }
 
     #[test]

@@ -347,12 +347,13 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    described by a manifest (unknown build identity, model file gone) is left manifest-less
    and keeps the dirty flag set, so a later save can replace it. **The P3.3 deep review
    (2026-11-04) found one defect in that write order**
-   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §25a): §8's step 1 (delete the sidecar
-   *before* the save) was implemented after it, and llama.cpp gives the reordering no protection —
-   it truncates and appends to the destination path — so a save interrupted midway leaves a partial
-   blob under the previous, still-valid-looking manifest, and neither the sweep nor the restore
-   check can see it (the manifest describes the configuration, never the blob's bytes). It fails as
-   a restore *error* and an empty slot, never as wrong tokens; the fix is step 3.6.
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §25a) — **fixed in 3.6 (2026-11-04)**:
+   §8's step order is restored (the sidecar goes *before* the save, so an interrupted save
+   leaves a manifest-less blob, sweep rule 1), the manifest records the blob's length
+   (`n_blob_bytes`) which the sweep and the restore check compare against the blob, and the
+   save verifies the blob's length before writing the manifest — an interrupted save now
+   leaves a manifest-less blob or a blob its sidecar misdescribes, never a restorable-looking
+   zombie.
  **3.4 (2026-11-02):** the §13
    budget policy — a save is skipped with a warning when the store filesystem has under
    1 GiB free after the reserve, and after every successful save the oldest entries
@@ -363,8 +364,7 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    under the 3.2b activation lock, inheriting the 3.2c no-op branches (best-effort; a
    failed save never blocks the stop) — and D42 is pinned by a test (`/stop` stops both
    backends; the embeddings backend restarts lazily on the next embeddings request).
-   What still does not exist: the shutdown hook (4.1), and the §25a fix (step 3.6 — restore §8's
-   step order and/or put the blob's length in the manifest).
+   What still does not exist: the shutdown hook (4.1).
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

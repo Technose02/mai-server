@@ -662,14 +662,15 @@ system RAM**.
 
 ### 23a. The unknown-build case is fail-closed in both directions
 
-> **Corrected by §25a (the P3.3 deep review, 2026-11-04).** The *restore* half of this argument
+> **Corrected by §25a (the P3.3 deep review, 2026-11-04), closed by step 3.6 (2026-11-04).** The
+> *restore* half of this argument
 > holds. The *save* half — "skips the manifest write → a manifest-less blob → sweep rule 1" — is
 > true only for a **fresh** entry: the build-identity check precedes the sidecar removal
 > (`defaultmodelsservice.rs:448` before `:455`), so a re-save over an existing entry under an
 > unknown build leaves the **previous** sidecar standing next to a blob this run's binary wrote.
 > The pair is *not* manifest-less (so rule 1 never fires) and no rule can see the mismatch; worse,
-> the manifest goes on asserting a `llama_build` this run never observed. See §25a; fix queued
-> (PLAN OPEN, step 3.6).
+> the manifest goes on asserting a `llama_build` this run never observed. See §25a; **fixed by
+> step 3.6** (the sidecar now goes before the save, unknown build or not).
 
 `llama_build_identity` is `None` only when the binary did not answer `--version` (pathological —
 that binary is what spawns the backend). The code still has to decide, and it decides
@@ -774,7 +775,15 @@ Report: `agentic-state/archive/DEEP-REVIEW-P3-3.3.md` (tip `1e1b5a8`; no code ch
 review). Upstream evidence throughout: `/data0/inference/llama.cpp` @ `149f5641b` = **b12098**,
 which is what production serves on both `build-vulkan` and `build-rocm` (checked 2026-11-04).
 
-### 25a. OPEN — an interrupted save leaves a blob its sidecar misdescribes, and neither the sweep nor the restore can see it
+### 25a. CLOSED by step 3.6 (2026-11-04) — an interrupted save leaves a blob its sidecar misdescribes, and neither the sweep nor the restore can see it
+
+> **Closed by step 3.6 (2026-11-04):** §8's step order is restored — `save_kv` removes the
+> previous sidecar **before** the save `POST` (a failed removal aborts the save) — and the
+> manifest records the blob's length (`n_blob_bytes`, `Option<u64>` + `#[serde(default)]`, no
+> format bump) checked in both `evaluate_blob` and `check_manifest_for_restore`, verified
+> against a fresh stat **before** the manifest is written. An interrupted save now leaves
+> either a manifest-less blob (rule 1) or a blob its sidecar misdescribes (rejected by both
+> gates). The two factual corrections to this note's own analysis are marked inline.
 
 §8's protocol is numbered **delete the sidecar → save → write the sidecar**, and the step-1
 parenthetical says why: *"so a half-written blob has no manifest"*. The code runs **save → delete
@@ -788,8 +797,10 @@ llama.cpp writes the blob **into its final path**:
   (`src/llama-context.cpp:3827`) opens `llama_file file(filepath, **"wb"**)` — truncate the
   destination, stream the state in. No temp name, no rename, nothing atomic.
 * The server then makes **two more passes over the same path**, `save_slot_checkpoints` and
-  `save_slot_draft`, both `std::ios::app` (`server-context.cpp:2826`, `:2925`). Only the last
-  pass's failure is reported to the gateway.
+  `save_slot_draft`, both `std::ios::app` (`server-context.cpp:2826`, `:2925`). Each pass that
+  fails answers the task with an error (`server-context.cpp:3247-3261`) — the earlier draft of
+  this note said "only the last pass's failure is reported to the gateway", which is **wrong**
+  and immaterial: every failure arm leaves the file truncated or partially written.
 
 So the previous blob is destroyed the moment the save task starts writing, and with the delete
 placed after the save, an interrupted save (crash, kill, ENOSPC midway, power loss) leaves a
@@ -799,7 +810,10 @@ dummies and keep them), `check_manifest_for_restore` is the same manifest-vs-man
 manifest-vs-model comparisons, and `KvCacheManifest` carries **nothing about the blob** (no length,
 no digest) — while every field that could differ is exactly a field that cannot (same run, same
 build, same weights, same key). §8's claim *"a crash must never leave a restorable-looking file"*
-is therefore **not** satisfied by the implemented order.
+is therefore **not** satisfied by the implemented order. *(Corrected 2026-11-04 in step 3.6: a
+truncated **appendix** is not part of this zombie class — `load_slot_checkpoints` returns 0 with
+a WARN, `server-context.cpp:2889-2891`, and the main state restores; the zombie is specifically
+**main-payload** truncation.)*
 
 Severity is bounded by upstream, and that is the only reason this is not corruption:
 `llama_file::read_raw` **throws** `"unexpectedly reached end of file"` on a short read
@@ -812,21 +826,23 @@ limit expires, and that two pieces of documentation describe backwards — §15'
 the old file state" and `save_kv`'s own log (`:398`) "the previous blob state is kept" (only the
 *sidecar* is).
 
-Two independent closes, either sufficient, both proposed as **step 3.6** (operator's call — A
-reorders the documented protocol, B changes the manifest type):
+Both closes **landed in step 3.6** (2026-11-04, operator's call), plus the save-time check:
 
-* **A** — follow §8's numbering: move `remove_manifest_if_present` to just before `client.save`.
-  Every interrupted save then leaves a manifest-less blob, which is rule 1, which deletes it. Cost:
-  a save that fails *before opening the file* (invalid slot id, `tokens.serialize()` throwing
-  `ERROR_TYPE_NOT_SUPPORTED`) now loses a pair that was still good — the only case where today's
-  order is better, and not the crash-shaped failure §8 was written for.
-* **B** — let the manifest describe the blob: store the blob's byte length and compare it against
-  `metadata(blob).len()` in *both* `evaluate_blob` and `check_manifest_for_restore`. No new
-  plumbing: the exact number is already in hand as `SlotActionResult.n_bytes`
-  (`kvslotclient.rs:140`, parsed from the D35 wire, already logged by `save_kv`) = `file.tell()` +
-  the two appendix writes. Keeping it `Option<u64>` (`#[serde(default)]` = "written before the
-  check existed", check skipped) avoids a `format` bump and keeps the "every field is required"
-  fail-closed rule.
+* **A — follow §8's numbering**: `remove_manifest_if_present` now runs just before `client.save`.
+  Every interrupted save leaves a manifest-less blob, which is rule 1, which deletes it. Cost as
+  assessed: a save that fails *before opening the file* (invalid slot id, `tokens.serialize()`
+  throwing `ERROR_TYPE_NOT_SUPPORTED`) now loses a pair that was still good — the only case where
+  the old order was better, and not the crash-shaped failure §8 was written for.
+* **B — let the manifest describe the blob**: `KvCacheManifest.n_blob_bytes` (`Option<u64>`,
+  `#[serde(default)]` = "written before the check existed", check skipped) stores the blob's
+  byte length and is compared against `metadata(blob).len()` in *both* `evaluate_blob` and
+  `check_manifest_for_restore`. No new plumbing: the exact number is the save response's
+  `SlotActionResult.n_bytes` (`kvslotclient.rs:140`, parsed from the D35 wire, already logged by
+  `save_kv`) = `file.tell()` + the two appendix writes. Keeping it `Option<u64>` avoids a
+  `format` bump and keeps the "every field is required" fail-closed rule (with the one documented
+  exception). A save that returned success but whose blob is not that length now skips the
+  manifest (the sidecar is already gone) — the state is caught in the very save that creates it,
+  not only at the next sweep/restore.
 
 ### 25b. The reason sets **do** agree — with one conditional, one exemption, and two accepted asymmetries
 

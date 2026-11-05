@@ -178,6 +178,7 @@ key = fnv1a64(
   "cache_type_v": "q8_0",
   "flash_attn": "on",
   "n_tokens": 11842,
+  "n_blob_bytes": 5123480576,          // the blob's byte length (optional: absent = written before 3.6)
   "saved_at": "2026-10-23T05:12:00Z",
   "last_used_at": "2026-10-24T09:31:11Z"
 }
@@ -198,20 +199,24 @@ model-specific info which should prevent loading the session file if not identic
 1. delete `X.manifest.json` (so a half-written blob has no manifest);
 2. `POST /slots?id_slot=0&action=save` with `{"filename":"X.slot"}` (awaited, no timeout; llama.cpp
    defers until the slot is idle);
-3. stat the blob; write the manifest to `X.manifest.json.tmp` then `rename` it into place;
+3. stat the blob — its length must equal the save response's `n_bytes` —; write the manifest
+   (with `n_blob_bytes`) to `X.manifest.json.tmp` then `rename` it into place;
 4. clear the dirty flag; update in-memory accounting.
 
 > **The step order is load-bearing, and 3.3a implemented it backwards** (unreviewed-areas §25a,
-> found by the P3.3 deep review 2026-11-04). llama.cpp truncates and writes **the destination
-> path** — `llama_context::state_seq_save_file` opens `llama_file file(filepath, "wb")` — and then
-> appends two more passes (`save_slot_checkpoints`, `save_slot_draft`, both `std::ios::app`);
-> there is nothing atomic about a save to spare. Deleting the sidecar *after* the save (what the
-> code does today, to protect a pair the truncate had already destroyed) therefore leaves an
-> interrupted save as a partial blob under the previous, still-valid-looking manifest, and neither
-> §12 nor this section's restore check can see it: the manifest describes the **configuration**,
-> never the blob's bytes. Fix queued as step 3.6 — restore this numbering, and/or give the
-> manifest the blob's length (the save response's `n_bytes` already carries the exact number) and
-> check it in both places.
+> found by the P3.3 deep review 2026-11-04, **implemented as numbered in step 3.6**). llama.cpp
+> truncates and writes **the destination path** — `llama_context::state_seq_save_file` opens
+> `llama_file file(filepath, "wb")` — and then appends two more passes (`save_slot_checkpoints`,
+> `save_slot_draft`, both `std::ios::app`); there is nothing atomic about a save to spare.
+> Deleting the sidecar *after* the save (what 3.3a did) left an interrupted save as a partial
+> blob under the previous, still-valid-looking manifest, and neither §12 nor this section's
+> restore check could see it: the manifest described the **configuration**, never the blob's
+> bytes. As of 3.6: step 1 runs **before** the `POST` (a failed removal aborts the save), step 3
+> stats the blob and requires its length to equal the response's `n_bytes` **before** the
+> manifest is written, and the sweep and the restore check both compare `n_blob_bytes` against
+> the blob's length (`None` = written before the check existed, skipped). An interrupted save
+> now leaves either a manifest-less blob (rule 1) or a blob its sidecar misdescribes (rejected
+> by both gates) — never a restorable-looking zombie.
 
 ## 9. Activation algorithm
 
@@ -441,7 +446,7 @@ per deletion at `info`, a summary at the end.
 | blob valid | restore; on success refresh `last_used_at` |
 | manifest mismatch | log, delete blob+manifest, proceed empty |
 | restore fails (llama.cpp error) | log, proceed empty |
-| save fails (disk full, llama error) | log, keep the old file state, request unaffected *(**false as written** — unreviewed-areas §25a: llama.cpp opens the destination `"wb"`, so a failed save has already truncated the old blob and only the sidecar survives; rewording + fix queued as step 3.6)* |
+| save fails (backend error, crash mid-write) | log, request unaffected; the sidecar was removed *before* the save (§8 step 1, 3.6), so if the backend wrote anything the blob is now manifest-less (sweep rule 1) — the dirty flag stays set for a later save |
 | lock held | warn once, persistence disabled for this run |
 | directory not creatable | warn, persistence disabled for this run |
 | `GET /slots` unavailable | skip the save (cannot know `n_tokens`), log once |
@@ -570,8 +575,27 @@ the 40 GiB band at implementation time.)
 > **3.6** (the F1/F2 fix from the P3.3 review — §8's step order and/or the blob length in the
 > manifest), then phase 4.
 >
+> **Status: 3.6 done (2026-11-04) — the F1/F2 fix from the P3.3 review** (operator decision:
+> both closes plus the save-time check). §8's step order is restored — `save_kv` removes the
+> previous sidecar **before** the save `POST` (a failed removal aborts the save), so an
+> interrupted save leaves a manifest-less blob (sweep rule 1), never a partial blob under the
+> previous sidecar; the manifest records the blob's length (`n_blob_bytes`, `Option<u64>` +
+> `#[serde(default)]` — no format bump, `None` = written before the check existed), populated
+> from the save response's `n_bytes` (`file.tell()` of the main payload plus the two appendix
+> writes, i.e. the final file size), compared against `metadata(blob).len()` in the sweep **and**
+> the restore check, and verified against a fresh stat **before** the manifest is written (this
+> is §8 step 3's "stat the blob", which the code now actually does). F2 is closed by the same
+> move (the sidecar now goes before the unknown-build check). The two false claims went with it:
+> §15's "save fails → keep the old file state" and `save_kv`'s failure log line. 7 new tests
+> (the short-blob-under-an-honest-manifest state no test covered, at all three levels;
+> failed-save-leaves-no-manifest; unknown-build and gone-model re-saves over an existing
+> entry; save-with-length-mismatch); §25a's two factual errors corrected in place. Gates
+> green: 130 gw-server lib (+1 ignored) + 11 bin + 32 integration. Next is phase 4 (4.1 the
+> graceful-shutdown save hook, 4.2 the docs pass).
+>
 > **Status 3.3 reviewed** (deep review of `fd5edab`/`431c866`/`dd9d6c0`, 2026-11-04, tip
-> `1e1b5a8`): **one defect.** The restore side (§8/§9 validation, `check_manifest_for_restore`, the
+> `1e1b5a8`): **one defect, fixed in 3.6 (2026-11-04).** The restore side (§8/§9 validation,
+> `check_manifest_for_restore`, the
 > `last_used_at` refresh) is **upheld** — its reject reasons are exactly the sweep's rules 1/2/4
 > (the wanted-key row through rule 4's file-name half), it never deletes what it cannot match, and
 > the reasons-set agreement against §12 was verified rule by rule (§25b). The write side (§8's

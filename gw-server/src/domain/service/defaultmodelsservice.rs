@@ -1,4 +1,4 @@
-use crate::domain::model::{KvCacheManifest, config_key_of, manifest_file_name, slot_file_name};
+use crate::domain::model::{KvCacheManifest, config_key_of, slot_file_name};
 use crate::domain::ports::{
     LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, RequestCancel,
 };
@@ -259,8 +259,13 @@ impl DefaultModelsService {
     /// holds fewer than `min_tokens` tokens. The slot table is read with `GET /slots` right
     /// before deciding; an unavailable endpoint skips the save (log once, §15). The blob is
     /// `slot_file_name(stem, key)` in the backend's save directory, `id_slot` always 0.
-    /// No wall-clock timeouts (D20): the client has none. On success the dirty flag is
-    /// cleared; on failure the request is unaffected and the previous blob state is kept.
+    /// No wall-clock timeouts (D20): the client has none. §8 write protocol (3.6): the
+    /// previous sidecar is deleted **before** the save, so an interrupted save leaves a
+    /// manifest-less blob (sweep rule 1), never a blob its sidecar misdescribes; after a
+    /// successful save the blob is stat'd and its length must equal the response's
+    /// `n_bytes` before the manifest is written. On success the dirty flag is cleared; on
+    /// failure the request is unaffected and the flag stays set (a failed save has already
+    /// removed the sidecar — if the backend wrote anything, the blob is now manifest-less).
     async fn save_kv(&self, profile: Option<Profile>, cfg: &Arc<LlamaCppConfigArgs>) {
         if !self.kv_persistence_enabled {
             trace!("kv-save: persistence disabled for this run - no-op");
@@ -337,13 +342,53 @@ impl DefaultModelsService {
             }
         }
         let filename = slot_file_name(profile.file_stem(), &config_key);
+        // §8 step 1 (3.6): the previous sidecar goes **before** the save, so a save that
+        // dies midway leaves a manifest-less blob (sweep rule 1) — never a partial blob
+        // under the previous, still-valid-looking manifest. A failed removal aborts the
+        // save: keeping an old sidecar next to a blob this run is about to overwrite is
+        // exactly the state §8 must not create.
+        if let Err(error) =
+            crate::infrastructure::kv_cache_store::remove_manifest_if_present(store_dir, &filename)
+        {
+            warn!(
+                "kv-save: cannot remove the previous manifest for '{filename}' ({error}) - skipping the save, the previous pair is kept, the dirty flag stays set"
+            );
+            return;
+        }
         match client.save(0, &filename).await {
             Ok(result) => {
-                // §8 write protocol: the previous sidecar goes, the model is stat'd, and the
-                // fresh manifest lands via `.tmp` + `rename` (atomic). A save that succeeded
-                // but cannot be described by a manifest is not restorable (sweep rule 1),
-                // so the dirty flag stays set until a later save can replace the blob.
-                match self.write_save_manifest(profile, &filename, cfg, result.n_tokens) {
+                // §8 step 3 (3.6): stat the blob and require the length the backend reported —
+                // a save that returned success but whose file does not match is not
+                // describable by an honest manifest, so it is left manifest-less (the sidecar
+                // is already gone) and the dirty flag stays set until a later save replaces
+                // the blob (sweep rule 1)
+                let blob_len = match std::fs::metadata(store_dir.join(&filename)) {
+                    Ok(meta) => meta.len(),
+                    Err(error) => {
+                        warn!(
+                            "kv-save: blob '{filename}' cannot be stat'd after the save ({error}) - the manifest is skipped, the dirty flag stays set"
+                        );
+                        return;
+                    }
+                };
+                if blob_len != result.n_bytes {
+                    warn!(
+                        "kv-save: blob '{filename}' is {} bytes, the backend reported {} - the manifest is skipped, the blob is not restorable until a later save replaces it (sweep rule 1), the dirty flag stays set",
+                        blob_len, result.n_bytes
+                    );
+                    return;
+                }
+                // §8 write protocol: the fresh manifest lands via `.tmp` + `rename` (atomic).
+                // A save that succeeded but cannot be described by a manifest is not
+                // restorable (sweep rule 1), so the dirty flag stays set until a later save
+                // can replace the blob.
+                match self.write_save_manifest(
+                    profile,
+                    &filename,
+                    cfg,
+                    result.n_tokens,
+                    result.n_bytes,
+                ) {
                     Ok(()) => {
                         self.kv_state
                             .lock()
@@ -395,7 +440,7 @@ impl DefaultModelsService {
             }
             Err(error) => {
                 warn!(
-                    "kv-save: save of '{filename}' failed ({error}) - the request is unaffected, the previous blob state is kept"
+                    "kv-save: save of '{filename}' failed ({error}) - the request is unaffected; the previous sidecar was removed before the save, so if the backend wrote anything the blob is now without a manifest (sweep rule 1), the dirty flag stays set"
                 );
             }
         }
@@ -428,19 +473,22 @@ impl DefaultModelsService {
         self.save_kv(profile, &cfg).await;
     }
 
-    /// The §8 write protocol after a successful save (3.3a): delete the previous sidecar (a
-    /// half-written blob must have no manifest), stat the model file, and write the fresh
-    /// manifest to `<sidecar>.tmp` then `rename` it into place (atomic on the store
-    /// filesystem). `Err(reason)` — the manifest is skipped on purpose, never guessed at —
-    /// when this run has no known build identity, the model file cannot be stat'd, or the
-    /// write itself fails; the blob is then left without a manifest, which the sweep
-    /// deletes at the next start.
+    /// The §8 write protocol after a successful save (3.3a, reordered in 3.6): stat the model
+    /// file and write the fresh manifest to `<sidecar>.tmp` then `rename` it into place
+    /// (atomic on the store filesystem). The previous sidecar was already removed **before**
+    /// the save by `save_kv` (step 1 — a half-written blob must never have a manifest). The
+    /// manifest records the blob's length (`n_blob_bytes`, the response's `n_bytes`).
+    /// `Err(reason)` — the manifest is skipped on purpose, never guessed at — when this run
+    /// has no known build identity, the model file cannot be stat'd, or the write itself
+    /// fails; the blob is then left without a manifest, which the sweep deletes at the next
+    /// start.
     fn write_save_manifest(
         &self,
         profile: Profile,
         filename: &str,
         cfg: &LlamaCppConfigArgs,
         n_tokens: u64,
+        n_blob_bytes: u64,
     ) -> Result<(), String> {
         let Some(store_dir) = &self.kv_store_dir else {
             return Err("no store directory for this run".to_owned());
@@ -450,10 +498,6 @@ impl DefaultModelsService {
                 "this run could not read the llama.cpp build - the manifest is skipped".to_owned(),
             );
         };
-        // the previous sidecar goes first: between the save and the rename below the new
-        // blob has no manifest, and a half-written blob must never have one
-        crate::infrastructure::kv_cache_store::remove_manifest_if_present(store_dir, filename)
-            .map_err(|error| format!("cannot remove the previous manifest ({error})"))?;
         // the manifest is honest about the weights at save time
         let model = std::fs::metadata(&cfg.model_path).map_err(|error| {
             format!(
@@ -479,6 +523,7 @@ impl DefaultModelsService {
             model.len(),
             model_mtime_ns,
             n_tokens,
+            n_blob_bytes,
             chrono::Utc::now(),
         );
         crate::infrastructure::kv_cache_store::write_manifest_atomic(
@@ -1868,6 +1913,15 @@ mod kv_state_tests {
         dir
     }
 
+    /// The stub answers every successful save with `n_written: 4096`, so a test whose save
+    /// reaches the manifest path plants a 4096-byte blob at the name the service will post
+    /// (§8 step 3, 3.6: the save-time stat compares it against the response's `n_bytes`).
+    fn plant_stub_blob(dir: &std::path::Path, filename: &str) -> PathBuf {
+        let blob = dir.join(filename);
+        std::fs::write(&blob, vec![b'k'; 4096]).unwrap();
+        blob
+    }
+
     /// A small fake model file, outside the store directory (like a real GGUF is). 3.3a's
     /// manifest is honest about its size and mtime, so it must exist. Created once per
     /// process: tests run in parallel and share the file, so rewriting it would bump the
@@ -1909,6 +1963,7 @@ mod kv_state_tests {
             model.len(),
             mtime_ns,
             1000,
+            4,
             chrono::Utc::now(),
         );
         let name = slot_file_name(stem, &config_key_of(cfg));
@@ -2189,12 +2244,13 @@ mod kv_state_tests {
             posts: posts.clone(),
         })
         .await;
-        let (service, kv, cfg_a, _dir) =
+        let (service, kv, cfg_a, dir) =
             persisted_stub_service(port, temp_store_dir("ok"), 2048, 64);
         let default = profile("default");
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        plant_stub_blob(&dir, &slot_file_name("p0", &config_key_of(&cfg_a)));
 
         service.save_kv(Some(default), &cfg_a).await;
 
@@ -2282,6 +2338,7 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        plant_stub_blob(&dir, &slot_file_name("p0", &config_key_of(&cfg_a)));
 
         service.save_kv(Some(default), &cfg_a).await;
 
@@ -2318,8 +2375,9 @@ mod kv_state_tests {
         assert_eq!(manifest.cache_type_k, "q8_0");
         assert_eq!(manifest.cache_type_v, "q8_0");
         assert_eq!(manifest.flash_attn, "on");
-        // the token count the stub backend reported for the save
+        // the token count and the blob length the stub backend reported for the save
         assert_eq!(manifest.n_tokens, 1000);
+        assert_eq!(manifest.n_blob_bytes, Some(4096), "the response's n_bytes");
         assert!(manifest.saved_at <= chrono::Utc::now());
         assert_eq!(manifest.last_used_at, manifest.saved_at, "a save is a use");
         assert_eq!(
@@ -2361,6 +2419,7 @@ mod kv_state_tests {
                 1,
                 1,
                 42,
+                4096,
                 chrono::Utc::now(),
             )
         };
@@ -2370,6 +2429,7 @@ mod kv_state_tests {
             &old_sidecar,
         )
         .unwrap();
+        plant_stub_blob(&dir, &slot_file_name("p0", &key));
         kv.lock().unwrap().mark_dirty(default, &key);
 
         service.save_kv(Some(default), &cfg_a).await;
@@ -2382,10 +2442,12 @@ mod kv_state_tests {
         assert_eq!(kv.lock().unwrap().dirty.get(&(default, key)), Some(&false));
     }
 
-    /// The 3.2c failure semantics survive the write protocol: a failed save writes no
-    /// manifest and leaves the previous sidecar (and its blob) exactly as they were.
+    /// 3.6 (the P3.3 review's F1): the sidecar is removed **before** the save, so a failed
+    /// save leaves the blob without a manifest (sweep rule 1 at the next start) — never a
+    /// partial blob under the previous, still-valid-looking sidecar. The dirty flag stays
+    /// set for a later save to replace the blob.
     #[tokio::test]
-    async fn a_failed_save_keeps_the_previous_manifest() {
+    async fn a_failed_save_leaves_the_blob_without_a_manifest() {
         let fail_save = Arc::new(AtomicBool::new(true));
         let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
@@ -2411,6 +2473,7 @@ mod kv_state_tests {
             1,
             1,
             42,
+            4096,
             chrono::Utc::now(),
         );
         let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
@@ -2419,24 +2482,26 @@ mod kv_state_tests {
             &previous,
         )
         .unwrap();
+        plant_stub_blob(&dir, &slot_file_name("p0", &key));
         kv.lock().unwrap().mark_dirty(default, &key);
 
         service.save_kv(Some(default), &cfg_a).await;
 
         let posts = posts.lock().unwrap();
         assert_eq!(posts.len(), 1, "the save was attempted");
-        let landed: KvCacheManifest =
-            serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
-        assert_eq!(landed, previous, "the previous sidecar is untouched");
+        assert!(!sidecar.exists(), "the sidecar went before the save");
         assert_eq!(
             kv.lock().unwrap().dirty.get(&(default, key)),
             Some(&true),
-            "kept on failure"
+            "kept on failure - the blob is not restorable without a manifest"
         );
     }
 
-    /// No known build identity: the manifest is skipped (never guessed at), the blob is
-    /// left without one, and the dirty flag stays set for a later save to replace it.
+    /// No known build identity: the manifest is skipped (never guessed at), and — 3.6, the
+    /// P3.3 review's F2 — the sidecar was already removed **before** the save, so a
+    /// re-save over an existing entry leaves a manifest-less blob (sweep rule 1), never a
+    /// sidecar vouching for a build this run never observed. The dirty flag stays set for
+    /// a later save to replace the blob.
     #[tokio::test]
     async fn a_save_without_a_known_build_writes_no_manifest() {
         let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2487,14 +2552,32 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        // a previous sidecar for the same blob, as an earlier run left it (the F2 shape)
+        let key = config_key_of(&cfg_a);
+        let previous = KvCacheManifest::for_save(
+            "b11829-184f65360",
+            default,
+            &cfg_a,
+            1,
+            1,
+            42,
+            4096,
+            chrono::Utc::now(),
+        );
+        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+            &store_dir,
+            &slot_file_name("p0", &key),
+            &previous,
+        )
+        .unwrap();
+        plant_stub_blob(&store_dir, &slot_file_name("p0", &key));
 
         service.save_kv(Some(default), &cfg_a).await;
 
-        let key = config_key_of(&cfg_a);
         assert_eq!(posts.lock().unwrap().len(), 1, "the save itself succeeded");
         assert!(
-            !store_dir.join(format!("p0__{key}.manifest.json")).exists(),
-            "no manifest was written"
+            !sidecar.exists(),
+            "the previous sidecar went before the save"
         );
         assert_eq!(
             kv.lock().unwrap().dirty.get(&(default, key)),
@@ -2555,19 +2638,80 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        // a previous sidecar for the same blob: the gone-model skip must not leave it
+        // standing next to a blob this run just overwrote
+        let key = config_key_of(&cfg_a);
+        let previous = KvCacheManifest::for_save(
+            "b11829-184f65360",
+            default,
+            &cfg_a,
+            1,
+            1,
+            42,
+            4096,
+            chrono::Utc::now(),
+        );
+        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+            &store_dir,
+            &slot_file_name("p0", &key),
+            &previous,
+        )
+        .unwrap();
+        plant_stub_blob(&store_dir, &slot_file_name("p0", &key));
 
         service.save_kv(Some(default), &cfg_a).await;
 
-        let key = config_key_of(&cfg_a);
         assert_eq!(posts.lock().unwrap().len(), 1, "the save itself succeeded");
         assert!(
-            !store_dir.join(format!("p0__{key}.manifest.json")).exists(),
-            "no manifest was written"
+            !sidecar.exists(),
+            "the previous sidecar went before the save"
         );
         assert_eq!(
             kv.lock().unwrap().dirty.get(&(default, key)),
             Some(&true),
             "kept - the manifest cannot be honest about a gone file"
+        );
+    }
+
+    /// 3.6: a save that returned success but whose blob is not the length the backend
+    /// reported is not describable by an honest manifest — no manifest is written (the
+    /// sidecar was already removed), the dirty flag stays set, and the sweep deletes the
+    /// blob at the next start (rule 1).
+    #[tokio::test]
+    async fn a_save_whose_blob_length_disagrees_with_the_response_writes_no_manifest() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("len-mismatch"), 2048, 64);
+        let default = profile("default");
+        let key = config_key_of(&cfg_a);
+        // a short blob under the name the save will post (the stub reports 4096 bytes)
+        let blob = dir.join(slot_file_name("p0", &key));
+        std::fs::write(&blob, vec![b'k'; 16]).unwrap();
+        kv.lock().unwrap().mark_dirty(default, &key);
+
+        service.save_kv(Some(default), &cfg_a).await;
+
+        assert_eq!(posts.lock().unwrap().len(), 1, "the save was attempted");
+        assert!(
+            !dir.join(format!("p0__{key}.manifest.json")).exists(),
+            "no manifest for a blob its length cannot vouch for"
+        );
+        assert_eq!(
+            kv.lock().unwrap().dirty.get(&(default, key)),
+            Some(&true),
+            "kept - the blob is not restorable without a manifest"
         );
     }
 
@@ -2703,6 +2847,7 @@ mod kv_state_tests {
             model.len(),
             mtime_ns,
             1000,
+            4,
             chrono::Utc::now() - chrono::Duration::days(1),
         );
         let old_last_used_at = manifest.last_used_at;
@@ -2779,7 +2924,7 @@ mod kv_state_tests {
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         let blob = dir.join(&name);
         std::fs::write(&blob, b"blob").unwrap();
-        let sidecar = dir.join(manifest_file_name(&name).unwrap());
+        let sidecar = dir.join(crate::domain::model::manifest_file_name(&name).unwrap());
         // a half-written sidecar: not even JSON
         std::fs::write(&sidecar, b"this is not even json").unwrap();
 
@@ -2890,6 +3035,7 @@ mod kv_state_tests {
             model_meta.len(),
             mtime_ns,
             1000,
+            4,
             chrono::Utc::now(),
         );
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
@@ -2985,6 +3131,7 @@ mod kv_state_tests {
             model_b_meta.len(),
             mtime_ns,
             1000,
+            4,
             chrono::Utc::now(),
         );
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
@@ -2994,6 +3141,62 @@ mod kv_state_tests {
             &store_dir, &name, &manifest,
         )
         .unwrap();
+
+        service.restore_kv(profile("default"), &cfg_a).await;
+
+        assert!(posts.lock().unwrap().is_empty(), "no restore was attempted");
+        assert!(!blob.exists() && !sidecar.exists(), "both files went");
+    }
+
+    /// 3.6 (the P3.3 review's F1): a blob that is not the length its manifest claims is a
+    /// save interrupted mid-write under a previous, valid-looking sidecar — the restore
+    /// check rejects it (no POST) and both files go, so the state never becomes a
+    /// restorable-looking zombie.
+    #[test]
+    fn a_short_blob_under_an_honest_manifest_is_rejected_by_the_restore_check() {
+        let store_dir = temp_store_dir("restore-len-check");
+        let model = temp_model_file("restore-len-check", 4096);
+        let cfg_a = test_args_with_model("modelA", &model, ContextSize::T262144);
+        let (blob, _sidecar) = plant_valid_entry(&store_dir, "p0", &cfg_a, TEST_BUILD);
+        // the honest manifest claims the planted 4-byte blob; truncate it
+        std::fs::write(&blob, b"bl").unwrap();
+
+        let check = crate::infrastructure::kv_cache_store::check_manifest_for_restore(
+            &store_dir,
+            &slot_file_name("p0", &config_key_of(&cfg_a)),
+            Some(TEST_BUILD),
+            &cfg_a,
+        )
+        .unwrap();
+        match check {
+            crate::infrastructure::kv_cache_store::ManifestCheck::Rejected(reason) => {
+                assert!(reason.contains("bytes"), "{reason}");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+    }
+
+    /// 3.6: the same state through `restore_kv` — rejected, both files deleted, no
+    /// restore attempted, the slot proceeds empty.
+    #[tokio::test]
+    async fn a_short_blob_under_an_honest_manifest_is_rejected_and_deleted() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub.clone(),
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, _kv, cfg_a, dir) =
+            persisted_stub_service(port, temp_store_dir("restore-len-delete"), 2048, 64);
+        let (blob, sidecar) = plant_valid_entry(&dir, "p0", &cfg_a, TEST_BUILD);
+        std::fs::write(&blob, b"bl").unwrap();
 
         service.restore_kv(profile("default"), &cfg_a).await;
 
@@ -3086,6 +3289,7 @@ mod kv_state_tests {
             model.len(),
             mtime_ns,
             1000,
+            size_bytes,
             used,
         );
         let name = slot_file_name(stem, &config_key_of(cfg));
@@ -3132,6 +3336,7 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        plant_stub_blob(&dir, &slot_file_name("p0", &config_key_of(&cfg_a)));
 
         service.save_kv(Some(default), &cfg_a).await;
 
@@ -3188,6 +3393,7 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        plant_stub_blob(&dir, &slot_file_name("p0", &config_key_of(&cfg_a)));
 
         service.save_kv(Some(default), &cfg_a).await;
 
@@ -3207,13 +3413,14 @@ mod kv_state_tests {
     async fn save_current_before_stop_saves_the_running_dirty_slot() {
         let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
         let port = spawn_stub_slot_server(stub).await;
-        let (service, kv, cfg_a, _dir) =
+        let (service, kv, cfg_a, dir) =
             persisted_stub_service(port, temp_store_dir("stoprun"), 2048, 64);
         let default = profile("default");
         kv.lock().unwrap().current_profile = Some(default);
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        plant_stub_blob(&dir, &slot_file_name("p0", &config_key_of(&cfg_a)));
 
         service.save_current_before_stop_impl().await;
 
@@ -3241,7 +3448,7 @@ mod kv_state_tests {
     async fn save_current_before_stop_saves_a_starting_slot() {
         let (stub, _fail_save, _fail_restore, posts) = controllable_stub(5000);
         let port = spawn_stub_slot_server(stub).await;
-        let (service, kv, cfg_a, _cfg_b, _dir) =
+        let (service, kv, cfg_a, _cfg_b, dir) =
             persisted_switch_service(port, temp_store_dir("stopstarting"), 2048, |cfg| {
                 LlamaCppProcessState::Starting(run_config(cfg))
             });
@@ -3250,6 +3457,7 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
+        plant_stub_blob(&dir, &slot_file_name("p0", &config_key_of(&cfg_a)));
 
         service.save_current_before_stop_impl().await;
 
@@ -3453,6 +3661,8 @@ mod kv_state_tests {
         kv.lock().unwrap().mark_dirty(profile("default"), &key);
         kv.lock().unwrap().current_profile = Some(profile("default"));
         plant_valid_entry(&dir, "p1", &cfg_a, TEST_BUILD);
+        // the outgoing profile's blob the save will stat (the stub reports 4096)
+        plant_stub_blob(&dir, &slot_file_name("p0", &key));
 
         service
             .ensure_requested_languagemodel_is_served(slot1, "modelA", &no_cancel())
@@ -3535,6 +3745,8 @@ mod kv_state_tests {
         kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
         kv.lock().unwrap().current_profile = Some(profile("default"));
         plant_valid_entry(&dir, "p1", &cfg_b, TEST_BUILD);
+        // the running configuration's blob the pre-stop save will stat
+        plant_stub_blob(&dir, &slot_file_name("p0", &key_a));
 
         service
             .ensure_requested_languagemodel_is_served(slot1, "modelB", &no_cancel())
