@@ -165,7 +165,7 @@ plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
-cargo test  -q --workspace --lib                      # 130 passed + 1 ignored (114 gw-server + 9 + 9, as of 3.6)
+cargo test  -q --workspace --lib                      # 149 passed + 1 ignored (130 gw-server + 9 + 10, as of 3.6)
 cargo test  -q -p gw-server --bin gw-server           # 11  (--lib does NOT run bin tests)
 cargo test  -q -p gw-server --test chat_ui_integration # 32  (mocks only, ~20 s)
 ```
