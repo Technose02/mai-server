@@ -204,7 +204,10 @@ unless the step is about loading a model on purpose.
   order is restored (the sidecar goes *before* the save POST, a failed removal aborts the
   save), the manifest records the blob's length (`n_blob_bytes`, `Option<u64>` +
   `#[serde(default)]`, no format bump) checked in the sweep *and* the restore check, and the
-  save verifies the length against a fresh stat before writing the manifest. **4.1 landed
+  save verifies the length against a fresh stat before writing the manifest.
+  **3.6 is deep-reviewed (2026-11-05): no defect** — the delete-failure abort, the `None`
+  length semantics, the length reason in both gates and the durability note were all
+  re-derived and upheld (unreviewed-areas §26a-26d). **4.1 landed
   2026-11-05** (the graceful-shutdown save hook: SIGTERM/SIGINT → the 3.5
   `save_current_before_stop()` → both backends stopped → the server drains in-flight
   requests; `kill -9` documented, not fixed). **Phase 4 is complete** (4.2, the

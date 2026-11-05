@@ -4,8 +4,8 @@ Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measu
 `docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files).
 
 Branch: `continue-with-local-flash-next`. **Status: the KV-cache-profiles plan is complete**
-(phases 1-3 live and live-verified, phase 4 closed 2026-11-05); the deep review of the 3.6 fix
-is planned and is the operator's call (OPEN line below).
+(phases 1-3 live and live-verified, phase 4 closed 2026-11-05); the deep review of the 3.6
+fix ran 2026-11-05 — **no defect** (`docs/unreviewed-areas.md` §26).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
@@ -249,6 +249,24 @@ DONE P3.6  the §25a fix from the P3.3 deep review (2026-11-04; operator decisio
           *appendix* is ignored on restore — `load_slot_checkpoints` returns 0 — the zombie
           class is main-payload truncation). Green: 130 gw-server lib (+1 ignored) + 11 bin
           + 32 integration
+DONE P3.6  **reviewed** (deep review of `97dc977`, 2026-11-05, tip `6168018`): **no defect.**
+          All four planned focus areas upheld: the delete-failure abort is correct and placed
+          after every skip gate (a save skipped for min-tokens / free-space / an unavailable
+          slot table never removes the sidecar; a failed removal returns before the `POST`,
+          pair kept, dirty flag kept — its arm is untested, environment-dependent, §26a);
+          the `None` length semantics are as designed (`for_save` always writes `Some`, no
+          format bump, cross-version readable both ways) with one stated blind spot (a
+          pre-3.6 zombie pair — short blob + `None` sidecar — is cleaned only by rule 5;
+          none known on disk, and it can never be restored, §26b); the new length reason
+          agrees in **both** gates, placed before the build-unknown branch in both (a
+          byte-level fact, build-independent — §25b updated), with one noted asymmetry
+          (stat-failure: restore `Rejected`s and deletes, the sweep aborts and defers —
+          §26c); and the durability note holds (no directory fsync after unlink/rename;
+          every power-loss state of the pair is honest, caught by B, or caught at load time
+          by upstream's magic/content checks — the one successfully-restoring interleaving
+          misses only auxiliary appendices, which upstream tolerates, §26d). Report
+          `archive/DEEP-REVIEW-P3-3.6.md`; no code changed by the review. Green before and
+          after: 149 lib (+1 ignored) + 13 bin + 32 integration
 DONE P4.1  the graceful-shutdown save hook (2026-11-05, design §14): a SIGTERM/SIGINT
           handler on the tokio runtime saves the current profile via the 3.5
           `save_current_before_stop()` (best-effort — a failed save logs inside `save_kv`
@@ -272,13 +290,13 @@ DONE P4.2  the docs/README/unreviewed-areas final pass (2026-11-05, the last ste
           shutdown, §16b's phase-4 deferral, the §24b flake re-measured at 4.1), and
           `AGENTS.md` §5's "what remains" line. No code changed.
           Green: 149 lib (+1 ignored) (130 gw-server + 9 + 10) + 13 bin + 32 integration
-NEXT      **phase 4 is complete** (4.1 + 4.2). Nothing is queued; the planned deep review
-          of the 3.6 fix is the operator's call (OPEN line below)
+NEXT      **phase 4 is complete** (4.1 + 4.2) and the plan's planned reviews (3.1/3.2/3.3/3.6)
+          are all closed — the 3.6 review ran 2026-11-05, no defect. Nothing is queued
+          (OPEN line below)
 OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a
           tight budget it can evict the blob about to be restored) — queue it if the operator
-          wants one. A deep review of the **3.6** fix is planned (agentic-state/PROGRESS.md,
-          after the operator asks)
+          wants one
 OPEN      stream-key isolation — no gateway registry exists; phase 4 closed without touching
           it (an open decision — ask before fixing, AGENTS.md §5); the evidence is in
           docs/unreviewed-areas.md §16b

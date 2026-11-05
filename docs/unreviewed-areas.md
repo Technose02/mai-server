@@ -862,6 +862,16 @@ because `restore_kv` names the blob with the wanted key, so "manifest key ≠ wa
 key ≠ manifest config_key". The sets agree; nothing the restore deletes would survive the next
 sweep.
 
+**3.6 adds one row, and it agrees too** (P3.6 deep review, 2026-11-05): `n_blob_bytes` is
+`Some` and the blob's length differs → the sweep deletes the pair and the restore answers
+`Rejected` (same wording in both), placed *before* the build-unknown branch in **both** gates —
+a length mismatch is a byte-level fact about the pair, build-independent, so neither gate waits
+on build knowledge to act (the same safe-direction asymmetry already recorded for rules 1/3/4/5
+under an unknown build). The restore side's stat-failure arm (`Rejected`, pair deleted) has no
+sweep counterpart — the sweep aborts on the same I/O error (`run_kv_cache_sweep`: warn, next
+start sweeps again); both directions are fail-closed, and the state is reachable only in a
+TOCTOU / hard-I/O shape (§26c).
+
 * **Conditional (D32's fail-open):** a sweep that cannot determine the build skips rule 2, so a
   foreign-build blob rejected at restore time can survive *that* sweep. It can never also be
   restored (that run's restore answers `UnverifiableBuild`), so the two paths cannot be both
@@ -933,6 +943,93 @@ established here — llama.cpp's seq-state format looks device-agnostic (raw KV 
 that is a reading of the writer, not a measurement. If a cross-backend restore is ever suspected,
 this is the assumption to test; D16 covers the *commit drift* half, this note is the *backend*
 half.
+
+---
+
+## 26. Findings from the P3.6 deep review (the §25a fix, 2026-11-05)
+
+Report: `agentic-state/archive/DEEP-REVIEW-P3-3.6.md` (tip `6168018`, target `97dc977`; no code
+changed by the review). **Verdict: no defect** — the four planned focus areas (the
+delete-failure abort, the `None` length semantics, the §25b reason-set agreement, the
+durability note) were re-derived against the code and the installed llama.cpp @ `149f5641b`
+and upheld. Four notes:
+
+### 26a. The delete-failure abort is correct and placed after every skip gate — its arm is untested
+
+`save_kv` runs the gates in this order: dirty → `GET /slots` + `min_tokens` → pre-save space
+(fresh `statfs`) → **`remove_manifest_if_present`** → `client.save`. A save skipped for
+min-tokens, free-space, or an unavailable slot table therefore never removes the sidecar;
+only a save about to `POST` does. A failed removal warns and returns **before** the `POST` —
+the previous pair stays untouched and the dirty flag stays set (the log line and the doc
+comment say exactly this). The accepted cost of close-A (P3.3 review) is unchanged: a crash
+between the unlink and the `POST` leaves the old *blob* manifest-less (rule 1) — a still-valid
+pair lost in a fraction-of-a-save window, rebuilt by the flag's retry. The abort arm itself is
+untested: making `remove_file_if_present` fail needs an I/O error on the sidecar (EACCES/EIO
+class), which a root test user cannot produce with permission bits, and the arm is four
+lines. Noted, **no action**.
+
+### 26b. `None` length semantics: a pre-3.6 zombie pair is cleaned only by rule 5 (age) — none known on disk
+
+`n_blob_bytes` is `Option<u64>` + `#[serde(default)]`; `for_save` always writes `Some`, so
+`None` arises only by parsing a pre-3.6 sidecar, and both gates skip the check for it
+(`if let Some`). `KV_CACHE_MANIFEST_FORMAT` stays `1`, and the struct has no
+`deny_unknown_fields`, so a newer sidecar also parses under an older gateway (field ignored)
+— cross-version readability in both directions without a format bump. The one blind spot,
+stated: a `None`-length sidecar next to a **short** blob (the §25a zombie shape, creatable
+only between 3.3a's order and 3.6) is not detectable by the new check, and a failed restore
+*attempt* does not delete the pair (§15: "restore fails → log, proceed empty") — so such a
+pair is cleaned **only by sweep rule 5**, ≤ `--kv-cache-max-age-days` plus one start. It can
+never be *restored*: any main-payload truncation throws upstream (`llama_file::read_raw`'s
+short read, or a content check), `llama_state_seq_load_file` catches it
+(`src/llama-context.cpp:4835-4844`) and returns 0, and the task answers an HTTP error →
+empty slot. Bounded, self-cleaning. No such pair is known on disk: the 3.2e manifest-less
+blobs were swept in the 3.4c probe, the 3.4c live saves completed cleanly (§24a), and no
+crash interleaving has ever been exercised. Noted, **no action**.
+
+### 26c. Stat-failure asymmetry: the restore check `Rejected`s (pair deleted) where the sweep aborts
+
+In `check_manifest_for_restore`, a blob that cannot be stat'd (with `n_blob_bytes: Some`)
+is `Rejected` → `restore_kv` deletes blob + sidecar. The sweep's counterpart of the same
+state is `fs::metadata(&blob)?` in the sweep loop, which **aborts the whole sweep** with an
+I/O error (`run_kv_cache_sweep`: warn, "the sweep stops here for this run … the next start
+sweeps again"). Restore deletes, sweep defers. Reachable only in a TOCTOU (the blob vanishes
+between `restore_kv`'s `is_file()` and the check's `metadata` — then only the orphan
+*sidecar* is deleted, which is exactly sweep rule 6 at the next start) or a hard I/O error on
+the blob while the sidecar is still readable. Both directions are fail-closed, and the delete
+matches §15's "manifest mismatch → log, delete blob+manifest, proceed empty" and the
+sweep's own rule-1 stance on unreadable manifests. Noted, **no action**.
+
+### 26d. The durability note holds — the residual is caught at load time, not by B
+
+Verified in code: `remove_file_if_present` is a bare `fs::remove_file` and
+`write_manifest_atomic` is `fs::write(<sidecar>.tmp)` + `fs::rename` — neither fsyncs the
+directory (nor the tmp file), so after a **power loss** both the pre-save unlink and the
+final rename can be unjournaled, and data blocks can lag the journaled `i_size` (the save-time
+stat reads `i_size`, which the page cache updates at write time, not writeback time). After
+a power loss, a surviving *old* sidecar sits next to one of: (1) the intact **old** blob —
+an honest pair, restorable, not a defect; (2) a **partial new blob** — shorter than the old
+claim whenever the new full length equals the old claim (the common re-save case), detected
+by B; at other lengths a partial write of exactly the old length passes B but is a truncated
+*new* main payload, caught at load time; (3) a **full-length zero-filled** new blob
+(`i_size` journaled, data not written back) — passes B, caught at load time: the magic check
+if the zero region covers the first 8 bytes (`state_seq_load_file` returns 0 on a bad
+magic/version, `src/llama-context.cpp:3773-3784`), the content checks if it is mid-file (the
+arch string is the first field of the state payload — `state_read_data` throws "wrong model
+arch" on a zero/empty read, then the kv-cache structural checks); (4) the **new** sidecar
+next to a partial/zero new blob — case 3 applies unchanged. "Never wrong KV" in full: a blob
+at `<stem>__<key>.slot` was written by a save of the slot running **exactly** the
+configuration whose key is in the file name (the §9 table saves only the running
+configuration, and the `POST` names the file by it) — a byte-corrupted variant of *that*
+save fails the load-time checks, and a blob of *another* configuration cannot sit at that
+path. One sharpening of the PROGRESS note: the catch for the residual is **at load time**
+(magic/content), not by B — B closes the *length* class, upstream's checks close the
+*content* class; and there is **one power-loss interleaving that restores successfully** — a
+truncation landing exactly at the main-payload boundary (main payload complete, the
+auxiliary appendices missing), where `load_slot_checkpoints` / `load_slot_draft` return 0
+with a WARN (the §25a severity correction) and the restore completes with the full main
+state: the appendices are auxiliary (sinfo checkpoints, MTP draft), their absence is
+upstream's own tolerated state, and no manifest field short of a digest could catch it —
+which is deliberately not added (§8 keeps the length as the cheap 99 % of the check).
 
 ---
 

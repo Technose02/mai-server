@@ -403,6 +403,7 @@ For every `*.slot` in the directory:
 | condition | action |
 | --- | --- |
 | manifest missing, unparseable, or `format` unknown | delete blob (+ manifest) |
+| blob length ≠ manifest `n_blob_bytes` (`None` = written before 3.6, skipped) | delete (the pair misdescribes its own bytes — 3.6) |
 | `llama_build` ≠ current build | delete (never restorable) |
 | `model_path` missing on disk, or size/mtime differ from the manifest | delete (weights changed) |
 | `config_key` not consistent with the manifest's own fields | delete (corrupt) |
@@ -597,6 +598,23 @@ the 40 GiB band at implementation time.)
 > entry; save-with-length-mismatch); §25a's two factual errors corrected in place. Gates
 > green: 130 gw-server lib (+1 ignored) + 11 bin + 32 integration. Next is phase 4 (4.1 the
 > graceful-shutdown save hook, 4.2 the docs pass).
+>
+> **Status 3.6 reviewed** (deep review of `97dc977`, 2026-11-05, tip `6168018`): **no defect.**
+> The four planned focus areas were re-derived and upheld: the delete-failure abort is correct
+> and runs after every skip gate (a save skipped for min-tokens / free-space / an unavailable
+> slot table never removes the sidecar; a failed removal returns before the `POST`, the pair is
+> kept, the dirty flag stays set); the `None` length semantics are as designed (`for_save`
+> always writes `Some`, no format bump, cross-version readable both ways), with one stated
+> blind spot — a pre-3.6 zombie pair (short blob + `None` sidecar) is cleaned only by rule 5,
+> none is known on disk, and it can never be restored (upstream throws); the new length reason
+> agrees in **both** gates, placed before the build-unknown branch in both (a byte-level fact,
+> build-independent); and the durability note holds — neither unlink nor rename fsyncs the
+> directory, so after a power loss the old sidecar can survive, but every resulting state is
+> either the honest old pair, caught by the length check B, or caught at load time by
+> upstream's magic/content checks (the one successfully-restoring interleaving misses only
+> auxiliary appendices, which upstream tolerates). Notes §26a-§26d in
+> `docs/unreviewed-areas.md`; the §12 table gained the length-check row. Report:
+> `archive/DEEP-REVIEW-P3-3.6.md`; no code changed by the review.
 >
 > **Status 3.3 reviewed** (deep review of `fd5edab`/`431c866`/`dd9d6c0`, 2026-11-04, tip
 > `1e1b5a8`): **one defect, fixed in 3.6 (2026-11-04).** The restore side (§8/§9 validation,

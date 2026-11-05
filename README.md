@@ -373,8 +373,10 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    drops the current context, and a signal-killed gateway no longer orphans the
    `llama-server` children. `kill -9` leaves no time for a save (documented, not
    fixed). **Phase 4 is closed** (4.2, the docs/README/unreviewed-areas final pass,
-   2026-11-05); the planned deep review of the 3.6 fix is the operator's call
-   (`agentic-state/PROGRESS.md`).
+   2026-11-05). **The deep review of the 3.6 fix ran 2026-11-05 — no defect**
+   ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §26): the delete-failure abort,
+   the `None` length semantics, the length reason in both gates and the durability note
+   were all re-derived and upheld.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Phase 4 did not touch it —
