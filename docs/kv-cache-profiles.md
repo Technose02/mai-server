@@ -431,9 +431,12 @@ per deletion at `info`, a summary at the end.
   LLM and embeddings (D42: already in the code, pinned by a test in 3.5; the next
   embeddings request restarts the embeddings backend lazily). Otherwise a manual stop
   silently drops the context.
-* Graceful shutdown: install a signal handler (SIGTERM/SIGINT) that saves the current profile,
-  then stops the child. If that is not implemented in v1, log at startup that a hard stop loses
-  the last context.
+* Graceful shutdown (implemented in 4.1): a SIGTERM/SIGINT handler on the tokio
+  runtime saves the current profile via `save_current_before_stop()` (3.5, best-effort),
+  then stops **both** backends (idempotent), before the server drains in-flight requests
+  — a manual kill does not silently drop the current context, and a signal-killed gateway
+  does not orphan the `llama-server` children (D21). `kill -9` leaves no time for a save:
+  documented, not fixed.
 * Crash: nothing to do — the manifest-first protocol guarantees the half-written blob is
   discarded by the next sweep. Orphaned *processes* are handled by `reap_orphaned_backends`.
 

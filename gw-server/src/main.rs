@@ -673,7 +673,7 @@ async fn create_app(
     backend_config: LlamaCppBackendConfig,
     run_options: RunOptions,
     kv_startup: KvCacheStartup,
-) -> Router {
+) -> (Router, Arc<dyn ApplicationConfig>) {
     use gw_server::infrastructure::adapter::KvSlotClient;
 
     let security_config = match provided_apikey {
@@ -827,15 +827,43 @@ async fn create_app(
             config.clone(),
             security_config.clone(),
         ))
-        .merge(application::model_manager_router(config, security_config));
+        .merge(application::model_manager_router(
+            config.clone(),
+            security_config,
+        ));
 
-    if log_request_info {
+    let router = if log_request_info {
         router.layer(axum::middleware::from_fn(
             application::middleware::request_logger,
         ))
     } else {
         router
-    }
+    };
+
+    // the config is handed back with the router: the 4.1 shutdown hook needs the
+    // models service and the two manager services from `main`
+    (router, config)
+}
+
+/// 4.1 (design §14): the SIGTERM/SIGINT sequence — save the current profile (3.5
+/// semantics: under the 3.2b activation lock, best-effort — a failed save logs
+/// inside `save_kv` and the shutdown proceeds), then stop **both** backends so
+/// the exit does not orphan them (D21: a signal-killed gateway otherwise leaves
+/// `llama-server` children holding ports and GTT). The stops are idempotent
+/// (`on_stop_process` returns early on `Stopped`/`Stopping`), so a signal that
+/// follows a `/stop` (3.5) is a no-op save over stopped backends. A dead backend
+/// fails the save promptly (connection refused) and never blocks the shutdown;
+/// a save that is still running finishes (D20 — no wall-clock deadline).
+async fn save_and_stop_backends(config: &Arc<dyn ApplicationConfig>) {
+    config.models_service().save_current_before_stop().await;
+    config
+        .languagemodelmanager_service()
+        .stop_llamacpp_process()
+        .await;
+    config
+        .embeddingmodelmanager_service()
+        .stop_llamacpp_process()
+        .await;
 }
 
 fn init_logging() {
@@ -1133,7 +1161,7 @@ async fn main() {
         config: kv_cache,
     };
 
-    let app = create_app(
+    let (app, config) = create_app(
         provided_api_key,
         host == IpAddr::V4(Ipv4Addr::from([127, 0, 0, 1])),
         provided_log_request_info,
@@ -1169,13 +1197,41 @@ async fn main() {
 
     info!("server started on {addr}");
 
+    // 4.1 (design §14): SIGTERM/SIGINT save the current profile and stop both
+    // backends **before** the process exits — a manual kill must not silently
+    // drop the current context. The hook runs on the tokio runtime (the save is
+    // async); `kill -9` leaves no time for a save and is documented, not fixed.
+    // The server drains in-flight requests only after the save and the stops
+    // have completed.
+    let server_handle = axum_server::Handle::new();
+    {
+        let config = config.clone();
+        let handle = server_handle.clone();
+        tokio::spawn(async move {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("install the SIGTERM handler");
+            let signal = tokio::select! {
+                _ = tokio::signal::ctrl_c() => "SIGINT",
+                _ = sigterm.recv() => "SIGTERM",
+            };
+            info!("{signal} received - saving the current profile and stopping the backends");
+            save_and_stop_backends(&config).await;
+            // `None` = indefinite grace period: the in-flight requests finish,
+            // then `serve` returns and the process exits
+            handle.graceful_shutdown(None);
+        });
+    }
+
     if let Some(tls_config) = tls_config {
         axum_server::bind_rustls(addr, tls_config)
+            .handle(server_handle)
             .serve(app_service)
             .await
             .unwrap_or_else(|_| panic!("error serving via tls on {addr}"));
     } else {
         axum_server::bind(addr)
+            .handle(server_handle)
             .serve(app_service)
             .await
             .unwrap_or_else(|_| panic!("error serving without tls on {addr}"));
@@ -1381,5 +1437,186 @@ mod kv_flag_tests {
         assert!(store.report_line().is_none());
         assert!(store.warnings().is_empty());
         assert!(store.budget_note(64).is_none());
+    }
+}
+
+#[cfg(test)]
+/// `cargo test -p gw-server --bin gw-server` — these do NOT run under `--lib`.
+mod shutdown_hook_tests {
+    use super::save_and_stop_backends;
+    use async_trait::async_trait;
+    use gw_server::domain::ports::{
+        ModelManagerServiceInPort, ModelsServiceInPort, OpenAiRequestForwardPServiceInPort,
+        RequestCancel, StableDiffusionServiceInPort,
+    };
+    use gw_server::domain::profile::Profile;
+    use gw_server::model::ApplicationConfig;
+    use inference_backends::{LlamaCppProcessState, LlamaCppRequestDefaults, LlamaCppRunConfig};
+    use staticmodelconfig::ModelList;
+    use std::sync::{Arc, Mutex};
+
+    /// The call order the hook must produce — `save`, then the LLM stop, then the
+    /// embeddings stop (design §14; the 3.5 `/stop` order, reused on the signal path).
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<&'static str>>);
+
+    impl Recorder {
+        fn record(&self, what: &'static str) {
+            self.0.lock().unwrap().push(what);
+        }
+        fn take(&self) -> Vec<&'static str> {
+            std::mem::take(&mut self.0.lock().unwrap())
+        }
+    }
+
+    /// A `ModelsServiceInPort` whose only observable behaviour is `save_current_before_stop`
+    /// (the 3.5 method the hook calls); `saving` false simulates its no-op branches
+    /// (slot stopped, persistence off, …).
+    struct RecordingModelsService {
+        recorder: Arc<Recorder>,
+        saving: bool,
+    }
+
+    #[async_trait]
+    impl ModelsServiceInPort for RecordingModelsService {
+        async fn ensure_any_languagemodel_is_served(
+            &self,
+            _profile: Profile,
+            _default_model_alias: &str,
+            _cancel: &Arc<dyn RequestCancel>,
+        ) -> Result<(), ()> {
+            unimplemented!()
+        }
+        async fn ensure_requested_languagemodel_is_served(
+            &self,
+            _profile: Profile,
+            _requested_model_variant: &str,
+            _cancel: &Arc<dyn RequestCancel>,
+        ) -> Result<(), ()> {
+            unimplemented!()
+        }
+        async fn ensure_requested_embeddingmodel_is_served(
+            &self,
+            _requested_model_variant: &str,
+            _cancel: &Arc<dyn RequestCancel>,
+        ) -> Result<(), ()> {
+            unimplemented!()
+        }
+        async fn save_current_before_stop(&self) {
+            if self.saving {
+                self.recorder.record("save");
+            }
+        }
+        fn get_models(&self) -> Arc<ModelList> {
+            unimplemented!()
+        }
+        fn get_model_names(&self) -> String {
+            unimplemented!()
+        }
+        fn get_default_languagemodel_alias(&self) -> String {
+            unimplemented!()
+        }
+        fn get_default_embeddingmodel_alias(&self) -> String {
+            unimplemented!()
+        }
+        async fn get_running_languagemodel_alias(&self) -> Option<String> {
+            unimplemented!()
+        }
+        async fn get_request_defaults(
+            &self,
+            _requested_model: &str,
+        ) -> Option<LlamaCppRequestDefaults> {
+            unimplemented!()
+        }
+    }
+
+    struct RecordingModelManager {
+        recorder: Arc<Recorder>,
+        tag: &'static str,
+    }
+
+    #[async_trait]
+    impl ModelManagerServiceInPort for RecordingModelManager {
+        async fn get_llamacpp_state(&self) -> LlamaCppProcessState {
+            unimplemented!()
+        }
+        async fn stop_llamacpp_process(&self) {
+            self.recorder.record(self.tag);
+        }
+        async fn start_llamacpp_process(
+            &self,
+            _llamacpp_run_config: LlamaCppRunConfig,
+        ) -> LlamaCppProcessState {
+            unimplemented!()
+        }
+    }
+
+    struct TestConfig {
+        models: Arc<dyn ModelsServiceInPort>,
+        llm: Arc<dyn ModelManagerServiceInPort>,
+        embeddings: Arc<dyn ModelManagerServiceInPort>,
+    }
+
+    impl ApplicationConfig for TestConfig {
+        fn openai_chat_completions_service(&self) -> Arc<dyn OpenAiRequestForwardPServiceInPort> {
+            unimplemented!()
+        }
+        fn openai_embeddings_service(&self) -> Arc<dyn OpenAiRequestForwardPServiceInPort> {
+            unimplemented!()
+        }
+        fn languagemodelmanager_service(&self) -> Arc<dyn ModelManagerServiceInPort> {
+            self.llm.clone()
+        }
+        fn embeddingmodelmanager_service(&self) -> Arc<dyn ModelManagerServiceInPort> {
+            self.embeddings.clone()
+        }
+        fn models_service(&self) -> Arc<dyn ModelsServiceInPort> {
+            self.models.clone()
+        }
+        fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort> {
+            unimplemented!()
+        }
+    }
+
+    fn config_with(recorder: Arc<Recorder>, saving: bool) -> Arc<dyn ApplicationConfig> {
+        Arc::new(TestConfig {
+            models: Arc::new(RecordingModelsService {
+                recorder: recorder.clone(),
+                saving,
+            }),
+            llm: Arc::new(RecordingModelManager {
+                recorder: recorder.clone(),
+                tag: "stop-llm",
+            }),
+            embeddings: Arc::new(RecordingModelManager {
+                recorder: recorder.clone(),
+                tag: "stop-embeddings",
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_shutdown_hook_saves_before_stopping_both_backends() {
+        let recorder = Arc::new(Recorder::default());
+        let config = config_with(recorder.clone(), true);
+
+        save_and_stop_backends(&config).await;
+
+        // design §14: the save precedes the stops, and **both** backends are stopped,
+        // so the exit does not orphan them (D21)
+        assert_eq!(recorder.take(), vec!["save", "stop-llm", "stop-embeddings"]);
+    }
+
+    #[tokio::test]
+    async fn a_no_op_save_still_stops_both_backends() {
+        // the signal that follows a `/stop` (3.5): the slot is already stopped, so
+        // `save_current_before_stop` takes its no-op branch — the hook must still
+        // pass both stops (they are idempotent downstream)
+        let recorder = Arc::new(Recorder::default());
+        let config = config_with(recorder.clone(), false);
+
+        save_and_stop_backends(&config).await;
+
+        assert_eq!(recorder.take(), vec!["stop-llm", "stop-embeddings"]);
     }
 }

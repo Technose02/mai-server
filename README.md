@@ -364,7 +364,12 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    under the 3.2b activation lock, inheriting the 3.2c no-op branches (best-effort; a
    failed save never blocks the stop) — and D42 is pinned by a test (`/stop` stops both
    backends; the embeddings backend restarts lazily on the next embeddings request).
-   What still does not exist: the shutdown hook (4.1).
+   **4.1 (2026-11-05):** graceful shutdown — SIGTERM/SIGINT saves the current
+   context (`save_current_before_stop()`, 3.5, best-effort) and stops both backends
+   before the server drains in-flight requests — a manual kill no longer silently
+   drops the current context, and a signal-killed gateway no longer orphans the
+   `llama-server` children. `kill -9` leaves no time for a save (documented, not
+   fixed). What remains of phase 4: 4.2, the docs/README/unreviewed-areas final pass.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
    profile prefixes sharing one conversation id are not isolated. Deferred to phase 4

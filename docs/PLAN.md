@@ -247,10 +247,23 @@ DONE P3.6  the §25a fix from the P3.3 deep review (2026-11-04; operator decisio
           *appendix* is ignored on restore — `load_slot_checkpoints` returns 0 — the zombie
           class is main-payload truncation). Green: 130 gw-server lib (+1 ignored) + 11 bin
           + 32 integration
-NEXT      **step 4.1** — the graceful-shutdown save hook: a SIGTERM/SIGINT path that saves the
-          current context (the 3.5 `save_current_before_stop` logic on the signal path) before
-          the process exits, so a manual kill of the gateway does not drop the current
-          profile's context. Then 4.2 the docs/README/unreviewed-areas final pass
+DONE P4.1  the graceful-shutdown save hook (2026-11-05, design §14): a SIGTERM/SIGINT
+          handler on the tokio runtime saves the current profile via the 3.5
+          `save_current_before_stop()` (best-effort — a failed save logs inside `save_kv`
+          and the shutdown proceeds; a save that is still running finishes, D20) and then
+          stops **both** backends (idempotent — a signal that follows a `/stop` is a no-op
+          save over stopped backends), before the server drains in-flight requests
+          (`axum_server::Handle::graceful_shutdown(None)`) — a manual kill no longer
+          silently drops the current context, and a signal-killed gateway no longer
+          orphans `llama-server` children (D21). `kill -9` leaves no time for a save:
+          documented, not fixed. `create_app` now returns the `ApplicationConfig` with
+          the router so `main` reaches the services. 2 new bin tests (the
+          `save → stop → stop` order; both stops after a no-op save). Live-verified
+          2026-11-05 on a model-less probe gateway (spare ports 11435/11999/11998):
+          SIGTERM and SIGINT each log the hook line and exit cleanly, no orphans.
+          Green: 130 gw-server lib (+1 ignored) + 13 bin + 32 integration
+NEXT      **step 4.2** — the docs/README/unreviewed-areas final pass (the last step of
+          phase 4)
 OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a
           tight budget it can evict the blob about to be restored) — queue it if the operator
