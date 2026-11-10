@@ -162,8 +162,15 @@ async fn unmatched_route(request: Request) -> StatusCode {
 /// `/chat` must be redirected to `/chat/`: the ui is a single-page app whose
 /// relative urls are resolved against the document url, so the trailing slash is
 /// what keeps every request inside the prefix.
+///
+/// `307`, not `308` (D49): axum 0.8's `Redirect::permanent` is **308 Permanent
+/// Redirect**, and like 301 it is cacheable by default - a trailing-slash
+/// normalization is not something a browser should remember forever, because a
+/// later decision to serve the document at `/chat` directly would be fought by
+/// cached redirects in every browser that ever visited. `Redirect::temporary`
+/// answers 307: keeps the method, not cached by default.
 async fn redirect_chat() -> Redirect {
-    Redirect::permanent("/chat/")
+    Redirect::temporary("/chat/")
 }
 
 /// same for `/{profile}/chat`: without the slash the ui would resolve its
@@ -177,7 +184,7 @@ async fn profile_chat_redirect(
         state.config.kv_cache_profile_count(),
     )
     .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Redirect::permanent(&format!(
+    Ok(Redirect::temporary(&format!(
         "/{}/chat/",
         profile.url_name()
     )))

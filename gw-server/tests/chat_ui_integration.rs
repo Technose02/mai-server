@@ -398,11 +398,14 @@ async fn body_to_string(response: &mut Response) -> String {
 // chat-ui routing tests (pure mocks, oneshot — zero sockets)
 // ---------------------------------------------------------------------------
 
+/// the trailing-slash redirect is **temporary** (D49): axum's `Redirect::permanent` is `308`,
+/// which browsers cache by default, and a cached normalization outlives the code that issued it.
+/// `307` keeps the method and is not cached by default.
 #[tokio::test]
-async fn chat_redirects_to_slash_with_308() {
+async fn chat_redirects_to_slash_with_307_not_a_cached_permanent() {
     let app = TestApp::new(Some(TEST_KEY), true);
     let mut response = app.get("/chat").await;
-    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(
         response
             .headers()
@@ -901,7 +904,8 @@ async fn profile_chat_document_and_ui_calls_carry_the_profile() {
 async fn profile_chat_redirects_to_the_trailing_slash() {
     let app = TestApp::new(Some(TEST_KEY), true);
     let response = app.get("/slot-1/chat").await;
-    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+    // temporary for the same reason as /chat (D49); the route itself goes away in P5.1
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(
         response
             .headers()
