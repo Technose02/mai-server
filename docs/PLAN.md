@@ -7,6 +7,11 @@ Branch: `continue-with-local-flash-next`. **Status: the KV-cache-profiles plan i
 (phases 1-3 live and live-verified, phase 4 closed 2026-11-05); the deep review of the 3.6
 fix ran 2026-11-05 — **no defect** (`docs/unreviewed-areas.md` §26).
 
+**Open phase: P5 — the chat route and the tracked chat model** (decided by the operator
+2026-11-09, D43-D50; no code changed yet). Plan:
+`agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`; design amendment:
+`docs/kv-cache-profiles.md` §21; contract changes marked **P5** in §3.1 below.
+
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
 DONE P0   load-mode mmap · --fit off · threads = physical cores · --cache-ram 4096 · env parity
@@ -290,9 +295,28 @@ DONE P4.2  the docs/README/unreviewed-areas final pass (2026-11-05, the last ste
           shutdown, §16b's phase-4 deferral, the §24b flake re-measured at 4.1), and
           `AGENTS.md` §5's "what remains" line. No code changed.
           Green: 149 lib (+1 ignored) (130 gw-server + 9 + 10) + 13 bin + 32 integration
-NEXT      **phase 4 is complete** (4.1 + 4.2) and the plan's planned reviews (3.1/3.2/3.3/3.6)
-          are all closed — the 3.6 review ran 2026-11-05, no defect. Nothing is queued
-          (OPEN line below)
+DECIDED P5  **the chat route and the tracked chat model** (operator, 2026-11-09): the bare host is
+          the CHAT route (`/chat`, `/api/v1/…`), `/slot-n/api/v1/…` are the API routes, and the model
+          the chat converses with is **tracked on the server** instead of derived from the running
+          process. D43-D50; design amendment docs/kv-cache-profiles.md §21; implementation plan
+          `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`. **No code changed yet** — this is the
+          decision record, the §3.1 contract marks what it changes, and P5.0 (does a model switch
+          preserve KV across a restart?) is the precondition probe that runs first.
+          Why: `post_chat_completions_impl` resolves the model as `/model` > payload `model` >
+          **the running process's alias** > `DEFAULT_CHAT_LLM`, so a request naming no model runs on
+          the last thing that loaded one — and that one value also picks the agent's request defaults
+          (`chat_template_kwargs`, sampling) and the `(profile, config key)` the dirty flag is
+          recorded under. Unreviewed-areas §27a.
+DONE P5.1a  the redirect half of the route contract (D49): `/chat` and `/{profile}/chat` answer
+          **307** instead of axum's `Redirect::permanent` = **308**; the two tests that pinned
+          `PERMANENT_REDIRECT` now pin `TEMPORARY_REDIRECT`, and the `/chat` one is renamed
+          `chat_redirects_to_slash_with_307_not_a_cached_permanent`. Green: 32 integration, 13 bin,
+          workspace `--lib`, `cargo check`. Nothing else of P5 is implemented.
+NEXT      **P5.0** — the precondition probe (does a model switch preserve KV across a restart?),
+          then **P5.1b**: `default` stops being a URL segment, `/api/v2` 404s by absence,
+          `/{profile}/chat…` deleted, all three 404 classes log (admin deletion is its own step,
+          P5.5). Phase 4 stays complete and its planned reviews stay closed (3.1/3.2/3.3/3.6);
+          nothing from them is re-opened by P5
 OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a
           tight budget it can evict the blob about to be restored) — queue it if the operator
@@ -397,6 +421,14 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 | D39 | **C1b divergence visibility: `DefaultModelsService` observes `GET /slots` after every served chat request** (KV-LOSS-FINDINGS C1b, 2026-10-29) — it records the slot's `n_prompt_tokens` per `(profile, config key)` in `KvSlotState.last_n_prompt_tokens` and WARNs when (i) the slot was `is_processing` at request start (a second client queued on the one slot) or (ii) the tracked prefix **shrank** since the last observation (a divergence / `seq_rm` discarded it). The slot client is built only when persistence is enabled for the run (`slot_save_path: Some`, D30); an unavailable `GET /slots` skips the observation | one slot (`--parallel 1`) serves every profile and conversation, and until 3.2 nothing saves or restores — two interleaved conversations silently discard each other's KV prefix (C1, decided *accept until 3.2, and make the loss visible*). The observation is a pure function (`observe_slot`) over the slot-table entry, so the decision is unit-testable; `is_processing` is a **bool**, not a count |
 | D40 | **Activation is serialized by one lock for the single LLM slot, latest-wins, and cancels on client disconnect** (2026-10-29, operator decision) — the activation block of `ensure_requested_languagemodel_is_served` (`save → stop → start → wait_until_served → restore`, design §9) runs under one `tokio::sync::Mutex`; a later, differing start acquires the lock and cancels the in-flight activation (the wait loop already re-issues `start` every 500 ms and a differing queued config cancels the running process — `managed-process`); `wait_until_served` gains two exits: the state is `Running` a *different* configuration (the request was re-targeted by a newer one), or the client's HTTP request is cancelled (axum `cx.is_cancelled()`). No deadline — D20 | two concurrent requests for different models already fight today, each re-issuing its own start; inside a minutes-long 90 GB `save → stop → start → restore` "whose context is this" is undefined without serialization. Latest-wins (not first-wins) is what makes the lock safe: queueing *behind* a model load is the right semantics for a one-slot gateway, but a client that changes its mind must be able to retarget the slot, not be wedged behind the old activation. unreviewed-areas §20g |
 | D42 | **`/stop` stops both backends — LLM and embeddings — so no `llama-server` is left running after a successful `/stop`** (operator decision 2026-11-02; verified already in the code) — the `/stop` short-circuit in `openairouter.rs` stops `languagemodelmanager_service()` **and** `embeddingmodelmanager_service()` (each a managed-process `stop()` of its child); the next embeddings request restarts the embeddings backend lazily via `ensure_requested_embeddingmodel_is_served` | the operator had always wanted the embeddings backend stopped too and now confirmed it; checked in the code 2026-11-02 — the existing test pins only the *detection* (`check_user_prompt_for_stop_llamacpp`), so 3.5 pins that both backends are stopped |
+| D43 | **The route contract: the bare host is the CHAT route, `/slot-n/api/v1/…` are the API routes.** `/default/…` is not a URL (no redirect — a plain `404`), `/{profile}/chat…` does not exist, one UI document lives at `/chat/`. `--kv-cache-profiles N` keeps counting *table entries* (entry 0 = the chat profile, not routable), so the default of 3 routs `slot-1` and `slot-2` — today's set minus `default`. `Profile::default_profile()` stays internal (operator decision 2026-11-09; step P5.1) | "nothing for chat, `slot-n` for a machine" is the convention; a profile that is also a URL would give one KV identity (`p0`) two model-resolution rules, which is the inconsistency this phase exists to remove. Cost accepted by the only user: `/default/…` bookmarks break, and `Profile::from_url_segment_enabled("default", _)` goes from `Some` to `None` |
+| D44 | **The chat model is tracked server-side.** `KvSlotState.chat_model_alias: Option<String>` (next to `current_profile`/`last_known_cfg`), resolved on the chat route as `/model <alias>` in the last user text **else the tracked alias** else `DEFAULT_CHAT_LLM`, recorded on every successful chat-route activation, and `payload["model"]` is **overwritten** with the resolved alias before forwarding. On the chat route the payload's `model` is **ignored** (operator decision 2026-11-09; step P5.2) | the tool detour must not move the chat's model, and a value derived from the one process is not the conversation's model (D44 rationale in §1a of the task file): the same resolved string also selects the agent's request defaults and the `(profile, config key)` of the dirty flag, so a mis-resolution silently applies another agent's chat template and attributes `p0`'s context to another blob. Total ignoring is defensible only because it is total — a partial rule is unpredictable, and OpenAI clients that need model control belong on an API route (R1) |
+| D45 | **An API route reads the chat model, never writes it.** Its model comes from the payload `model`; **no `model` field → the tracked chat alias** (logged at `info`, at `warn` when that also forces a model switch); **a `model` that does not resolve → `503`, no fallback**; the `/model` prefix is **not scanned on API routes** and message content is never rewritten there. Enforced structurally: two port methods, `ensure_chat_model_is_served(command) -> String` and `ensure_api_model_is_served(profile, alias)`, so an API route has no way to write the entry (operator decision 2026-11-09; step P5.2) | absent means "I don't care, give me what is hot" and the chat model is the cheapest thing to be hot — better than the `400` first proposed. Unknown means a client bug: falling back would hide it. And a tool payload that happened to begin with `/model ` must not be able to re-target the one process *and* get its text edited (unreviewed-areas §27b) |
+| D46 | **`v1` is the only defined API version, and an undefined one 404s by absence.** The explicit `.route("/api/v2/{*path}", … NOT_FOUND)` is **deleted** — the root `fallback(unmatched_route)` answers `404` and logs it; `/{profile}/api/v2/…` already 404s the same way. An unknown **suffix under `v1`** keeps being forwarded (`api_fallback` → `forward_api_request`), so the transparent pass-through survives: the gate is the version segment, not the suffix. `404` everywhere, never `403`; all three 404 classes log distinctly, and `api_fallback`'s line gains the profile (operator decision 2026-11-09; step P5.1) | "undefined means nothing claimed it" is the rule the operator wants; a hand-mapped v2 route invites the next v3 to be mapped too, and would hide the mistyped-version case from the log. `403` would leak whether a name exists, which is what the `Profile` module (exact match, no echo, `p0` not a segment) and D28 are built against |
+| D47 | **The admin API is withdrawn** — `/admin/llamacpp/{llm,embedding}` deleted outright (precedent: `/agent/{agent}` in 1.3a, `/api/{n_parallel}/…` in 1.3b), not runtime-disabled. Expected to be reworked or eliminated; nothing replaces its *write* side. Read side: `/model` with no argument (D50) and, only if the operator wants it, a read-only `GET /status` (step P5.5) | `PUT /admin/llamacpp/llm` accepts a full `LlamaCppRunConfigDto` and starts a child with arbitrary argv, bypassing the agent policy, the D40 activation lock, the §9 case table **and** the tracked chat alias — it is the one way to make `current_profile` lie. The operator has no use for it: harness settings pin the alias explicitly in agentic contexts, `/model` does it in chat |
+| D48 | **`/stop` means "go idle", and is a chat-route-only handle**: exact `/stop` → save the current context (3.5) → stop the LLM backend → stop the embeddings backend (D42) → **and stop the stable-diffusion work** (`abort_all()` today sits in the normal completion path, not in the `/stop` branch, so this half is a real gap); the tracked chat alias **survives** the stop, and `current_profile`/`last_known_cfg` are cleared so the state stops claiming a context the dead slot does not hold. Everything comes back lazily from ordinary requests (operator decision 2026-11-09; step P5.3) | it is the operator's local idle switch, reachable only through the chat, so a prompt prefix that no other route honours. Whether `abort_all()` kills the `sd-cli` child or only cancels the job is an open check (task file U4/§27d) |
+| D49 | **`/chat` → `/chat/` is a `307` temporary redirect, not `308`** — `Redirect::permanent` in axum 0.8 is **`308 Permanent Redirect`** (verified in `axum-0.8.8/src/response/redirect.rs:54`, and pinned by the test formerly named `chat_redirects_to_slash_with_308`), and 308 is cacheable by default like 301. Both sites now use `Redirect::temporary` → `307`. **LANDED 2026-11-09** (code + both tests; gates green) | a trailing-slash normalization must not outlive the code that issued it: a permanent redirect is cached by browsers indefinitely, so a later decision to serve the document at `/chat` directly would be fought by cached redirects in every browser that ever visited. 307 keeps the method, is not cached by default, and costs one word per site |
+| D50 | **`/model` with no argument answers locally** (`chat model: <tracked> · serving: <running> · profile: default · kv: <on\|off>`), and a **command-only** message (`/model X`, `/stop`) gets a local reply instead of forwarding an empty user message (today `/model X` strips to `""` and still pays a turn) — step P5.4 | with the admin API withdrawn (D47) the chat needs a read handle where the operator actually is, and a command that changes the state should not cost a generation to say so |
 | D41 | **The canonical model path is `fs::canonicalize` of the configured one, applied once per agent at load time** (2026-10-29, operator decision) — `load_agents` (`staticmodelconfig`) canonicalizes `model.model_path` after the existing `is_file()` check; `LlamaCppConfigArgs.model_path`, `config_key_of`, the blob file name (3.2) and the manifest `model_path` (3.3) all inherit the canonical string, so the §6/§8 "canonical path" wording is satisfied as written | `config_key_of` hashes the configured string while §6/§8 say canonical (unreviewed-areas §20f); a *split* — file name and manifest hashing different strings for the same file — makes sweep rule 4 delete every cache at the first restart. Measured 2026-10-29: every agent JSON carries an absolute `/model_data/...` path, `/model_data` is a real directory (no symlink), so configured == canonical for the whole tree today — canonicalization changes no keys and adds no failure mode (the `is_file()` check already rejects missing files) |
 
 ---
@@ -412,17 +444,35 @@ additional `/agent/{agent}/v1/…` routes; **every existing route keeps its curr
 
 ### 3.1 API compatibility contract
 
+> **Amended 2026-11-09 by D43-D50** (the chat-route contract), implementation pending — steps P5.1/P5.2
+> in `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`, design `docs/kv-cache-profiles.md` §21. The
+> rows marked **P5** below are the *decided target*, not today's behaviour; everything else is as
+> shipped. Note that the P5 rows **deliberately break OpenAI conformance on the bare host**: `model`
+> is ignored there (D44) and a client that needs model control addresses a slot route.
+
 | surface | status |
 | --- | --- |
 | `/chat/v1/chat/completions`, `/chat/v1/models`, `/chat/v1/{*path}` | **unchanged** (bound to the `default` profile) |
 | `/api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | **unchanged** (bound to the `default` profile) |
 | `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **new**: same routers, profile-scoped (3 profiles to start, list in `docs/kv-cache-profiles.md` §5) |
 | `/model <name>` and `/stop` prompt commands | **unchanged** |
+| **P5** `/chat…` + `/api/v1/…` (bare host) | **the CHAT route**: model = `/model` prefix else the tracked `chat_model_alias`; payload `model` **ignored**, then rewritten to the resolved alias; the only route that may change the chat model and the only one that scans `/model` (D44) |
+| **P5** `/slot-n/api/v1/{*path}` | **the API routes**: model = payload `model`, else the tracked chat alias (`info`-logged); unresolvable → `503`, never a fallback; `/model` never scanned; never writes the chat entry (D45). `GET /slot-n/api/v1/models` stays open (no apikey) |
+| **P5** `/default/…` | **`404`, no redirect** — `default` is an internal profile (`p0`), not a URL segment (D43) |
+| **P5** `/{profile}/chat`, `/{profile}/chat/`, `/{profile}/chat/{*path}` | **removed** — one UI document, on the chat route (D43) |
+| **P5** `/api/v2/{*path}` (and any other `vN`), `/{profile}/api/vN/…` | **`404` by absence**: the explicit `/api/v2` route is deleted, the root `fallback` answers and logs it; unknown suffixes *under* `v1` keep forwarding (D46) |
+| **P5** `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | **withdrawn** (D47) |
 | ctx-suffixed aliases (`-min … -max`, `-<digits>`) | **still accepted and still select the process ctx**, bounded by the agent's configured maximum |
 | `/v1/models` payload | **unchanged shape and content** |
 | `/api/{n_parallel}/…` | **removed** (never used; it mutated `--parallel`, i.e. it restarted the model) |
 | `/agent/{agent}/…` | **removed** (superseded by the profile paths) |
 | at most one language-model process | unchanged invariant, one slot (`--parallel 1`, `id_slot = 0`) |
+| **P5** `GET /api/v1/models`, `/v1/models` | payload shape and content unchanged; **not** filtered to the chat model |
+| **P5** "the running process never selects the model" | new invariant replacing the old `get_running_languagemodel_alias()` fallback in the request path (D44/D45) |
+
+Consequences of the P5 rows for clients (state them where a client will read them — README):
+the bare host answers with *the chat's* model regardless of what the request names, and a machine
+client that wants a specific model must use `/slot-n/api/v1/…`.
 
 Consequences for the implementation:
 

@@ -52,6 +52,10 @@ process at a time, no slots, no concurrency.
 
 ## 4. Routing
 
+> **Superseded in part by §21 (amendment A1, decided 2026-11-09, implementation pending):** `default`
+> stops being a URL segment, `/{profile}/chat…` disappears, and the bare host becomes the *chat*
+> route with a tracked chat model. The `/{P}/api/v1/…` half of this section stands unchanged.
+
 Per enabled profile `P`:
 
 ```
@@ -706,3 +710,90 @@ Manual end-to-end (documented in the plan, run once per phase 3): the swift15 sc
 * Compression or deduplication of blobs.
 * Per-profile quotas (global LRU by last use is enough).
 * Persisting the *draft/MTP* state separately — llama.cpp writes it inside the slot file already.
+
+## 21. Amendment A1 — the chat route and the tracked chat model
+
+**Status: agreed with the operator 2026-11-09 (D43-D50 in `docs/PLAN.md` §2). No code changed yet.**
+Implementation plan: `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md` (steps P5.0-P5.7, with the
+precondition probe and the open checks U1-U9).
+
+### 21.1 What this fixes
+
+`post_chat_completions_impl` resolves the model as `/model` prefix > payload `model` > **the alias
+the running process happens to carry** > `DEFAULT_CHAT_LLM`. The third term is a process property, so
+a request that names no model runs on whatever last loaded a model — which is precisely what happens
+when a browser chat (no slot part) is interleaved with an MCP tool's own completion on
+`/slot-1/api/v1/…` naming another model. The same resolved string also chooses the agent's
+**request defaults** (`chat_template_kwargs`, sampling) and the `(profile, config key)` whose dirty
+flag gets set, so one mis-resolution silently applies another agent's chat template *and* attributes
+profile `default`'s live context to the wrong blob (`p0__<other key>.slot`), losing the prefill even
+after the model is back. Evidence and the full chain: `docs/unreviewed-areas.md` §27a.
+
+### 21.2 The contract
+
+| | CHAT-ROUTE | API-ROUTE |
+| --- | --- | --- |
+| paths | `/chat`, `/chat/`, `/chat/{*path}`, `/api/v1/{*path}` | `/slot-n/api/v1/{*path}` |
+| profile | `Profile::default_profile()` (`p0`) — internal, **never a URL segment** | `slot-n` (`p1`…) |
+| model | `/model <alias>` in the last user text, else the tracked `chat_model_alias` | payload `model`, else the tracked `chat_model_alias` |
+| payload `model` | ignored, then **rewritten** to the resolved alias before forwarding | authoritative; unresolvable → `503`, never a fallback |
+| writes the tracked alias | yes (every successful request) | **never** |
+| `/stop` | yes, chat-route-only | no |
+| `GET …/models` | open | open (unchanged) |
+
+Resulting invariants: **the running process never selects the model** (the
+`get_running_languagemodel_alias()` fallback loses its last request-path caller), and **the chat
+model is the system-wide default** — every path resolves a model without knowing what is loaded, and
+only the chat route can move it. Invariant 2 of §3 ("a profile never changes which model is served")
+stays true: routing decides *which rule* picks the alias, never *which model*.
+
+### 21.3 Routing rules the amendment settles
+
+* **`v1` is the only defined version.** `/api/v2/{*path}` and any other `vN` answer `404` **by
+  absence** — the explicit `/api/v2` route is deleted and the root `fallback` answers and logs it.
+  An unknown *suffix under* `v1` keeps being forwarded (`api_fallback` → `forward_api_request`), so
+  the transparent pass-through that lets unknown upstream endpoints work survives. **The gate is the
+  version segment, not the suffix** — write this down or someone re-adds the v2 route.
+* **`404`, never `403`**, and all three 404 classes log distinctly while answering identically:
+  nothing claimed the path; the segment is a profile that does not route (unknown, disabled, or
+  `default`); an unexpected path under a live `v1` root, whose `warn` must name the profile.
+  A `403` would leak whether a name exists, which is what §4's exact-match, no-echo table and D28
+  exist to prevent.
+* **`/chat` → `/chat/` is `307`**, not the `308` that axum's `Redirect::permanent` returns (verified
+  in `axum-0.8.8/src/response/redirect.rs:54`; 308 is cacheable by default, exactly like 301) —
+  trailing-slash normalization must not be cached. **Landed 2026-11-09**, both sites, with the two
+  tests that pinned `PERMANENT_REDIRECT` moved to `TEMPORARY_REDIRECT` (D49).
+* `--kv-cache-profiles N` keeps counting **table entries** (entry 0 is the chat profile and is not
+  routable), so `3` routs `slot-1` and `slot-2` — today's set minus `default`.
+* The admin API is withdrawn (D47); the read side of what it was good for becomes `/model` with no
+  argument (D50) and, optionally, a read-only `GET /status`.
+
+### 21.4 Where the state lives
+
+`KvSlotState` gains `chat_model_alias: Option<String>` next to `current_profile` /
+`last_known_cfg` — the same place 3.1 put the KV identity state, because it is the same kind of
+fact: *which conversation the one slot belongs to*. Resolution and recording happen inside the D40
+activation lock, so the tracked alias and the served configuration cannot desynchronize; write only
+on a successful activation with a resolvable alias; on read, an alias that no longer resolves is
+dropped with a `warn` and falls back to `DEFAULT_CHAT_LLM` (otherwise a deleted agent pins every chat
+request to `503` with no way out). The port exposes two methods rather than one with a flag —
+`ensure_chat_model_is_served(command) -> String` and `ensure_api_model_is_served(profile, alias)` —
+so "an API route cannot move the chat model" is a property of the type, not of discipline.
+
+### 21.5 What it does *not* buy, and why it is still the right trade
+
+A model switch stays a stop + start. That is accepted: a switch **preserves** KV (3.2e measured a
+post-restore turn re-prefilling 135 of 2312 prompt tokens), while interleaving two conversations on
+the one slot **loses** it (E3: a full re-prefill, every turn, nothing to restore), so paying a reload
+to keep a prefix scales and paying re-prefills does not. When two models must alternate fast, the
+operator's lever is to point both at the same model for the duration — cheap, because profiles make
+same-model concurrency a save + restore with no reload. Two caveats: a model-switch
+save/restore *across a restart* has never been exercised live (step P5.0 is the probe), and
+alternating two very large models is the worst case for the unified pool (§22).
+
+### 21.6 Out of scope
+
+A per-**conversation** chat model (the chat model is one global value, and so is `p0`'s KV: two
+browser tabs already share the one slot — a second simultaneous chat is a chat-identity feature, not
+a URL profile); real slots / `--parallel > 1`; stream-key isolation (§16b, still an open decision);
+`/model` inside a multimodal content array (not detected today — documented, not fixed).

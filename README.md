@@ -54,7 +54,8 @@ client
 gw-server::application::openairouter
   ├─ resolve profile ................... `/{profile}/…` → Profile, unknown → 404
   ├─ normalize payload ................. inject `model` when missing, drop `max_tokens:-1`
-  ├─ resolve target .................... `/model …` command > payload `model`
+  ├─ resolve target .................... `/model …` command > payload `model`   (P5: splits by route
+  │                                   class — see "The two route classes" below)
   ├─ apply request defaults ............ sampling / chat_template_kwargs / reasoning_effort
   ├─ ensure the target is served ....... DefaultModelsService (see below)
   └─ forward ........................... infrastructure::localllamacppclient
@@ -150,15 +151,47 @@ between `…-iq4-xs` and `…-iq4-xs-max` when both mean 262144, costs nothing.
 The chat UI's API is **frozen**: routes, payloads and alias names must keep working.
 Agents are added beside it, never instead of it.
 
+> **Decided 2026-11-09, not implemented yet (D43-D50, `docs/PLAN.md` §2; design
+> `docs/kv-cache-profiles.md` §21).** The table below describes **what runs today**. The target
+> surface — the two route classes, the server-side chat model, the withdrawn admin API — is in the
+> next subsection, and it **deliberately** breaks OpenAI conformance on the bare host: there, `model`
+> is ignored. Steps: `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
+
 | surface | status |
 | --- | --- |
 | `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | unchanged, profile `default` |
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
-| `/model <name>` and `/stop` prompt commands | `/stop` **saves the current context before stopping** (3.5, design §14) and stops **both** backends (D42) — the embeddings backend restarts lazily on the next embeddings request |
+| `/model <name>` and `/stop` prompt commands | `/stop` **saves the current context before stopping** (3.5, design §14) and stops **both** backends (D42) — the embeddings backend restarts lazily on the next embeddings request. **P5 (decided):** both commands are honoured on the **chat route only**, `/stop` additionally stops the stable-diffusion work, and `/model` with no argument answers locally with the current state (D48/D50) |
 | `/{profile}/chat/…`, `/{profile}/api/v1/{*path}` | **live** (P1.4 1.4): the same routers, scoped to a profile; unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Since P2.1 only the **enabled** subset routes (`--kv-cache-profiles`, default 3 → `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
-| `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps) |
+| `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps). **P5 (decided): withdrawn** — deleted outright, to be reworked or eliminated (D47) |
+
+### The two route classes (decided 2026-11-09, not implemented)
+
+| | **chat route** | **API route** |
+| --- | --- | --- |
+| url | `<host>/chat…` and `<host>/api/v1/…` | `<host>/slot-n/api/v1/…` |
+| KV profile | `default` (`p0`) — an internal name, **never a URL segment**: `/default/…` is a plain `404`, no redirect | `slot-n` (`p1`…) |
+| which model answers | a `/model <alias>` prefix in the last user message, else the **tracked chat model** | the payload's `model`; **no `model` field → the tracked chat model** (logged); a `model` that does not resolve → `503`, never a fallback |
+| the payload's `model` | **ignored**, then rewritten to the alias actually served | authoritative |
+| changes the tracked chat model | yes — this is the only way (`/model` is not even scanned elsewhere) | never (read-only) |
+| `/stop` | yes | no |
+
+Why: a completion request that names no model currently falls back to **whatever the single process
+happens to serve**, so a browser chat interleaved with an MCP tool that asks for another model on
+`/slot-1/…` silently keeps talking to the tool's model — and, because the same resolved name also
+picks the agent's `chat-template-kwargs`/sampling and the `(profile, config key)` the KV dirty flag is
+recorded under, it applies the wrong chat template and attributes `p0`'s context to the wrong blob.
+After the change **the running process never selects the model**, and the chat's model is the
+system-wide default. Consequences to know: `GET …/models` stays open and unfiltered; the chat UI's
+model selector becomes cosmetic on the chat route (`/model` is the lever, `/model` bare is the
+readout); a machine client that needs a specific model belongs on a slot route; `v1` is the only
+defined API version, so `/api/v2/…` answers `404` **because nothing claims it** (never `403`), while
+unknown suffixes *under* `v1` keep being forwarded. **One part already landed (2026-11-09):** `/chat`
+→ `/chat/` and `/{profile}/chat` → `/{profile}/chat/` answer **307** now, not axum's
+`Redirect::permanent` — which is **308 Permanent Redirect**, cacheable by browsers exactly like 301, so
+a trailing-slash normalization would otherwise outlive the code that issued it (D49).
 
 Each profile has its own persisted KV cache: switching profile restores that profile's context,
 switching model keeps one blob per `(profile, model configuration)`. Design:
@@ -382,7 +415,10 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    profile prefixes sharing one conversation id are not isolated. Phase 4 did not touch it —
    it is an open decision, ask before fixing ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md)
    §16b, [`AGENTS.md`](AGENTS.md) §5).
-6. The admin API can start a backend with arbitrary arguments, bypassing the agent policy.
+6. The admin API can start a backend with arbitrary arguments, bypassing the agent policy, the
+   activation lock and (from P5) the tracked chat model. **Withdrawn by decision D47 (2026-11-09)** —
+   step P5.5 deletes it; until then it remains live and remains the one way to make `current_profile`
+   lie.
 
 ## License
 

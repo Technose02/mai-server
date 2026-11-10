@@ -177,6 +177,26 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
+* **P5 is the open phase: the chat route and the tracked chat model** (operator decisions D43-D50 in
+  `docs/PLAN.md` §2, 2026-11-09; design amendment `docs/kv-cache-profiles.md` §21; implementation plan
+  `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`). The bare host is the **chat route** (`/chat`,
+  `/api/v1/…`), `/slot-n/api/v1/…` are the **API routes**; `default` stops being a URL segment (plain
+  `404`, no redirect) and `/{profile}/chat…` disappears; the chat's model is **tracked server-side**
+  (`KvSlotState.chat_model_alias`) so the running process stops being the thing that selects a model
+  (D44/D45 — the bug was `get_running_languagemodel_alias()` as the model-less fallback, which also
+  picked the agent's request defaults and the `(profile, config key)` of the dirty flag: see
+  `unreviewed-areas.md` §27a); `v1` is the only defined API version and an undefined one 404s **by
+  absence** (D46); the admin API is withdrawn (D47); `/stop` becomes a chat-route-only "go idle"
+  (D48). **Only the redirect half has landed** (D49: `307` — axum's `Redirect::permanent` is **308**,
+  cacheable, both sites changed, the two tests that pinned `PERMANENT_REDIRECT` moved).
+  **Next is P5.0**, the precondition probe: a model-switch save/restore *across a restart* has never
+  been run live (`unreviewed-areas.md` §27e), and the phase's whole "pay a switch instead of losing a
+  prefix" argument rests on it. Do not implement P5.2 before it passes.
+* **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
+  large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
+  the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them
+  changed the plan (`unreviewed-areas.md` §27c/§27d, `PLAN.md` D49).
+
 * The persistence trigger is wired in the code (3.2a-d) and **verified live 2026-10-31**
   (3.2e closeout: the manual swift15 scenario ran on the spare backend ports — profile-only
   switch saved `p0__<key>.slot` with no restart, the switch back saved `p2__<key>.slot` and

@@ -1033,6 +1033,125 @@ which is deliberately not added (§8 keeps the length as the cheap 99 % of the c
 
 ---
 
+## 27. The request-path model resolution and the route surface (2026-11-09)
+
+**Method caveat, and it applies to all of §27:** these were read off the source in small chunks, not
+run. In that session the context-mode hooks failed `NODE_TOO_OLD` (Node 22.23.2 vs the ≥ 24.15.0 they
+need), which replaced `bash`, `ctx_execute` and large `read` results with boilerplate — so there are
+no greps behind the "only caller" style claims and nothing here was compiled. Each item named what to
+check; the checklist is U1-U9 in `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
+
+**Closed later the same day**, with Node 24.22.2: U1-U9 ran (answers in §5 of the task file), the gate
+set ran green, and one item here was itself corrected — the redirect is `308` (axum's
+`Redirect::permanent`), not `301`, and it **landed** as `307`. **Decided as part of P5**
+(`docs/kv-cache-profiles.md` §21, `docs/PLAN.md` D43-D50); apart from that redirect, **no code
+changed yet**. Verified since: `get_running_languagemodel_alias` really does have exactly one
+request-path caller (`openairouter.rs:514`).
+
+### 27a. Model resolution reads the process, not the conversation — and three things hinge on it
+
+`openairouter.rs::post_chat_completions_impl` builds
+`default_model_alias = get_running_languagemodel_alias().await.unwrap_or(default)`, uses it to
+normalize the payload, and falls back to it when the request names no model. `get_running_
+languagemodel_alias()` returns the alias of the **running** `LlamaCppConfigArgs` — the alias that
+first started that process. So a model-less request runs on whatever last loaded a model, which is
+what the operator hit: a browser chat (bare route) interleaved with an MCP tool's own completion on
+`/slot-1/api/v1/…` naming another model keeps talking to the tool's model afterwards.
+
+The one resolved string drives three things, which is why the blast radius is bigger than "wrong
+name":
+
+1. **the process** — `ensure_requested_languagemodel_is_served(profile, requested_model)`;
+2. **the request defaults** — `get_request_defaults(&requested_model)` → `apply_request_defaults`
+   (sampling, `chat_template_kwargs`, `reasoning_effort`). Two aliases can share one `group_key()`
+   while belonging to **different agent files**, so the fallback can select another agent's chat
+   template for a conversation the user never pointed at it;
+3. **the KV attribution** — `mark_dirty(profile, &config_key)` for the resolved configuration, so a
+   mis-resolved turn marks `p0__<other key>` dirty and the conversation's real `p0__<key>` ages out.
+
+Check: U1 (is `post_chat_completions_impl` really the only request-path caller of
+`get_running_languagemodel_alias`?), U8 (does llama.cpp reject a `model` name it does not serve, i.e.
+does the planned forced rewrite of `payload["model"]` change any backend behaviour?).
+
+### 27b. The `/model` prefix is scanned on every route and mutates the request body
+
+`extract_model_override_from_last_user_text_in_chat_completions_request` runs in the shared
+completion path, so a **tool or API payload** whose last user text starts with `/model ` re-targets
+the one process *and* has its message content rewritten (`process_last_user_prompt_in_completions`
+writes the stripped text back). In agentic traffic this is reachable by accident — a document about
+this gateway, a prompt quoting `/model`, a replayed history. Also noted: the helper only reads
+**string** content, so `/model` inside a multimodal content array is silently *not* a command.
+Fixed by D44/D45 (chat route only). Check: none needed beyond the tests in P5.2.
+
+### 27c. The route surface has three kinds of 404 and two of them are silent; `api/v1` beyond
+`chat/completions` and `embeddings` resolves no model at all
+
+* `.route("/api/v2/{*path}", any(|| … NOT_FOUND))` is an **explicit** 404 for a version that nothing
+  claims — the root `.fallback(unmatched_route)` would answer the same `404` *and log it*. The
+  explicit route therefore hides the mistyped-version case, which is the one worth seeing.
+* `profile_api_dispatch` answers `404` for a non-routable first segment (unknown name, disabled
+  profile per D28, and — from P5 — `default`) **without any log line**: the wildcard route claimed
+  the path, so `unmatched_route` never runs. After P5.1 the `/default/…` typo becomes exactly this
+  silent case.
+* `api_fallback_impl`'s `warn!("unexpected {method}-request to {api_path}")` **loses the profile**,
+  because the profile dispatcher passes only the tail.
+* `/api/v1/{*path}` (e.g. `/api/v1/completions`) forwards without touching model resolution: no
+  `/model`, no `ensure_*`, no `apply_request_defaults`. Whatever is loaded answers. That is the
+  deliberate transparent pass-through (`/props`, `/tools`, `/cors-proxy` depend on it) — but it means
+  a tool using a non-`chat/completions` endpoint is outside every rule in this file.
+
+Settled by D46 (the gate is the **version segment**, not the suffix; `404` never `403`; all three
+classes log distinctly; the fallback line names the profile).
+**U7 answered:** two tests assert it — `profile_api_models_are_open_and_answered_by_the_gateway`
+(`chat_ui_integration.rs:787`) and `stateless_routes_are_unaffected_and_the_removed_agent_surface_stays_gone`
+(`:997`) both expect `/default/api/v1/models` → `200`. They are the pinned evidence for exactly what
+D43 removes, so P5.1 moves those entries to the `404` list rather than deleting a test.
+
+### 27d. `/stop` does not stop stable diffusion, and the KV identity state survives the stop
+
+Reading the `/stop` branch: `save_current_before_stop()` (3.5) → stop the LLM manager → stop the
+embeddings manager (D42) → the synthetic SSE reply. `stable_diffusion_service().abort_all()` is
+further down the **normal completion path**, not in the `/stop` branch — so `/stop` leaves an
+`sd-cli` job running. The operator's intent (recorded as D48) is "make the server idle": every
+`llama-server` **and** the SD work, with everything coming back lazily from ordinary requests.
+Separately: after a stop, `KvSlotState.current_profile` still names a profile whose slot no longer
+exists, and `last_known_cfg` is untouched — the state asserts a live context that is gone. Behaviour
+is not obviously wrong (the next request takes the `Stopped` branch and re-activates), but the
+state is dishonest, and honesty is what the 3.1 state is for.
+**U4 answered:** `abort_all()` → `DefaultStableDiffusionService::abort_all` → the adapter's
+`config.stop()` → `StableDiffusionCppConfig::stop` (`inference-backends/src/stablediffusioncpp/
+stablediffusionconfig.rs:580`) takes the kill sender, sends, and **awaits** `killed_receiver` — it
+kills the child and waits for it, it does not merely cancel. So D48's SD half is **one awaited call**
+in the `/stop` branch, no extra machinery.
+
+### 27e. A model-switch save/restore **across a restart** has never been exercised live
+
+3.2e's live run (2026-10-31) was a **profile-only** switch on one model: `save p0` → `restore p0`, no
+restart (`docs/unreviewed-areas.md` §19c). The path P5 leans on is different: `save p0 (config A)` →
+**stop A** → start B → … → **stop A again** → restore `p0__<keyA>` into a freshly loaded process. The
+manifest allows it (same build, same config key, same model file) and the §9 case table implements
+it, but no run has ever shown that the restored context is *usable* after the reload. This is the
+precondition for the whole "pay a switch instead of losing a prefix" argument (135 of 2312 tokens
+re-prefilled, §19c) — step **P5.0** runs it on two small models, spare ports 11999/11998, same build
+as production, and records the outcome here. Related: alternating two very large models is the worst
+case for the unified pool (§22).
+
+### 27f. The admin API is the one way to make the KV state lie
+
+`PUT /admin/llamacpp/llm` takes a full `LlamaCppRunConfigDto` and calls
+`languagemodelmanager_service().start_llamacpp_process(..)` directly — no agent policy, no
+`activation_lock` (D40), no §9 case table, no save of the outgoing profile, and (from P5) no respect
+for the tracked chat model. README already lists it as a known gap; P5 **withdraws** it (D47) instead
+of hardening it, because the operator's actual levers are the harness settings (agentic) and `/model`
+(chat), and its read side is replaced by `/model` with no argument (D50).
+**U3 answered:** four sites — the router (`application/modelmanagerrouter.rs:34,40`), its mount
+(`main.rs:830` via `application/mod.rs:19`), an example that exercises it
+(`gw-server/examples/start_model_via_admin_api.rs`, deleted together with the router), and the
+operator's own `gw-server/http/curl.sh:7` (`ENDPOINT_URL=…/admin/llamacpp`) — ask before editing an
+operator script; leaving it pointing at a removed route is a 404 in a file only they run.
+
+---
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the
@@ -1040,6 +1159,10 @@ which is deliberately not added (§8 keeps the length as the cheap 99 % of the c
 * Sampling, `chat_template_kwargs` and `reasoning_effort` stay out of the process identity.
 * `reasoning` and `reasoning_budget` stay **in** it — llama.cpp only accepts them as process
   flags.
-* The frozen chat-UI surface: routes, alias names, `/v1/models` payload.
+* The frozen chat-UI surface: routes, alias names, `/v1/models` payload. *(Amended by D43: the
+  surface is what the operator chose, not what an OpenAI client expects — `/default/…` and
+  `/{profile}/chat…` go away and the bare host ignores the payload's `model`. The freeze now means
+  "the UI keeps working and alias names keep resolving", not "every route behaves as an OpenAI
+  server would" — see `docs/PLAN.md` §3.1 and `docs/kv-cache-profiles.md` §21.)*
 * `ensure_any` not overriding a starting backend.
 * No wall-clock timeout on model loading.
