@@ -199,16 +199,25 @@ unless the step is about loading a model on purpose.
   picked the agent's request defaults and the `(profile, config key)` of the dirty flag: see
   `unreviewed-areas.md` §27a); `v1` is the only defined API version and an undefined one 404s **by
   absence** (D46); the admin API is withdrawn (D47); `/stop` becomes a chat-route-only "go idle"
-  (D48). **Only the redirect half has landed** (D49: `307` — axum's `Redirect::permanent` is **308**,
-  cacheable, both sites changed, the two tests that pinned `PERMANENT_REDIRECT` moved).
+  (D48). **The routing half has landed** (P5.1a + **P5.1b**, 2026-11-12): `Profile::is_routable()` is
+  `index > 0`, so `default` has no URL and `/default/…` is a bare `404`; the explicit `/api/v2` route is
+  deleted (404 by absence, through the logging root `fallback`); `/{profile}/chat…` and its three handlers
+  are gone; the three 404 classes each log their own line and the client still sees a bare 404 with
+  nothing echoed. D49: `/chat` → `/chat/` is `307` — axum's `Redirect::permanent` is **308**, cacheable
+  (the `/{profile}/chat` half of that went away with the route in P5.1b).
   **P5.0 ran and passed** (2026-11-11, `unreviewed-areas.md` §28): a model-switch save/restore **across
   a restart** works — the blob written before the stop was restored into a reloaded process and the
   next prompt re-prefilled **24 of 710 tokens** (96.6 % of the prefix skipped). The phase's "pay a
   switch instead of losing a prefix" premise is therefore verified, and P5.2 may be built.
-  **Next is P5.1b** (routing only): `default` stops being a URL segment, `/api/v2` 404s by absence,
-  `/{profile}/chat…` is deleted, and all three 404 classes log distinctly.
+  **Next is P5.2** (the core): `KvSlotState.chat_model_alias`, the two port methods
+  (`ensure_chat_model_is_served` / `ensure_api_model_is_served`), the chat/API split of
+  `post_chat_completions_impl`, the `payload["model"]` rewrite, `get_running_languagemodel_alias()` off
+  the request path. **P5.1b also changed a fact to keep in mind:** `--kv-cache-profiles N` counts *table
+  entries* and entry 0 is not a URL, so `3` routes `slot-1` and `slot-2` only.
   **P6 (SD pool borrow, D51)** is decided and independent: P6.1 (the pre-stop save + honest KV state +
-  stop the embeddings backend + take the D40 lock) fixes a live data-loss bug and does not wait for P5.2.
+  stop the embeddings backend + take the D40 lock) fixes a live data-loss bug and does not wait for P5.2
+  — but it needs one operator decision first, because the D40 guard cannot span the render
+  (`process_prompt` returns `Sse::new(stream)`; §29b/§29d).
 * **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

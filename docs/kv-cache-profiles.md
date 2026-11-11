@@ -52,15 +52,16 @@ process at a time, no slots, no concurrency.
 
 ## 4. Routing
 
-> **Superseded in part by §21 (amendment A1, decided 2026-11-09, implementation pending):** `default`
-> stops being a URL segment, `/{profile}/chat…` disappears, and the bare host becomes the *chat*
-> route with a tracked chat model. The `/{P}/api/v1/…` half of this section stands unchanged.
+> **Superseded in part by §21 (amendment A1, decided 2026-11-09).** The **routing half landed
+> 2026-11-12 (P5.1b)**: `default` is not a URL segment, `/{profile}/chat…` is deleted, and a wrong API
+> version 404s by absence. The **model half is pending** (P5.2): the bare host is the *chat* route and
+> carries a tracked chat model. The `/{P}/api/v1/…` half of this section stands unchanged.
 
-Per enabled profile `P`:
+Per enabled profile `P` — **one route**, since P5.1b:
 
 ```
-/{P}/chat/{*path}        → the existing chat-ui router, with profile = P
 /{P}/api/v1/{*path}      → the existing OpenAI router, with profile = P
+/{P}/chat/{*path}        → REMOVED (D43): one UI document, on the chat route
 ```
 
 Unchanged and still working (mapped to `Profile::Default`):
@@ -83,8 +84,19 @@ router = router.merge(profile_router(Profile::Default, ctx));   // stateless leg
 
 *As implemented (P1.4 step 1.4)*, one wildcard-free `{profile}` segment with dispatchers instead of
 nested routers, which is the smaller diff: `/{profile}/chat`, `/{profile}/chat/`,
-`/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}`. `/{profile}/chat` redirects to
-`/{profile}/chat/` for the same document-relative reason as `/chat`. The stream-registry key (§4
+`/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}`. `/{profile}/chat` redirected to
+`/{profile}/chat/` for the same document-relative reason as `/chat`.
+
+*As of P5.1b (2026-11-12)* the first three of those are **deleted** — `profile_chat_redirect`,
+`profile_chat_document` and `profile_chat_dispatch` are gone and `/{profile}/api/v1/{*path}` is the only
+profile route. Routing is now `Profile::is_routable()` (`index > 0`): entry 0 is the chat profile, which
+has no URL, so `from_url_segment_enabled` never returns it and `/default/…` is a `404` like an unknown
+name — while `from_url_segment("default")` and `default_profile()` still resolve it, because it is still
+the KV identity `p0` that the bare host persists to. `--kv-cache-profiles N` still enables the **first N
+table entries** (so `3` → `default`, `slot-1`, `slot-2`, routing two); counting routable segments would
+silently make `slot-3` routable at today's default. The three 404 classes — no route claims the path, a
+profile name that does not route, an unexpected path under a live `v1` root — each get their own `warn`
+line and the same bare `404` to the client (D46). The stream-registry key (§4
 last bullet) is still open — see `docs/unreviewed-areas.md` §16. The unmatched-root `warn` shipped in
 step 1.5: a path no route claims is answered `404` *and* logged at `warn`.
 
@@ -713,9 +725,12 @@ Manual end-to-end (documented in the plan, run once per phase 3): the swift15 sc
 
 ## 21. Amendment A1 — the chat route and the tracked chat model
 
-**Status: agreed with the operator 2026-11-09 (D43-D50 in `docs/PLAN.md` §2). No code changed yet.**
-Implementation plan: `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md` (steps P5.0-P5.7, with the
-precondition probe and the open checks U1-U9).
+**Status: agreed with the operator 2026-11-09 (D43-D50 in `docs/PLAN.md` §2).** **Landed:** the
+precondition probe **P5.0** (measured PASS, 2026-11-11, `docs/unreviewed-areas.md` §28), **P5.1a** (the
+307) and **P5.1b** (2026-11-12: everything in §21.3 except the withdrawn admin API). **Pending:** the
+model half — §21.2's model rows and §21.4 (P5.2), then P5.3-P5.5. Implementation plan:
+`agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md` (steps P5.0-P5.7, with the precondition probe and the
+open checks U1-U9).
 
 ### 21.1 What this fixes
 
@@ -733,7 +748,7 @@ after the model is back. Evidence and the full chain: `docs/unreviewed-areas.md`
 
 | | CHAT-ROUTE | API-ROUTE |
 | --- | --- | --- |
-| paths | `/chat`, `/chat/`, `/chat/{*path}`, `/api/v1/{*path}` | `/slot-n/api/v1/{*path}` |
+| paths | `/chat`, `/chat/`, `/chat/{*path}`, `/api/v1/{*path}` — **live since P5.1b** | `/slot-n/api/v1/{*path}` — **live since P5.1b** (it is the only profile route left) |
 | profile | `Profile::default_profile()` (`p0`) — internal, **never a URL segment** | `slot-n` (`p1`…) |
 | model | `/model <alias>` in the last user text, else the tracked `chat_model_alias` | payload `model`, else the tracked `chat_model_alias` |
 | payload `model` | ignored, then **rewritten** to the resolved alias before forwarding | authoritative; unresolvable → `503`, never a fallback |
@@ -749,14 +764,16 @@ stays true: routing decides *which rule* picks the alias, never *which model*.
 
 ### 21.3 Routing rules the amendment settles
 
-* **`v1` is the only defined version.** `/api/v2/{*path}` and any other `vN` answer `404` **by
-  absence** — the explicit `/api/v2` route is deleted and the root `fallback` answers and logs it.
+* **`v1` is the only defined version.** *(live, P5.1b)* `/api/v2/{*path}` and any other `vN` answer `404`
+  **by absence** — the explicit `/api/v2` route is deleted and the root `fallback` answers and logs it.
   An unknown *suffix under* `v1` keeps being forwarded (`api_fallback` → `forward_api_request`), so
   the transparent pass-through that lets unknown upstream endpoints work survives. **The gate is the
   version segment, not the suffix** — write this down or someone re-adds the v2 route.
-* **`404`, never `403`**, and all three 404 classes log distinctly while answering identically:
-  nothing claimed the path; the segment is a profile that does not route (unknown, disabled, or
-  `default`); an unexpected path under a live `v1` root, whose `warn` must name the profile.
+* **`404`, never `403`** *(live, P5.1b)*, and all three 404 classes log distinctly while answering
+  identically: nothing claimed the path (`unmatched_route`); the segment is a profile that does not
+  route — unknown, disabled, or `default` (a `warn` in `profile_api_dispatch`, the only thing that
+  separates this class since the wildcard claims the path); an unexpected path under a live `v1` root,
+  whose `warn` names the profile (`api_fallback_impl` takes `Option<Profile>` for exactly this).
   A `403` would leak whether a name exists, which is what §4's exact-match, no-echo table and D28
   exist to prevent.
 * **`/chat` → `/chat/` is `307`**, not the `308` that axum's `Redirect::permanent` returns (verified
@@ -764,7 +781,9 @@ stays true: routing decides *which rule* picks the alias, never *which model*.
   trailing-slash normalization must not be cached. **Landed 2026-11-09**, both sites, with the two
   tests that pinned `PERMANENT_REDIRECT` moved to `TEMPORARY_REDIRECT` (D49).
 * `--kv-cache-profiles N` keeps counting **table entries** (entry 0 is the chat profile and is not
-  routable), so `3` routs `slot-1` and `slot-2` — today's set minus `default`.
+  routable — `Profile::is_routable()`), so `3` routs `slot-1` and `slot-2` — today's set minus
+  `default`. *(live, P5.1b; the wording is aligned in `profile.rs`, `model.rs`, the startup line and
+  README — U9's four places.)*
 * The admin API is withdrawn (D47); the read side of what it was good for becomes `/model` with no
   argument (D50) and, optionally, a read-only `GET /status`.
 

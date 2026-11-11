@@ -325,10 +325,28 @@ DONE P5.0  **the precondition probe, measured PASS** (2026-11-11, no code change
           agents and costs ~90 s of D20 retries per request; `usage.timings` no longer arrives through the
           gateway, so re-prefill counts come from the log, not the response — all in
           `docs/unreviewed-areas.md` §28/§27e.
-NEXT      **P5.1b** — routing only: `default` stops being a URL segment, `/api/v2` 404s **by absence**,
-          `/{profile}/chat…` deleted, and all three 404 classes log distinctly (the admin API is its own
-          step, P5.5). Phase 4 stays complete and its planned reviews stay closed (3.1/3.2/3.3/3.6);
-          nothing from them is re-opened by P5.
+DONE P5.1b the routing half of the contract (D43, D46), 2026-11-12: `Profile::is_routable()` says entry 0
+          (the chat profile) has no URL, so `/default/…` is a plain 404 while `from_url_segment("default")`
+          still resolves it; the explicit `/api/v2/{*path}` 404 route is deleted so a wrong version 404s
+          **by absence** through the root fallback (and is logged); `/{profile}/chat`, `/{profile}/chat/`
+          and `/{profile}/chat/{*path}` plus their three handlers are gone — one UI document, at `/chat/`;
+          and the three 404 classes log distinctly while the client still gets the same bare 404 with
+          nothing echoed (D13). The flag keeps counting **table entries** — `--kv-cache-profiles 3` enables
+          `default`+`slot-1`+`slot-2` and **routes** two — now worded the same way in `profile.rs`,
+          `model.rs`, the startup line (`profiles=3 table entries, routed: slot-1, slot-2`) and README
+          (U9, four places). Gates: `cargo check` clean · workspace `--lib` green · 13 bin · **31**
+          integration (two tests pinned routes this step deletes — the `/default/api/v1/models` → `200`
+          assertions moved to the 404 side in all three tests that had them, beyond the two U7 named;
+          one new test pins the removed shapes and the class-2/class-3 log lines).
+NEXT      **P5.2** — the tracked chat model (D44/D45): `KvSlotState.chat_model_alias`, the two port methods
+          (`ensure_chat_model_is_served` / `ensure_api_model_is_served`, so an API route structurally cannot
+          write the chat entry), the chat/API split of `post_chat_completions_impl`, the
+          `payload["model"] = served` rewrite, and `get_running_languagemodel_alias()` off the request path.
+          P5.0 proved its precondition (§28). **P6.1** (D51, the SD pool borrow) stays independent of it and
+          fixes live data loss — but it needs one operator decision first: the D40 guard cannot span the
+          render, because `process_prompt` returns `Sse::new(stream)` and the `sd-cli` child is driven by the
+          response body afterwards (unreviewed-areas §29b/§29d). Phase 4 stays complete and its planned
+          reviews stay closed (3.1/3.2/3.3/3.6); nothing from them is re-opened by P5.
 DECIDED P6  **SD borrows the pool** (D51, 2026-11-11): save → stop LLM **and embeddings** → render →
           *lazy* restore, all of it under the D40 activation lock, on the chat path. **Live data loss today**
           (KV-LOSS-FINDINGS C3, `docs/unreviewed-areas.md` §29): an SD request stops the LLM and writes no
@@ -462,23 +480,27 @@ additional `/agent/{agent}/v1/…` routes; **every existing route keeps its curr
 
 ### 3.1 API compatibility contract
 
-> **Amended 2026-11-09 by D43-D50** (the chat-route contract), implementation pending — steps P5.1/P5.2
-> in `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`, design `docs/kv-cache-profiles.md` §21. The
-> rows marked **P5** below are the *decided target*, not today's behaviour; everything else is as
-> shipped. Note that the P5 rows **deliberately break OpenAI conformance on the bare host**: `model`
-> is ignored there (D44) and a client that needs model control addresses a slot route.
+> **Amended 2026-11-09 by D43-D50** (the chat-route contract). **The routing half is live** — P5.1a
+> (the 307, 2026-11-09) and **P5.1b** (2026-11-12: `/{profile}/chat…` deleted, `/default/…` and
+> `/api/v2/…` `404`, the three `404` classes logged distinctly) — the **model half is pending** (P5.2,
+> with P5.3-P5.5 behind it). Rows marked **live P5.1b** are behaviour; rows marked **P5** are still the
+> *decided target*, not today's behaviour; everything else is as shipped. Steps:
+> `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`, design `docs/kv-cache-profiles.md` §21. Note that
+> the P5 rows **deliberately break OpenAI conformance on the bare host**: `model` is ignored there
+> (D44) and a client that needs model control addresses a slot route.
 
 | surface | status |
 | --- | --- |
 | `/chat/v1/chat/completions`, `/chat/v1/models`, `/chat/v1/{*path}` | **unchanged** (bound to the `default` profile) |
 | `/api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | **unchanged** (bound to the `default` profile) |
-| `/{profile}/chat/{*path}`, `/{profile}/api/v1/{*path}` | **new**: same routers, profile-scoped (3 profiles to start, list in `docs/kv-cache-profiles.md` §5) |
+| `/{profile}/api/v1/{*path}` | **new**: same routers, profile-scoped (3 profiles to start, list in `docs/kv-cache-profiles.md` §5). Its `/{profile}/chat/{*path}` sibling was removed by P5.1b — see the row below |
 | `/model <name>` and `/stop` prompt commands | **unchanged** |
 | **P5** `/chat…` + `/api/v1/…` (bare host) | **the CHAT route**: model = `/model` prefix else the tracked `chat_model_alias`; payload `model` **ignored**, then rewritten to the resolved alias; the only route that may change the chat model and the only one that scans `/model` (D44) |
 | **P5** `/slot-n/api/v1/{*path}` | **the API routes**: model = payload `model`, else the tracked chat alias (`info`-logged); unresolvable → `503`, never a fallback; `/model` never scanned; never writes the chat entry (D45). `GET /slot-n/api/v1/models` stays open (no apikey) |
-| **P5** `/default/…` | **`404`, no redirect** — `default` is an internal profile (`p0`), not a URL segment (D43) |
-| **P5** `/{profile}/chat`, `/{profile}/chat/`, `/{profile}/chat/{*path}` | **removed** — one UI document, on the chat route (D43) |
-| **P5** `/api/v2/{*path}` (and any other `vN`), `/{profile}/api/vN/…` | **`404` by absence**: the explicit `/api/v2` route is deleted, the root `fallback` answers and logs it; unknown suffixes *under* `v1` keep forwarding (D46) |
+| **live P5.1b** `/default/…` | **`404`, no redirect** — `default` is an internal profile (`p0`), not a URL segment: `Profile::is_routable()` is false for entry 0, while `from_url_segment("default")` still resolves it (D43) |
+| **live P5.1b** `/{profile}/chat`, `/{profile}/chat/`, `/{profile}/chat/{*path}` | **removed** — one UI document, on the chat route (D43). The D49 redirect that served this shape went with the route |
+| **live P5.1b** `/api/v2/{*path}` (and any other `vN`), `/{profile}/api/vN/…` | **`404` by absence**: the explicit `/api/v2` route is deleted, the root `fallback` answers and logs it; unknown suffixes *under* `v1` keep forwarding (D46) |
+| **live P5.1b** the three `404` classes | the client always gets the same bare `404`, **nothing echoed** (D13); the log tells them apart: (1) no route claims the path — `unmatched GET /api/v2/models -> 404`; (2) a first segment that is a profile name but does not route (unknown, disabled per D28, or `default`) — `profile segment 'default' does not route … -> 404`; (3) an unexpected path under a live `v1` root, forwarded, with the profile in the line — `unexpected POST-request to /slot-1/api/v1/tokenize` (D46) |
 | **P5** `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | **withdrawn** (D47) |
 | ctx-suffixed aliases (`-min … -max`, `-<digits>`) | **still accepted and still select the process ctx**, bounded by the agent's configured maximum |
 | `/v1/models` payload | **unchanged shape and content** |

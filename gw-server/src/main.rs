@@ -265,9 +265,19 @@ impl Default for KvCacheConfig {
 /// builds them): the location in this line is the **store's verdict** about that path — the
 /// canonical directory it owns, the path it was refused, or `disabled`.
 fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) -> String {
-    let enabled: Vec<&str> = Profile::enabled(kv_cache.profiles)
+    let enabled: Vec<Profile> = Profile::enabled(kv_cache.profiles).collect();
+    // entry 0 is the chat profile and has no url (D43): the line says which segments a request can
+    // actually put in a path, and keeps the flag's own number as what it is - table entries.
+    let routed: Vec<&str> = enabled
+        .iter()
+        .filter(|profile| profile.is_routable())
         .map(|profile| profile.url_name())
         .collect();
+    let routed = if routed.is_empty() {
+        "none".to_owned()
+    } else {
+        routed.join(", ")
+    };
     let location = match store {
         // the canonical path of the directory this run owns, not the string that was typed
         KvCacheStoreStatus::Ready(open) => format!("'{}'", open.dir().display()),
@@ -285,8 +295,11 @@ fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus)
         None => format!("{} GiB", kv_cache.max_gb),
     };
     let mut summary = format!(
-        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, profiles={} enabled ({})",
-        kv_cache.max_age_days, kv_cache.min_tokens, enabled.len(), enabled.join(", ")
+        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, profiles={} table entries, routed: {}",
+        kv_cache.max_age_days,
+        kv_cache.min_tokens,
+        enabled.len(),
+        routed
     );
     if enabled.len() != kv_cache.profiles {
         summary.push_str(&format!(
@@ -1358,7 +1371,7 @@ mod kv_flag_tests {
         assert!(budget.contains(" GiB available, "), "{budget}");
         assert!(budget.contains(" GiB reserve)"), "{budget}");
         assert!(
-            budget.contains(", max-age=6 days (from last use), min-tokens=2048, profiles=3 enabled (default, slot-1, slot-2)"),
+            budget.contains(", max-age=6 days (from last use), min-tokens=2048, profiles=3 table entries, routed: slot-1, slot-2"),
             "{budget}"
         );
         drop(store);
@@ -1391,7 +1404,7 @@ mod kv_flag_tests {
         let line = kv_cache_policy_summary(&policy(None, 1), &KvCacheStoreStatus::NotConfigured);
         assert_eq!(
             line,
-            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, profiles=1 enabled (default)"
+            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, profiles=1 table entries, routed: none"
         );
     }
 
@@ -1399,7 +1412,10 @@ mod kv_flag_tests {
     fn the_startup_line_names_a_clamped_profile_count() {
         let store = KvCacheStoreStatus::NotConfigured;
         let line = kv_cache_policy_summary(&policy(None, 99), &store);
-        assert!(line.contains("profiles=4 enabled"), "{line}");
+        assert!(line.contains("profiles=4 table entries"), "{line}");
+        // entry 0 is the chat profile: the line names the routable segments and never lists it (D43)
+        assert!(line.contains("routed: slot-1, slot-2, slot-3"), "{line}");
+        assert!(!line.contains("routed: default"), "{line}");
         assert!(
             line.contains("--kv-cache-profiles=99 is outside the defined set 1..4 - clamped"),
             "{line}"

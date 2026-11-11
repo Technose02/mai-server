@@ -784,23 +784,32 @@ async fn api_completions_still_work_and_are_secured() {
 }
 
 // ---------------------------------------------------------------------------
-// per-profile routes (P1.4): /{profile}/chat/… and /{profile}/api/v1/…
+// the api routes (P1.4, reshaped by D43): /{profile}/api/v1/… only - the profile-scoped
+// /{profile}/chat… routes are gone, the ui document lives at /chat/ on the chat route
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn profile_api_models_are_open_and_answered_by_the_gateway() {
     let app = TestApp::new(Some(TEST_KEY), true);
 
-    for uri in [
-        "/default/api/v1/models",
-        "/slot-1/api/v1/models",
-        "/slot-2/api/v1/models",
-    ] {
-        let mut response = app.get(uri).await;
+    for uri in ["slot-1", "slot-2"] {
+        let uri = format!("/{uri}/api/v1/models");
+        let mut response = app.get(&uri).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         let body = body_to_string(&mut response).await;
         assert!(body.contains("\"object\":\"list\""), "{uri}: {body}");
     }
+
+    // `/default/api/v1/models` used to be in that list: it is the pinned evidence for a segment D43
+    // removes. The chat route is the bare host, so it is a 404 like an unknown name - and the
+    // gateway answers it, which is what the capture assertions below still prove.
+    let mut response = app.get("/default/api/v1/models").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_to_string(&mut response).await;
+    assert!(
+        !body.contains("\"object\":\"list\""),
+        "must not answer a list: {body}"
+    );
 
     // the names-only query works exactly like on the stateless route
     let mut response = app.get("/slot-1/api/v1/models?names-only=true").await;
@@ -862,21 +871,31 @@ async fn profile_api_completions_reach_the_pipeline_with_that_profile() {
     );
 }
 
+/// The profile-scoped chat routes are gone (D43): one ui document, on the chat route, and the chat
+/// profile has no url segment at all. Every shape that used to live there - the trailing-slash
+/// redirect (D49 only ever applied while the route existed), the document, the ui's own calls - is
+/// a bare 404 now, and no name is echoed back.
 #[tokio::test]
-async fn profile_chat_document_and_ui_calls_carry_the_profile() {
-    let app = TestApp::new(Some(TEST_KEY), false);
+async fn the_removed_profile_chat_routes_are_404_and_touch_nothing() {
+    let app = TestApp::new(Some(TEST_KEY), true);
 
-    let mut response = app.get("/slot-2/chat/").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_to_string(&mut response).await, "mocked-backend");
-    assert_eq!(
-        app.ensure_any_profiles.lock().unwrap().as_slice(),
-        ["slot-2".to_string()]
-    );
-    assert_eq!(app.captures()[0].method, "UI GET");
-    assert_eq!(app.captures()[0].path_and_query, "/slot-2/chat/");
+    for uri in [
+        "/slot-1/chat",
+        "/slot-1/chat/",
+        "/slot-1/chat/v1/chat/completions",
+        "/slot-2/chat/",
+        "/default/chat",
+        "/default/chat/",
+    ] {
+        let mut response = app.get(uri).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        let body = body_to_string(&mut response).await;
+        assert!(!body.contains("slot-1"), "{uri} echoed a name: {body}");
+        assert!(!body.contains("default"), "{uri} echoed a name: {body}");
+    }
 
-    // the ui's own completion call goes through the pipeline, not a plain forward
+    // a write with a valid apikey is a 404 too: no route claims the path, so the pipeline - and
+    // the /model and /stop handling inside it - is never reached
     let body = json!({
         "model": "mock-alias",
         "messages": [{"role": "user", "content": "hello"}]
@@ -892,29 +911,11 @@ async fn profile_chat_document_and_ui_calls_carry_the_profile() {
                 .unwrap(),
         )
         .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(app.captures()[1].method, "PIPELINE");
-    assert_eq!(
-        app.ensure_llm_profiles.lock().unwrap().as_slice(),
-        ["slot-2".to_string()]
-    );
-}
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
-#[tokio::test]
-async fn profile_chat_redirects_to_the_trailing_slash() {
-    let app = TestApp::new(Some(TEST_KEY), true);
-    let response = app.get("/slot-1/chat").await;
-    // temporary for the same reason as /chat (D49); the route itself goes away in P5.1
-    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
-    assert_eq!(
-        response
-            .headers()
-            .get(axum::http::header::LOCATION)
-            .and_then(|v| v.to_str().ok()),
-        Some("/slot-1/chat/")
-    );
-    // the redirect must not hit the backend at all
     assert!(app.captures().is_empty());
+    assert!(app.ensure_any_calls.lock().unwrap().is_empty());
+    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -922,15 +923,17 @@ async fn unknown_profile_is_a_404_and_touches_nothing() {
     let app = TestApp::new(Some(TEST_KEY), false);
     let body = json!({"model": "mock-alias", "messages": [{"role": "user", "content": "hi"}]});
 
-    // unknown names, case variants, file stems and traversal attempts: all 404
-    for segment in ["nope", "slot-9", "p1", "DEFAULT", "..%2Fdefault"] {
+    // unknown names, case variants, file stems and traversal attempts: all 404. `default` joins the
+    // list at D43 - the chat profile is not a segment, so `/default/…` is the same bare 404 (and
+    // `Profile::from_url_segment("default")` still resolves it: `profile.rs` pins that half).
+    for segment in ["nope", "slot-9", "p1", "DEFAULT", "..%2Fdefault", "default"] {
         for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
             let uri = format!("/{segment}{suffix}");
             let mut response = app.get(&uri).await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
             // no echo of the rejected input into the response
             let echoed = body_to_string(&mut response).await;
-            assert!(!echoed.contains("nope"), "{uri}: {echoed}");
+            assert!(!echoed.contains(segment), "{uri}: {echoed}");
         }
 
         let uri = format!("/{segment}/api/v1/chat/completions");
@@ -958,19 +961,21 @@ async fn unknown_profile_is_a_404_and_touches_nothing() {
 
 /// The enabled subset gates the routes (P2.1, decision: 404 at route time, not
 /// route-and-forget-to-persist). With the default `--kv-cache-profiles 3` the table entry
-/// `slot-3` exists but is disabled, so it must not route at all.
+/// `slot-3` exists but is disabled, so it must not route at all - and since D43 the chat profile
+/// (`default`, entry 0) does not route either: the flag counts table entries, the url does not have one.
 #[tokio::test]
 async fn a_defined_but_disabled_profile_is_a_404() {
     let app = TestApp::new(Some(TEST_KEY), false);
     let body = json!({"model": "mock-alias", "messages": [{"role": "user", "content": "hi"}]});
 
-    // enabled subset (default, slot-1, slot-2) routes; the 4th table entry does not
-    for segment in ["default", "slot-1", "slot-2"] {
+    // the enabled subset minus entry 0 routes; the 4th table entry does not, and neither does the
+    // chat profile - it has no url (D43)
+    for segment in ["slot-1", "slot-2"] {
         let uri = format!("/{segment}/api/v1/models");
         assert_eq!(app.get(&uri).await.status(), StatusCode::OK, "{uri}");
     }
 
-    for segment in ["slot-3"] {
+    for segment in ["slot-3", "default"] {
         for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
             let uri = format!("/{segment}{suffix}");
             assert_eq!(app.get(&uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
@@ -1001,12 +1006,21 @@ async fn a_defined_but_disabled_profile_is_a_404() {
 async fn stateless_routes_are_unaffected_and_the_removed_agent_surface_stays_gone() {
     let app = TestApp::new(Some(TEST_KEY), true);
 
-    for uri in ["/api/v1/models", "/v1/models", "/default/api/v1/models"] {
+    for uri in ["/api/v1/models", "/v1/models"] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
 
-    for uri in ["/agent/x/v1/models", "/agent/x/v1/chat/completions"] {
+    // The surfaces that no longer exist: `/agent/…` (removed in 1.3), `/default/…` (D43 - the chat
+    // route is the bare host), and a wrong api version. `/api/v2` has no route at all any more, so
+    // it 404s **by absence** through the root fallback, which also logs it (D46).
+    for uri in [
+        "/agent/x/v1/models",
+        "/agent/x/v1/chat/completions",
+        "/default/api/v1/models",
+        "/api/v2/models",
+        "/slot-1/api/v2/models",
+    ] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
@@ -1074,7 +1088,17 @@ async fn unmatched_paths_answer_404_and_are_logged() {
     });
 
     let app = TestApp::new(Some(TEST_KEY), true);
-    for uri in ["/nope", "/slot-1/nope", "/agent/x/v1/models"] {
+    // Class 1 - no route claims the path: junk, a removed surface, a wrong api version (`/api/v2`
+    // has no route at all any more, so it lands here, which is the point of D46), and the chat
+    // profile used as a segment (D43).
+    for uri in [
+        "/nope",
+        "/slot-1/nope",
+        "/agent/x/v1/models",
+        "/api/v2/models",
+        "/slot-1/api/v2/models",
+        "/default/api/v1/models",
+    ] {
         let response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
@@ -1082,12 +1106,45 @@ async fn unmatched_paths_answer_404_and_are_logged() {
     assert!(app.captures().is_empty());
 
     let logged = String::from_utf8_lossy(&log.lock().unwrap()).to_string();
-    for uri in ["/nope", "/slot-1/nope", "/agent/x/v1/models"] {
+    for uri in [
+        "/nope",
+        "/slot-1/nope",
+        "/agent/x/v1/models",
+        "/api/v2/models",
+        "/slot-1/api/v2/models",
+    ] {
         assert!(
             logged.contains(&format!("GET {uri}")),
             "no warn line for {uri}, captured: {logged}"
         );
     }
+
+    // Class 2 - a first segment that is a profile name but does not route (unknown, disabled, or
+    // `default`). The wildcard claims the path, so `unmatched_route` never runs and only the
+    // dispatcher's own line separates this from class 1 (D46).
+    assert!(
+        logged.contains("profile segment 'default' does not route"),
+        "no class-2 line for /default/api/v1/models, captured: {logged}"
+    );
+
+    // Class 3 - an unexpected path under a live v1 root is forwarded, and its warn names the
+    // profile: the dispatcher used to hand the bare tail down, so the log said "tokenize".
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/tokenize")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let logged = String::from_utf8_lossy(&log.lock().unwrap()).to_string();
+    assert!(
+        logged.contains("unexpected POST-request to /slot-1/api/v1/tokenize"),
+        "the forwarded warn must name the profile, captured: {logged}"
+    );
 }
 
 // ---------------------------------------------------------------------------

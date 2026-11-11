@@ -64,7 +64,11 @@ pub fn create_router(
         .route("/api/v1/chat/completions", post(post_completions))
         .route("/api/v1/embeddings", post(post_embeddings))
         .route("/api/v1/{*path}", any(api_fallback))
-        .route("/api/v2/{*path}", any(|| async { StatusCode::NOT_FOUND }))
+        // no `/api/v2`: `v1` is the only defined version at this root, and a version that nothing
+        // claims is answered by the root fallback instead of by an explicit route. Same bare 404 to
+        // the client, but `unmatched_route` also logs it - the mistyped version is exactly the case
+        // worth seeing, and an explicit 404 route hid it (D46). An unknown suffix *under* `v1` is
+        // still forwarded by `api_fallback`, so the transparent pass-through is unchanged.
         .layer(axum::middleware::from_fn_with_state(
             security_config.clone(),
             check_auth,
@@ -86,22 +90,22 @@ pub fn create_router(
         .route("/chat/{*path}", any(chat_ui_dispatch))
         .with_state(chat_ui_state.clone());
 
-    // --- per-profile routes ----------------------------------------------------
+    // --- the api routes (per-profile) ------------------------------------------
     //   a profile is a persisted KV-cache identity taken from the url path. It
     //   never decides which model is served (that stays alias-driven, see
     //   docs/kv-cache-profiles.md §3), so these routes run the *same* pipeline as
     //   the stateless ones and only pass the profile along.
     //
     //   The profile is one ordinary path segment, not a nested router per profile:
-    //   every handler resolves it with `Profile::from_url_segment`, so an unknown
-    //   name is a plain 404 and no request content can reach a path or a message.
+    //   the handler resolves it with `Profile::from_url_segment_enabled`, so an
+    //   unknown name is a plain 404 and no request content can reach a path or a
+    //   message.
+    //
+    //   One UI document, on the chat route: `/{profile}/chat…` is gone (D43). The
+    //   chat profile is not a url segment at all (`Profile::is_routable`), so
+    //   `/default/chat`, `/default/api/v1/…` and `/slot-1/chat/…` are all answered
+    //   by the root fallback - a bare 404, logged, with nothing echoed back.
     let profile_routes = Router::new()
-        // same trailing-slash rule as /chat (see redirect_chat) - the ui is
-        // document-relative, so serving the document at /{profile}/chat would
-        // resolve its asset urls against /{profile}/ and leave the /chat prefix
-        .route("/{profile}/chat", get(profile_chat_redirect))
-        .route("/{profile}/chat/", get(profile_chat_document))
-        .route("/{profile}/chat/{*path}", any(profile_chat_dispatch))
         .route("/{profile}/api/v1/{*path}", any(profile_api_dispatch))
         .with_state(chat_ui_state);
 
@@ -173,23 +177,6 @@ async fn redirect_chat() -> Redirect {
     Redirect::temporary("/chat/")
 }
 
-/// same for `/{profile}/chat`: without the slash the ui would resolve its
-/// document-relative urls against `/{profile}/` and step outside `/chat`.
-async fn profile_chat_redirect(
-    State(state): State<ChatUiState>,
-    Path(profile_segment): Path<String>,
-) -> Result<Redirect, StatusCode> {
-    let profile = Profile::from_url_segment_enabled(
-        &profile_segment,
-        state.config.kv_cache_profile_count(),
-    )
-    .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Redirect::temporary(&format!(
-        "/{}/chat/",
-        profile.url_name()
-    )))
-}
-
 async fn chat_ui_dispatch(
     State(state): State<ChatUiState>,
     Path(path): Path<String>,
@@ -234,34 +221,6 @@ async fn chat_ui_dispatch_for(
     }
 }
 
-/// `/{profile}/chat/` - the ui document, scoped to `profile`
-async fn profile_chat_document(
-    State(state): State<ChatUiState>,
-    Path(profile_segment): Path<String>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    let profile = Profile::from_url_segment_enabled(
-        &profile_segment,
-        state.config.kv_cache_profile_count(),
-    )
-    .ok_or(StatusCode::NOT_FOUND)?;
-    chat_ui_document_for(profile, state, request).await
-}
-
-/// `/{profile}/chat/{*path}` - the ui's own calls, scoped to `profile`
-async fn profile_chat_dispatch(
-    State(state): State<ChatUiState>,
-    Path((profile_segment, path)): Path<(String, String)>,
-    request: Request,
-) -> Result<Response<Body>, StatusCode> {
-    let profile = Profile::from_url_segment_enabled(
-        &profile_segment,
-        state.config.kv_cache_profile_count(),
-    )
-    .ok_or(StatusCode::NOT_FOUND)?;
-    chat_ui_dispatch_for(profile, state, path, request).await
-}
-
 /// `/{profile}/api/v1/{*path}` - the openai-compatible surface, scoped to `profile`.
 ///
 /// The stateless `/api/v1/…` routes spread these endpoints over separate routes and
@@ -273,11 +232,21 @@ async fn profile_api_dispatch(
     Path((profile_segment, api_path)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let profile = Profile::from_url_segment_enabled(
-        &profile_segment,
-        state.config.kv_cache_profile_count(),
-    )
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let Some(profile) =
+        Profile::from_url_segment_enabled(&profile_segment, state.config.kv_cache_profile_count())
+    else {
+        // This wildcard route claims the path, so `unmatched_route` never runs for it and the
+        // log is the only place the three 404 classes get told apart (D46): an unknown name, a
+        // defined-but-disabled one (D28), and `default` - the chat profile, which has no url at
+        // all because the chat route is the bare host (D43). The segment goes into the log and
+        // never into the response, which stays a bare 404: nothing may leak whether a name is
+        // real (D13), and `403` would claim a route that does not exist.
+        warn!(
+            "profile segment '{profile_segment}' does not route (unknown, disabled, or `default` \
+             - the chat route is the bare host) -> 404"
+        );
+        return Err(StatusCode::NOT_FOUND);
+    };
 
     match (request.method().clone(), api_path.as_str()) {
         (Method::GET, "models") => {
@@ -296,7 +265,7 @@ async fn profile_api_dispatch(
         }
         _ => {
             check_bearer(&state.security_config, request.headers())?;
-            api_fallback_impl(state.config.clone(), api_path, request).await
+            api_fallback_impl(state.config.clone(), Some(profile), api_path, request).await
         }
     }
 }
@@ -684,16 +653,32 @@ async fn api_fallback(
     Path(api_path): Path<String>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    api_fallback_impl(application_config, api_path, request).await
+    api_fallback_impl(application_config, None, api_path, request).await
 }
 
+/// Forwards a path the gateway knows nothing about, under a `v1` root - the transparent
+/// pass-through (`/props`, `/tools`, `/cors-proxy`, `/tokenize`, …) work by construction.
+///
+/// `profile` says which root the request came in on, so the line names the full url: the
+/// profile dispatcher only carries the tail, and "unexpected POST to tokenize" is not the
+/// thing an operator can act on (D46). A profile name from the table, never request text.
 async fn api_fallback_impl(
     application_config: Arc<dyn ApplicationConfig>,
+    profile: Option<Profile>,
     api_path: String,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    warn!("unexpected {}-request to {api_path}", request.method());
-
+    match profile {
+        Some(profile) => warn!(
+            "unexpected {}-request to /{}/api/v1/{api_path}",
+            request.method(),
+            profile.url_name()
+        ),
+        None => warn!(
+            "unexpected {}-request to /api/v1/{api_path}",
+            request.method()
+        ),
+    }
 
     application_config
         .openai_chat_completions_service()

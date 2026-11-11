@@ -1102,10 +1102,19 @@ Fixed by D44/D45 (chat route only). Check: none needed beyond the tests in P5.2.
 
 Settled by D46 (the gate is the **version segment**, not the suffix; `404` never `403`; all three
 classes log distinctly; the fallback line names the profile).
-**U7 answered:** two tests assert it — `profile_api_models_are_open_and_answered_by_the_gateway`
+**U7 answered, and U7 undercounted (corrected 2026-11-12, P5.1b):** the claim was *two* tests assert
+`/default/api/v1/models` → `200` — `profile_api_models_are_open_and_answered_by_the_gateway`
 (`chat_ui_integration.rs:787`) and `stateless_routes_are_unaffected_and_the_removed_agent_surface_stays_gone`
-(`:997`) both expect `/default/api/v1/models` → `200`. They are the pinned evidence for exactly what
-D43 removes, so P5.1 moves those entries to the `404` list rather than deleting a test.
+(`:997`). There were **three**: `a_defined_but_disabled_profile_is_a_404` looped
+`["default", "slot-1", "slot-2"]` against `/{segment}/api/v1/models` expecting `200`, so it pinned the
+same thing without naming `/default/…` in the grep U7 ran (the segment is interpolated, which is exactly
+why a literal-string grep under-reads this file). All three moved to the `404` side in P5.1b —
+`default` now joins the rejected-segment lists, and `/api/v2/models` plus `/slot-1/api/v2/models` joined
+the 404 + logged cases of `unmatched_paths_answer_404_and_are_logged`, which also pins the class-2 line
+(`profile segment 'default' does not route`) and the profile-named class-3 forward.
+Two tests were deleted with their routes (`profile_chat_document_and_ui_calls_carry_the_profile`,
+`profile_chat_redirects_to_the_trailing_slash`) and replaced by one that pins the removed shapes as 404:
+the integration count is **31**, not 32.
 
 ### 27d. `/stop` does not stop stable diffusion, and the KV identity state survives the stop
 

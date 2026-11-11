@@ -151,11 +151,13 @@ between `…-iq4-xs` and `…-iq4-xs-max` when both mean 262144, costs nothing.
 The chat UI's API is **frozen**: routes, payloads and alias names must keep working.
 Agents are added beside it, never instead of it.
 
-> **Decided 2026-11-09, not implemented yet (D43-D50, `docs/PLAN.md` §2; design
-> `docs/kv-cache-profiles.md` §21).** The table below describes **what runs today**. The target
-> surface — the two route classes, the server-side chat model, the withdrawn admin API — is in the
-> next subsection, and it **deliberately** breaks OpenAI conformance on the bare host: there, `model`
-> is ignored. Steps: `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
+> **Decided 2026-11-09 (D43-D50, `docs/PLAN.md` §2; design `docs/kv-cache-profiles.md` §21).** The
+> **routing half has landed** (P5.1a the 307, P5.1b the surface below): the bare host is the chat
+> route, `/{profile}/chat…` and `/default/…` are gone. The **model half has not** — the server-side
+> chat model (P5.2), `/stop` as "go idle" (P5.3), the `/model` readout (P5.4) and the withdrawn admin
+> API (P5.5) still describe the target, and that target **deliberately** breaks OpenAI conformance on
+> the bare host: there, `model` is ignored. Steps:
+> `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
 
 | surface | status |
 | --- | --- |
@@ -163,11 +165,14 @@ Agents are added beside it, never instead of it.
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
 | `/model <name>` and `/stop` prompt commands | `/stop` **saves the current context before stopping** (3.5, design §14) and stops **both** backends (D42) — the embeddings backend restarts lazily on the next embeddings request. **P5 (decided):** both commands are honoured on the **chat route only**, `/stop` additionally stops the stable-diffusion work, and `/model` with no argument answers locally with the current state (D48/D50) |
-| `/{profile}/chat/…`, `/{profile}/api/v1/{*path}` | **live** (P1.4 1.4): the same routers, scoped to a profile; unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Since P2.1 only the **enabled** subset routes (`--kv-cache-profiles`, default 3 → `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
+| `/{profile}/api/v1/{*path}` | **live** (P1.4): the same routers, scoped to a profile; unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Only the **enabled** subset routes (`--kv-cache-profiles`, default 3 = the first three **table entries** `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
+| `/{profile}/chat…` | **removed** (P5.1b, D43) → `404`. One ui document, at `/chat/`; the trailing-slash redirect that used to live here (D49) went with it |
+| `/default/…` | **`404`** (P5.1b, D43), no redirect. `default` is the chat profile and is not a URL segment: entry 0 of the table has no url, the chat route is the bare host |
+| `/api/v2/…`, `/{profile}/api/v2/…` | `404` **by absence** (P5.1b, D46): no route claims a second version, so the root fallback answers and logs it. An unknown suffix *under* `v1` is still forwarded |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
 | `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps). **P5 (decided): withdrawn** — deleted outright, to be reworked or eliminated (D47) |
 
-### The two route classes (decided 2026-11-09, not implemented)
+### The two route classes (decided 2026-11-09; the url rows are **live** since P5.1b, the model rows are P5.2)
 
 | | **chat route** | **API route** |
 | --- | --- | --- |
@@ -188,10 +193,17 @@ system-wide default. Consequences to know: `GET …/models` stays open and unfil
 model selector becomes cosmetic on the chat route (`/model` is the lever, `/model` bare is the
 readout); a machine client that needs a specific model belongs on a slot route; `v1` is the only
 defined API version, so `/api/v2/…` answers `404` **because nothing claims it** (never `403`), while
-unknown suffixes *under* `v1` keep being forwarded. **One part already landed (2026-11-09):** `/chat`
-→ `/chat/` and `/{profile}/chat` → `/{profile}/chat/` answer **307** now, not axum's
-`Redirect::permanent` — which is **308 Permanent Redirect**, cacheable by browsers exactly like 301, so
-a trailing-slash normalization would otherwise outlive the code that issued it (D49).
+unknown suffixes *under* `v1` keep being forwarded.
+
+**Landed.** P5.1a (2026-11-09): `/chat` → `/chat/` answers **307**, not axum's `Redirect::permanent` —
+which is **308 Permanent Redirect**, cacheable by browsers exactly like 301, so a trailing-slash
+normalization would otherwise outlive the code that issued it (D49). P5.1b (2026-11-12): the url half
+above — `/{profile}/chat…` deleted, `/default/…` and `/api/v2/…` `404`, and the three `404` classes log
+distinctly while the client keeps seeing the same bare `404`: no route claims the path (`unmatched
+GET /whatever -> 404`), a first segment that is a profile name but does not route — unknown, disabled,
+or `default` (`profile segment 'default' does not route … -> 404`), and an unexpected path under a live
+`v1` root, which is forwarded with a line that now names the profile (`unexpected POST-request to
+/slot-1/api/v1/tokenize`). Nothing is ever echoed into the response (D13).
 
 Each profile has its own persisted KV cache: switching profile restores that profile's context,
 switching model keeps one blob per `(profile, model configuration)`. Design:
@@ -245,7 +257,7 @@ policy line):
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | **live as of 3.4**: the post-save blob budget — the startup line prints the number the filesystem actually allows (`min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`), and after every successful save the oldest entries (never the one just written) are evicted until the directory total fits it, one `kv-budget: evicted …` log line each |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | **live as of P2.3**: the startup sweep deletes entries not used for N days — age measured from last use, `max(blob mtime, manifest last_used_at)`; a manifest-less, foreign-build, corrupt or weight-changed blob goes regardless of age |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | **live as of 3.2c**: contexts shorter than this are never persisted; a save is also skipped when the store filesystem has under 1 GiB free after the reserve (3.4) |
-| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many entries of the profile table are enabled — **this gates the `/{profile}/…` routes already today**; out of range is clamped and named in the startup line |
+| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many **entries of the profile table** are enabled — **this gates the `/{profile}/api/v1/…` routes**; out of range is clamped and named in the startup line. Entry 0 is the chat profile and is **not a URL** (D43), so the default `3` enables `default`, `slot-1`, `slot-2` and routes two of them; the startup line says `profiles=3 table entries, routed: slot-1, slot-2`. Counting routable segments instead would silently make `slot-3` routable at today's default |
 
 ### Environment
 

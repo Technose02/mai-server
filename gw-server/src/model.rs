@@ -31,11 +31,12 @@ pub trait ApplicationConfig: Send + Sync + 'static {
         false
     }
 
-    /// How many entries of the profile table are enabled (`--kv-cache-profiles`, first N).
-    /// Gates the `/{profile}/…` routes: a defined but disabled profile is a `404`, so the URL
-    /// surface and the set of profiles KV persistence may write are always the same set
-    /// (docs/kv-cache-profiles.md §4-5). Values below 1 / above the table size are clamped by
-    /// `Profile::enabled`.
+    /// How many entries of the profile table are enabled (`--kv-cache-profiles`, **the first N
+    /// table entries** — entry 0 is the chat profile and is not a URL, so the default of 3 routes
+    /// `slot-1` and `slot-2`; see `Profile::is_routable`). Gates the `/{profile}/api/v1/…` routes:
+    /// a defined but disabled profile is a `404`, so the URL surface and the set of profiles KV
+    /// persistence may write are always the same set (docs/kv-cache-profiles.md §4-5). Values
+    /// below 1 / above the table size are clamped by `Profile::enabled`.
     fn kv_cache_profile_count(&self) -> usize {
         crate::domain::profile::DEFAULT_ENABLED_PROFILES
     }
