@@ -1278,6 +1278,52 @@ instrumentation on this build as blind.
   (`staticmodelconfig/src/model/contextsizeawarealias.rs`) — and a name ending in a number parses as a
   *custom* ctx, so an alias like `…-32768` silently becomes a lookup of a different (missing) agent.
 
+## 29. The stable-diffusion route: it stops the LLM, saves nothing, and cannot restore where the code sits (2026-11-11)
+
+**Method: read from source, not run** (`application/stablediffusionrouter.rs`, 95 lines, and
+`domain/service/defaultstablediffusionservice.rs`, 305 lines, end to end). Decided as **D51** with step
+**P6**; the plan is `agentic-state/SD_POOL_BORROW_TASK.md`.
+
+**29a. An SD request throws away the chat's KV with nothing written.** `post_stablediffusion_request`
+calls `stop_llamacpp_process()` on `Running`, `Starting` *and* `Stopping`, keeps the old config in
+`_previously_running_model` — an underscore binding that is then dropped — and there is no `save_kv`, no
+manifest, no log of what was lost. The dirty flag for `(p0, key)` stays set, but there is no blob, so the
+next chat turn pays the reload **and** has nothing to restore. This is KV-LOSS-FINDINGS **C3** (2026-10-29,
+disposition "keep it … KV saving on that stop path is a 3.2ff concern, knowingly deferred") — it was never
+picked up, and it appears in none of §16-§28. The embeddings backend is not stopped either, so "SD gets all
+resources" is only two thirds true.
+
+**29b. The commented-out restore could not have worked where it sits.** `process_prompt(...)` does not run
+the job: it decodes the DTO, calls `stable_diffusion_config_runner.run_job(job)`, gets an **event
+receiver**, and returns `Sse::new(stream).into_response()`. The `sd-cli` child is driven by the response
+*body*, which axum polls after the handler returned — the events are `GenerationStarted` / `Progress` /
+`GenerationFinished` / `Error` / `Killed`. So `ensure_requested_languagemodel_is_served(...)` placed after
+the `await` (the block marked "WRONG: STABLE DIFFUSION PROCESSES ASYNC, YOU MAY NO RELEAD OLD MODEL HERE,
+YET") would reload the LLM **while the diffusion model is still resident** — the §22 pressure class. The
+note is a correct diagnosis of the *placement*; it is not an argument against restoring. Do not delete the
+block as dead code — P6 replaces it with the real hook.
+
+**29c. Where a restore hook can and cannot live.** The only place that sees the job end is inside that
+stream (its `break` arms) or in the adapter that waits on the child. Consequences: an **eager** restore
+would not fire at all if the client drops the SSE connection mid-job (the stream future is dropped; the
+child is owned by the runner, not by the stream — so the render continues and nothing restores), and it
+would have to wait for the child to *exit*, not for `GenerationFinished` to be emitted, or it reloads into
+memory that is not free yet. The **lazy** variant D51 chose has neither failure mode: the state says
+"nothing is served", and the next chat request reloads and restores — the shape P5.0 measured (§28).
+
+**29d. The borrow also bypasses the D40 lock**, which is the same objection that withdrew the admin API
+(§27f): it stops the process behind the lock's back, so `current_profile` and `last_known_cfg` claim a slot
+that no longer exists, and — worse — a chat request that arrives mid-render calls `ensure_*` and starts
+loading a 90 GB model **next to** a running `sd-cli`. Measured on this box: `sd-cli` + krea-2 is already
+fatal at 17 GiB available (`AGENTS.md` §1) with no LLM resident. Holding the lock for the borrow is what
+turns that into "the chat request waits".
+
+**29e. Not verified.** Whether a dropped SSE body kills the `sd-cli` child or leaves it running (29c
+assumed the latter from the receiver/owner split, not from the runner code); what a *second* concurrent SD
+request does to the same config (the runner keys by `sd_config`); and how long the pool actually takes to
+come back after an `sd-cli` exit. P6 reads the runner and measures the last one before choosing any eager
+behaviour.
+
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
 * The context suffix is the transport for context size; a suffix may ask for **less** than the

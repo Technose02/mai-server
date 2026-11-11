@@ -127,6 +127,7 @@ fired.
 ## 3. Facts that must not be re-learned
 
 * Exactly one `llama-server` (`--parallel 1`, `id_slot 0`); a model switch is stop + start.
+* **Stable diffusion has no server.** `/api/sd/{config}` spawns `sd-cli` per request and needs the whole pool, so the route stops the LLM — today with **no `save_kv`**, so the chat's context is destroyed unsaved (KV-LOSS C3, `unreviewed-areas.md` §29) — and does not stop the embeddings backend. Decided as **D51** (step **P6**, `agentic-state/SD_POOL_BORROW_TASK.md`): save → stop **both** backends → render → *lazy* restore (the next chat request reloads and restores, the shape P5.0 measured), the whole borrow under the D40 lock, on the chat path. Do **not** re-add the commented-out restore in `stablediffusionrouter.rs`: `process_prompt` returns while the job is still streaming (§29b), so it would reload on top of the diffusion model.
 * **No wall-clock timeouts** on load/save/restore (D20). The wait ends on success, an unresolvable
   name, or 4 consecutive backend deaths.
 * `mlock` is the default: `mmap` hangs on the ROCm path for the 93.7 GB model (>120 s, memory *not*
@@ -206,6 +207,8 @@ unless the step is about loading a model on purpose.
   switch instead of losing a prefix" premise is therefore verified, and P5.2 may be built.
   **Next is P5.1b** (routing only): `default` stops being a URL segment, `/api/v2` 404s by absence,
   `/{profile}/chat…` is deleted, and all three 404 classes log distinctly.
+  **P6 (SD pool borrow, D51)** is decided and independent: P6.1 (the pre-stop save + honest KV state +
+  stop the embeddings backend + take the D40 lock) fixes a live data-loss bug and does not wait for P5.2.
 * **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

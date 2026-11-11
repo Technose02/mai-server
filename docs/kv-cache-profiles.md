@@ -801,5 +801,5 @@ worst case for the unified pool (§22).
 
 A per-**conversation** chat model (the chat model is one global value, and so is `p0`'s KV: two
 browser tabs already share the one slot — a second simultaneous chat is a chat-identity feature, not
-a URL profile); real slots / `--parallel > 1`; stream-key isolation (§16b, still an open decision);
+a URL profile); real slots / `--parallel > 1`; stream-key isolation (§16b, still an open decision); stable diffusion (no server, per-request `sd-cli` — its pool borrow is **D51**/step P6, `agentic-state/SD_POOL_BORROW_TASK.md`, and it deliberately keeps SD on the chat path rather than inventing a third route class);
 `/model` inside a multimodal content array (not detected today — documented, not fixed).
