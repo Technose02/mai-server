@@ -787,9 +787,15 @@ post-restore turn re-prefilling 135 of 2312 prompt tokens), while interleaving t
 the one slot **loses** it (E3: a full re-prefill, every turn, nothing to restore), so paying a reload
 to keep a prefix scales and paying re-prefills does not. When two models must alternate fast, the
 operator's lever is to point both at the same model for the duration — cheap, because profiles make
-same-model concurrency a save + restore with no reload. Two caveats: a model-switch
-save/restore *across a restart* has never been exercised live (step P5.0 is the probe), and
-alternating two very large models is the worst case for the unified pool (§22).
+same-model concurrency a save + restore with no reload. Two caveats, one of them now measured: a
+model-switch save/restore **across a restart** was verified by step P5.0 on 2026-11-11 — `save p0 (A)`
+→ stop A → serve B → stop B → reload A → `restore`, and the next prompt re-prefilled 24 of 710 tokens
+(96.6 % of the prefix skipped, `docs/unreviewed-areas.md` §28) — so the switch really does buy the
+prefix back. What it does **not** buy the detourer: its own context is saved only past
+`--kv-cache-min-tokens` (at the probe's 512 a 351-token detour was skipped, and at the shipped 2048
+the probe would have saved nothing), so a short-lived second profile is the one case that pays a full
+reload *and* loses its own prefix. The other caveat stands: alternating two very large models is the
+worst case for the unified pool (§22).
 
 ### 21.6 Out of scope
 

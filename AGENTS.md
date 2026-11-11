@@ -87,6 +87,17 @@ earlier. Standing rules (full analysis in §22):
 Optional hardening: `printf -- -900 > /proc/$!/oom_score_adj` in `run_*.sh`, so a process that
 overreaches kills itself instead of the model.
 
+**D. A live probe is a bounded dispatched job — never a background process the agent leaves running.**
+Started inside one tool call, with its own `trap` that kills the gateway's process group and any
+`llama-server` serving the *probe* ports, and a `timeout` hard cap: **5 minutes maximum**, the tool call
+returns only after the job has printed `CLEAN` (no `gw-server`, no probe-port backend) and a post-call
+sweep has confirmed it. The reason is measured, not theoretical: on 2026-11-11 a probe gateway plus its
+12 GB backend were left running while the agent kept working, and the operator's own driving model
+starved to ~0.8 t/s. `free -g` says how much room there is; it says nothing about who is *using* it
+while you type. A fire drill of the teardown (gateway up, no request sent, group-killed) runs before
+any weights move. Working harness: `tmp/p5-0-job.sh` (untracked) — 133 s end to end, `timeout` never
+fired.
+
 ## 2. Step discipline
 
 * One step per commit, message prefix `P3 step N: …` for a step; the commits a step leaves behind
@@ -189,9 +200,12 @@ unless the step is about loading a model on purpose.
   absence** (D46); the admin API is withdrawn (D47); `/stop` becomes a chat-route-only "go idle"
   (D48). **Only the redirect half has landed** (D49: `307` — axum's `Redirect::permanent` is **308**,
   cacheable, both sites changed, the two tests that pinned `PERMANENT_REDIRECT` moved).
-  **Next is P5.0**, the precondition probe: a model-switch save/restore *across a restart* has never
-  been run live (`unreviewed-areas.md` §27e), and the phase's whole "pay a switch instead of losing a
-  prefix" argument rests on it. Do not implement P5.2 before it passes.
+  **P5.0 ran and passed** (2026-11-11, `unreviewed-areas.md` §28): a model-switch save/restore **across
+  a restart** works — the blob written before the stop was restored into a reloaded process and the
+  next prompt re-prefilled **24 of 710 tokens** (96.6 % of the prefix skipped). The phase's "pay a
+  switch instead of losing a prefix" premise is therefore verified, and P5.2 may be built.
+  **Next is P5.1b** (routing only): `default` stops being a URL segment, `/api/v2` 404s by absence,
+  `/{profile}/chat…` is deleted, and all three 404 classes log distinctly.
 * **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

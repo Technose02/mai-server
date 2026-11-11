@@ -312,10 +312,22 @@ DONE P5.1a  the redirect half of the route contract (D49): `/chat` and `/{profil
           `PERMANENT_REDIRECT` now pin `TEMPORARY_REDIRECT`, and the `/chat` one is renamed
           `chat_redirects_to_slash_with_307_not_a_cached_permanent`. Green: 32 integration, 13 bin,
           workspace `--lib`, `cargo check`. Nothing else of P5 is implemented.
-NEXT      **P5.0** — the precondition probe (does a model switch preserve KV across a restart?),
-          then **P5.1b**: `default` stops being a URL segment, `/api/v2` 404s by absence,
-          `/{profile}/chat…` deleted, all three 404 classes log (admin deletion is its own step,
-          P5.5). Phase 4 stays complete and its planned reviews stay closed (3.1/3.2/3.3/3.6);
+DONE P5.0  **the precondition probe, measured PASS** (2026-11-11, no code changed): `save p0 (A)` → stop A →
+          serve B on the same profile → stop B → reload A → `restore` — the blob comes back and the next
+          prompt re-prefills **24 of 710 tokens** (96.6 % of the prefix skipped; 3.2e's profile-only run
+          saw 135 of 2312). Probe gateway on spare backend ports 11999/11998, same llama.cpp build as the
+          box serves (`b12242-3b4d6ab3f`), two 12-13 GB models at `-small` ctx, private store,
+          `min-tokens 512`; 133 s end to end as a bounded job (`AGENTS.md` §1 D). P5's premise — paying a
+          switch to keep a prefix — holds, so P5.2 may be built. Four side-findings, none of them a
+          defect claim: the C1b "prefix shrank … -> 0" WARN fires on every restore-across-a-restart and is
+          a false alarm (§24c seen live); the 4.1 shutdown save cannot run when the signal reaches the
+          whole process group; a config whose process aborts still counts as one of the "99 usable"
+          agents and costs ~90 s of D20 retries per request; `usage.timings` no longer arrives through the
+          gateway, so re-prefill counts come from the log, not the response — all in
+          `docs/unreviewed-areas.md` §28/§27e.
+NEXT      **P5.1b** — routing only: `default` stops being a URL segment, `/api/v2` 404s **by absence**,
+          `/{profile}/chat…` deleted, and all three 404 classes log distinctly (the admin API is its own
+          step, P5.5). Phase 4 stays complete and its planned reviews stay closed (3.1/3.2/3.3/3.6);
           nothing from them is re-opened by P5
 OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a

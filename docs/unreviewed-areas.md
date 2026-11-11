@@ -1126,6 +1126,8 @@ in the `/stop` branch, no extra machinery.
 
 ### 27e. A model-switch save/restore **across a restart** has never been exercised live
 
+**CLOSED 2026-11-11 by step P5.0 — measured PASS**, see §28: the blob written before the stop was restored after a reload of the same configuration and the next prompt re-prefilled **24 of 710** tokens. What follows is the question as it stood before the run.
+
 3.2e's live run (2026-10-31) was a **profile-only** switch on one model: `save p0` → `restore p0`, no
 restart (`docs/unreviewed-areas.md` §19c). The path P5 leans on is different: `save p0 (config A)` →
 **stop A** → start B → … → **stop A again** → restore `p0__<keyA>` into a freshly loaded process. The
@@ -1151,6 +1153,130 @@ operator's own `gw-server/http/curl.sh:7` (`ENDPOINT_URL=…/admin/llamacpp`) �
 operator script; leaving it pointing at a removed route is a 404 in a file only they run.
 
 ---
+
+## 28. P5.0: a model-switch save/restore **across a restart** — measured PASS (2026-11-11)
+
+**Method.** Probe gateway from this tree (`target/debug/gw-server`, tip `81fc38e`), HTTP
+`127.0.0.1:11543`, backend ports **11999/11998** (spare — rule A of `AGENTS.md` §1: a second instance
+reaps a live backend by binary + port), `--rocm` = `/data0/inference/llama.cpp/build-rocm/bin/llama-server`,
+which is the **same build the box is serving with** (`b12242-3b4d6ab3f`, the identity the sweep itself
+reads from the binary), a private store `target/debug/kvprobe-p5-00b`, `--kv-cache-min-tokens 512`,
+`--no-default-embedding-startup`, `--no-chatui-model-ensure`, `LLAMA_SERVER_SLOTS_DEBUG=1`. Two small
+models on **one profile** (`default`, the bare `/api/v1/chat/completions`), both at `-small` ctx
+(32768): A = `qwen3.8-27b-thinking-swift15-gsq-rco-iq3-small` (12.1 GB) and B =
+`qwen3.8-27b-byteshaped-small` (13.1 GB) — different model files, therefore different `group_key` and
+config key. Live histories (each turn's real reply appended, the §4 method of E3/3.2e); driver
+`kvprobe-p5-0.py`, bounded harness `tmp/p5-0-job.sh`, capture
+`logs/kvprobe-p5-00b-20261111T065557Z.jsonl` + `logs/gateway-p5-00b-20261111T065557Z.log`. 97 GiB
+available before the run; the operator's own `llama-server` (port 11442) stayed up and untouched.
+
+| step | prompt tokens | tokens actually evaluated | the slot after |
+| --- | --- | --- | --- |
+| A1 t1 (cold A) | 350 | **350** (2800 ms) | 528 |
+| A1 t2 | 547 | 19 | 581 |
+| A1 t3 | 603 | 22 | **686** |
+| switch A → B | — | `kv-save: wrote 686 tokens (1616952616 bytes) to 'p0__c723d40bc0711ba2.slot' (+ manifest) … the dirty flag is cleared` (06:57:02, **before** the stop) | A stopped |
+| B t1 (cold B) | 67 | **67** (752 ms) | 179 |
+| B t2 | 204 | 25 | 351 |
+| switch B → A | — | A reloads: `slot load_slot_ch: restored 9 context checkpoint(s) from '…/p0__c723d40bc0711ba2.slot'`, `load_slot_dr: restored the draft state`, `kv-restore: restored 686 tokens (1616952616 bytes) from 'p0__c723d40bc0711ba2.slot' for ('default', c723d40bc0711ba2)` (06:57:39) | 686 back in the slot |
+| **A2 t1** | **710** | **24** (1582 ms) | 758 |
+| A2 t2 | 789 | 31 | 839 |
+
+**Pass criteria met.** The log names the restore of `p0__<keyA>.slot` after A reloads, and the next
+prompt re-prefilled 24 of 710 tokens — **96.6 % of the restored prefix skipped**, better than 3.2e's
+135 of 2312 (§19c) and the same shape: the 24 are the new user turn plus what the template adds around
+it. The pair survived the detour intact — the manifest's `n_blob_bytes` (1 616 952 616) equals what the
+save wrote and what the restore read, `n_tokens` 686, `llama_build` `b12242-3b4d6ab3f`, `ctx_size`
+32768, and `last_used_at` was refreshed by the restore (`06:57:39`): §23c, now on the restart path. One
+`spawning backend` per model, no death, no `503`, no assert in this run; driver 108 s, whole job 133 s
+including teardown, both loads from page cache. **A first run the same morning (03:28) reached the same
+restore with the same shape — 24 of 774 tokens — even though its detour model never served a turn**
+(28c), which is a second data point for "the blob does not care what the slot did in between".
+
+The store ended with **one** blob: B's 351-token context was never saved, because `min_tokens = 512`
+gates the save (§10) — correct behaviour, and worth stating plainly, because a *short* detour loses the
+detourer's context by design. At the shipped default (`min_tokens = 2048`) this entire run would have
+saved nothing; that is why the probe used `512` and a private store.
+
+**P5's premise is verified**: paying a model switch to keep a prefix is the right trade
+(`docs/kv-cache-profiles.md` §21.5), so P5.2's tracked-chat-model fallback does not silently cost a full
+re-prefill per tool turn. Risk R7 of the task file is closed.
+
+### 28a. The C1b "prefix shrank" WARN fires on every restore-across-a-restart, and it is a false alarm
+
+Both runs logged, immediately after a **successful** restore:
+`KV prefix for ('default', config key c723d40bc0711ba2) shrank 581 -> 0 tokens - a divergence (or
+eviction) discarded the cache since the last request` (first run: `684 -> 0`). Two things compose: the
+freshly loaded process reports `n_prompt_tokens_processed = 0` right after a restore (`/slots` showed
+`slot_processed: 0` while `n_tokens` was already back at 758), and `last_n_prompt_tokens` is itself one
+turn stale, because the C1b observation runs outside the activation lock — **§24c**, whose "can be one
+observation stale" is now seen live, visible as `581` where the last request had 686. No action taken
+(not asked for). What a reader of a log needs: **a `… -> 0` shrink WARN right after a `kv-restore` line
+is the restart, not a lost cache** — and the wording says the opposite, so this entry is the
+counterweight until someone rewords it.
+
+### 28b. The 4.1 shutdown save does **not** run when the signal reaches the whole process group
+
+The job's teardown sends `SIGTERM` to the gateway's **process group** (the probe starts it with
+`setsid`; `systemd` does the same by default, `KillMode=control-group`). The log:
+`06:57:45.337 SIGTERM received - saving the current profile and stopping the backends` →
+`06:58:07.444 WARN kv-save: GET /slots unavailable (kvslotclient transport failure: client error
+(SendRequest)) - skipping the save for ('default', c723d40bc0711ba2)` → `server shutdown`. The backend
+was SIGTERMed at the same instant, so `save_current_before_stop()` (4.1 → 3.5) found a dying slot,
+blocked ~22 s on it (llama.cpp's own shutdown grace), then took its documented skip path — dirty flag
+kept, previous blob untouched and still valid. Measured consequence: the last two turns (839 tokens)
+were **not** saved.
+
+This is a **scope statement about 4.1, not a defect claim about it**: `save_current_before_stop` is
+unit-tested (3.5), and 4.1's live check ran a *model-less* gateway — so "a signal to the gateway alone
+writes the blob in time" has still never been observed either way; only this failure mode has. If the
+shutdown save matters operationally, the two open questions are whether the operator stops the service
+with a group kill, and whether the save should skip fast instead of waiting 22 s on a slot that is going
+away. Neither is decided here.
+
+### 28c. `load_agents`' "usable" does not mean "starts", and one unstartable config costs ~2 minutes
+
+The first run's detour model, `gemma-4-12b-it-ud-q8-k-xl-small`, aborted every time:
+`/data0/inference/llama.cpp/src/llama-graph.cpp:232: GGML_ASSERT(ubatch->embd_state && "this graph
+requires a state embedding, see llama_batch_ext_set_embd_state()")` → SIGABRT, at build
+`b12242-3b4d6ab3f`. That configuration is one of the **"loaded 99 usable agent configuration(s)"** the
+loader reports: "usable" means the GGUF header parsed, not that a process can run, and the loader does
+not try. Under D20's no-deadline policy one request against such a model costs 4 spawn/abort cycles and
+`died 4 times in a row - giving up` — measured 81.6 s and 69.2 s of wall clock for the two requests,
+each ending `503`. Not a gateway bug (llama.cpp aborts), but it is the shape of the worst case a client
+can pay for, and it says something about the surface: any of the 99 aliases may be in that class, and
+nothing distinguishes them until someone pays ~90 s to find out. Recorded, **no action** (not asked
+for); an alias the operator cares about can be checked with one request on a spare port.
+
+### 28d. Through the gateway, `usage.timings` is gone — so `kvprobe.sh`'s `re_prefilled` reads `null`
+
+Every turn of both runs recorded `re_prefilled: null` while the same completions printed
+`slot print_timing: … prompt eval time = 1581.79 ms / 24 tokens` on the backend's stderr. 3.2e's capture
+(`logs/kvprobe-32e.jsonl`, build `b12020-0ec4027a2`) read that number from `usage.timings.prompt_n`, so
+between that build and `b12242-3b4d6ab3f` the field stopped arriving through the gateway — **which side
+is responsible is not established** (llama.cpp no longer sending it in a non-streaming OpenAI response,
+or the gateway not forwarding it), and it was not worth a third GPU run to find out. Consequence for
+whoever probes next: take the measurement from the gateway log's `prompt eval time` lines (what §28's
+table uses), not the response body — and treat any client-side "how much did I re-prefill"
+instrumentation on this build as blind.
+
+### 28e. Probe-methodology notes, so the next one is cheaper
+
+* **A probe is a bounded dispatched job** (`AGENTS.md` §1 D): one tool call starts it, the job's own
+  `trap` kills the gateway's process group plus any backend on the probe ports, and the call returns
+  only after a `CLEAN` line. This run: `timeout … 300 bash tmp/p5-0-job.sh` → driver 108 s, job 133 s,
+  `TEARDOWN … gateway procs [none] backend procs [none]` / `CLEAN`, `timeout` never fired. A fire drill
+  of exactly that teardown (gateway up, no request sent, group-killed) ran *first*, before any weights
+  moved.
+* A **fresh store directory per run** — otherwise a previous run's blob is a second, invisible
+  explanation for "the restore succeeded". The config key is stable across runs (both of these wrote
+  `c723d40bc0711ba2`), so reuse leaves no trace in the log.
+* The `-small` ctx suffix is what keeps a probe cheap: a 1.6 GB blob instead of the ~4.8 GB §19c saw at
+  `-max`, and an 8× smaller KV pool under the §1 C GTT clause.
+* `-cq8`-style tails are **agent names, not ctx suffixes**. The suffixes are
+  `min/tiny/small/moderate/large/max` or a bare number
+  (`staticmodelconfig/src/model/contextsizeawarealias.rs`) — and a name ending in a number parses as a
+  *custom* ctx, so an alias like `…-32768` silently becomes a lookup of a different (missing) agent.
 
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
