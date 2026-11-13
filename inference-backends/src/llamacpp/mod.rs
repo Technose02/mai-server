@@ -41,6 +41,13 @@ pub struct LlamaCppBackend {
     pub slot_save_path: Option<String>,
     /// Headroom the memory guard insists on, in GiB, on top of an agent's declared footprint
     /// (`runtime.memory-gib`). Only consulted for agents that declare one.
+    ///
+    /// **It has to cover the desktop and the other backend, not just slack.** Measured 2026-11-13: an
+    /// 82 GiB agent passed a 8 GiB reserve at 115 GiB `MemFree`, and the 76 GiB upload then competed
+    /// with the page cache it was streaming through plus the embeddings backend and the compositor —
+    /// `amdgpu_vm_validate() failed`, `vk::Queue::submit: ErrorDeviceLost`, machine frozen. 24 GiB is
+    /// the empirically safe floor for a desktop session plus `bge-m3`; raise it with
+    /// `--memfree-reserve-gib` on a busy box, lower it only on a headless one.
     pub memfree_reserve_gib: u32,
 }
 

@@ -981,8 +981,9 @@ async fn main() {
         // env (or built-in defaults) first, CLI flags below win; see `KvCacheConfig` for what
         // phase 2.1 does with it (parse + report only)
         let mut kv_cache = KvCacheConfig::default();
-        // memory guard headroom (see `RunOptions::memfree_reserve_gib`)
-        let mut memfree_reserve_gib: u32 = 8;
+        // memory guard headroom (see `RunOptions::memfree_reserve_gib`): 24 GiB covers a desktop
+        // session plus the embeddings backend; 8 GiB was measured too small (device lost, 2026-11-13)
+        let mut memfree_reserve_gib: u32 = 24;
 
         while let Some(a) = args.next() {
             if port.is_none() && (a == "--port" || a == "-p") {

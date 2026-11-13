@@ -9,7 +9,7 @@
     "load-mode": "mmap",
     "spec-type": "draft-mtp",
     "spec-draft-n-max": 2,
-    "memory-gib": 20
+    "memory-gib": 22
   },
   "request-defaults": {
     "temperature": 1.0,

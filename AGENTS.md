@@ -130,6 +130,23 @@ fired.
 * **Stable diffusion has no server.** `/api/sd/{config}` spawns `sd-cli` per request and needs the whole pool, so the route stops the LLM — today with **no `save_kv`**, so the chat's context is destroyed unsaved (KV-LOSS C3, `unreviewed-areas.md` §29) — and does not stop the embeddings backend. Decided as **D51** (step **P6**, `agentic-state/SD_POOL_BORROW_TASK.md`): save → stop **both** backends → render → *lazy* restore (the next chat request reloads and restores, the shape P5.0 measured), the whole borrow under the D40 lock, on the chat path. Do **not** re-add the commented-out restore in `stablediffusionrouter.rs`: `process_prompt` returns while the job is still streaming (§29b), so it would reload on top of the diffusion model.
 * **No wall-clock timeouts** on load/save/restore (D20). The wait ends on success, an unresolvable
   name, or 4 consecutive backend deaths.
+* **NEVER make a model whose footprint exceeds ~half of RAM the default chat model, and never leave the
+  guard's reserve at 8 GiB on a desktop session.** Measured 2026-11-13 06:35 (user report: hard freeze
+  and restart): `run_vulkan.sh` started the gateway, which started **bge-m3** and then the 104 GiB MoE
+  (82 GiB declared, reserve 8, `MemFree` 115 GiB -> guard passed); during the 76 GiB upload the device
+  was lost —
+  ```
+  amdgpu 0000:c4:00.0: [drm] *ERROR* amdgpu_vm_validate() failed.
+  amdgpu 0000:c4:00.0: [drm] *ERROR* Not enough memory for command submission!
+  llama-server [stderr]: vk::Queue::submit: ErrorDeviceLost
+  ```
+  and the machine froze. The lesson is *twofold*: (a) `MemFree` at spawn time is not enough when the
+  loader itself streams the 103 GB file through the page cache while the desktop and the embeddings
+  backend hold device memory; (b) a >½-RAM model costs the desktop its GPU. Fixed by: default chat
+  model = the 18 GiB 27B (`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`), guard reserve 8 -> **24 GiB**
+  (desktop + bge-m3), `bge-m3` declares `memory-gib: 3`, and the footprints restated to include
+  KV/compute/projector (Q4_K_XL 88, lowram 30, 27B 22). The 104 GiB agents are now *cold-box only by
+  construction*: they refuse to spawn below 112 GiB free (verified: 503 at 58 GiB free).
 * **Backend policy on this box: Vulkan for LLM serving; ROCm is not a candidate (D52, 2026-11-13).**
   Decode is the metric that matters at scale and Vulkan wins it consistently on every model measured
   (104 GiB MoE: 22.1 vs 16.9 t/s; and `MODE=gpu` on ROCm does not even complete the load — it spins in

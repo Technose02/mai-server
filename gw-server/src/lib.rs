@@ -25,10 +25,15 @@ pub mod model;
 
 // OVERRIDES FOR ENV-VARS
 const DEFAULT_CHAT_LLM_ENV: &str = "DEFAULT_CHAT_LLM";
-/// Fallback when `DEFAULT_CHAT_LLM` is unset: the 104 GiB MoE on Vulkan (21.15 t/s decode at 262144 ctx,
-/// measured 2026-11-13). Keep this and `.env` in step -- a bare `cargo run` must not serve a different
-/// model than the operator scripts do.
-const DEFAULT_CHAT_LLM: &str = "qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8";
+/// Fallback when `DEFAULT_CHAT_LLM` is unset.
+///
+/// **Never point this at a model whose footprint exceeds ~half of RAM.** Measured 2026-11-13: with the
+/// 104 GiB MoE as the default, opening the chat page started an 82 GiB device allocation; with the
+/// embeddings backend and the desktop on the same iGPU the Vulkan device was lost
+/// (`amdgpu_vm_validate() failed`, `vk::Queue::submit: ErrorDeviceLost`) and the machine froze.
+/// The 27B (18 GiB, 18.2 t/s with its MTP head) leaves the desktop room. The big agents stay
+/// available by name for a deliberate switch on a cold box. Keep this and `.env` in step.
+const DEFAULT_CHAT_LLM: &str = "qwen3.8-27b-thinking-ud-q4-k-xl-cq8";
 
 pub const LLAMACPP_EXECDIR_LLM_ENV: &str = "LLAMACPP_EXECDIR_LLM";
 pub const LLAMACPP_EXECDIR_LLM: &str = "/data0/inference/llama.cpp"; // "/data0/inference/llama-cpp-kolibri-1/llama.cpp"

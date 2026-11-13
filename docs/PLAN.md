@@ -480,6 +480,21 @@ weights reclaimable, so all 68 shipped `mlock` configs were migrated. `--rocm` s
 also selects `sd-cli` by backend), but no agent may assume it. Evidence and the profile table:
 `LLAMA_STRIX_HALO_KB.md` §3.2, §5, §19.7.
 
+**D54 (2026-11-13, after a hard freeze) — a default chat model must fit the *desktop*, not just RAM.**
+At 06:35 the machine froze and restarted while `run_vulkan.sh` was running: the gateway started bge-m3
+and then the 104 GiB MoE (default chat model, 82 GiB declared, guard reserve 8 GiB, `MemFree` 115 GiB at
+spawn), and during the upload the Vulkan device was lost (`amdgpu_vm_validate() failed`, `Not enough
+memory for command submission`, `vk::Queue::submit: ErrorDeviceLost`). Three defects, all fixed:
+(1) the default was a >½-RAM model, so opening the chat page could kill the desktop — it is now the
+18 GiB 27B (`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`, 18.2 t/s with its MTP head);
+(2) the guard's 8 GiB reserve did not cover the desktop plus the embeddings backend — default is now
+**24 GiB** (`--memfree-reserve-gib` stays overridable, and it is lower only on a headless box);
+(3) footprints understated their own overhead — they now include KV, compute and the projector
+(Q4_K_XL 88 GiB, low-RAM profile 30, 27B 22), and `bge-m3` declares 3 GiB so the embeddings tenant is
+part of the arithmetic. Verified after the change: the 27B default loads and answers at 59 GiB free;
+the 104 GiB agent is refused at 58 GiB free with a 503 and no device-lost line. **Rule: the 104 GiB
+agents are cold-box only — the guard enforces it now instead of the operator remembering it.**
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

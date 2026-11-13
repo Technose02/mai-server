@@ -11,7 +11,7 @@
     "cache-type-v": "q8_0",
     "spec-type": "draft-mtp",
     "spec-draft-n-max": 2,
-    "memory-gib": 18
+    "memory-gib": 22
   },
   "request-defaults": {
     "temperature": 1.0,
