@@ -751,8 +751,18 @@ async fn create_app(
     )
     .await;
 
-    let model_loader = StaticModelLoader::create_adapter(
+    let model_loader = StaticModelLoader::create_adapter_with_agents_dir(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../staticmodelconfig/static_config_files"),
+        // P1.3b: the operator's own short list, next to the catalogue. Optional — absent means
+        // "catalogue only", which is how every existing checkout behaves.
+        Some(
+            &std::env::var_os("MAISERVER_AGENTS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../staticmodelconfig/agents")
+                }),
+        ),
         security_config.clone(),
     )
     .unwrap();

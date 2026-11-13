@@ -15,9 +15,51 @@ impl StaticModelLoader {
         configurations_dir: &Path,
         security_config: Arc<dyn SecurityConfig>,
     ) -> Result<Arc<dyn ModelLoaderOutPort>, Box<dyn Error>> {
+        Self::create_adapter_with_agents_dir(configurations_dir, None, security_config)
+    }
+
+    /// Same, plus an optional **second** directory of operator-owned agents (P1.3b): the shipped
+    /// `static_config_files/` stays the catalogue of every model the box can serve, while `agents/`
+    /// is the operator's short list. Both are ordinary agent files; the second directory exists so
+    /// that a curated set survives regeneration of the catalogue.
+    ///
+    /// A name may appear only once across both directories — a silent shadow would make "which
+    /// configuration is serving this alias" unanswerable, which is the bug class P5 exists to kill.
+    pub fn create_adapter_with_agents_dir(
+        configurations_dir: &Path,
+        agents_dir: Option<&Path>,
+        security_config: Arc<dyn SecurityConfig>,
+    ) -> Result<Arc<dyn ModelLoaderOutPort>, Box<dyn Error>> {
         // `load_agents` reads both the nested agent format and the legacy flat files, derives all
         // metadata from the GGUF headers, and skips anything that cannot start.
-        let (loaded_agents, _json_files) = load_agents(configurations_dir)?;
+        let (mut loaded_agents, _json_files) = load_agents(configurations_dir)?;
+        if let Some(agents_dir) = agents_dir {
+            if agents_dir.is_dir() {
+                let (extra, _) = load_agents(agents_dir)?;
+                if let Err(message) = check_name_collisions(
+                    &loaded_agents,
+                    &extra,
+                    &format!(
+                        "{} (catalogue) vs {} (operator)",
+                        configurations_dir.display(),
+                        agents_dir.display()
+                    ),
+                ) {
+                    return Err(message.into());
+                }
+                info!(
+                    "loaded {} operator-owned agent(s) from '{}'",
+                    extra.len(),
+                    agents_dir.display()
+                );
+                loaded_agents.extend(extra);
+            } else {
+                info!(
+                    "no operator agent directory at '{}' - using the shipped catalogue only",
+                    agents_dir.display()
+                );
+            }
+        }
 
         info!(
             "loaded {} usable agent configuration(s) from '{}'",
@@ -30,6 +72,42 @@ impl StaticModelLoader {
             security_config,
         }))
     }
+}
+
+/// Refuse a name that would resolve to more than one configuration (P1.3b).
+///
+/// Pure on purpose: the rule is about names, so it is tested without model files. A name (agent or
+/// alias) may appear only once across the two directories — a silent shadow would make "which
+/// configuration is serving this alias" unanswerable, the bug class P5 exists to prevent.
+fn check_name_collisions(
+    catalogue: &[LoadedAgent],
+    extra: &[LoadedAgent],
+    where_: &str,
+) -> Result<(), String> {
+    for agent in extra {
+        for other in catalogue {
+            let clash = other
+                .configuration
+                .answers_to(&agent.configuration.agent)
+                || agent
+                    .configuration
+                    .aliases
+                    .iter()
+                    .any(|alias| other.configuration.answers_to(alias.name()))
+                || other
+                    .configuration
+                    .aliases
+                    .iter()
+                    .any(|alias| agent.configuration.answers_to(alias.name()));
+            if clash {
+                return Err(format!(
+                    "agent '{}' collides with a name already defined in {where_} - a name must resolve to exactly one configuration",
+                    agent.configuration.agent
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -113,5 +191,118 @@ impl ModelLoaderOutPort for StaticModelLoader {
             no_cache_prompt: runtime.no_cache_prompt,
             reasoning_effort: merged.reasoning_effort.clone(),
         }))
+    }
+
+}
+
+#[cfg(test)]
+mod agents_dir_tests {
+    use super::*;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    /// Minimal agent file: a real model path is not needed to prove the *name* rules, and
+    /// `load_agents` skips what cannot start, so the model path must exist — use this binary's own
+    /// file? No: use an existing small file from the repository instead.
+    fn write_agent(dir: &Path, name: &str, alias: Option<&str>) -> std::path::PathBuf {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let model = manifest.join("../staticmodelconfig/Cargo.toml"); // any existing file works for identity
+        let aliases = alias
+            .map(|a| format!(r#", "aliases": ["{a}"]"#))
+            .unwrap_or_default();
+        let body = format!(
+            r#"{{ "agent": "{name}", "model": {{ "model-path": "{}" }}, "runtime": {{ "ctx-size": 8192 }}{aliases} }}"#,
+            model.display()
+        );
+        let path = dir.join(format!("{name}.json"));
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+        path
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mai-agents-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    struct NoSecurity;
+    impl SecurityConfig for NoSecurity {
+        fn get_apikey(&self) -> Option<std::borrow::Cow<'_, str>> {
+            None
+        }
+    }
+
+    fn loaded(dir_tag: &str, name: &str, aliases: &[&str]) -> LoadedAgent {
+        use staticmodelconfig::{AgentConfiguration, GgufMeta};
+        let aliases = aliases
+            .iter()
+            .map(|a| format!(r#""{a}""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(
+            r#"{{ "agent": "{name}", "model": {{ "model-path": "/models/{dir_tag}.gguf" }}, "runtime": {{ "ctx-size": 8192 }}, "aliases": [{aliases}] }}"#
+        );
+        LoadedAgent {
+            configuration: serde_json::from_str::<AgentConfiguration>(&json).unwrap(),
+            meta: GgufMeta {
+                arch: "test".into(),
+                n_layer: 1,
+                n_ctx_train: 262144,
+                n_embd: 1,
+                n_vocab: 1,
+                n_params: 1,
+                size: 1,
+                split_count: 1,
+            },
+        }
+    }
+
+    /// The same name in both directories is refused: silently shadowing one agent with another is
+    /// exactly the "which configuration is serving this alias" bug class P5 exists to prevent.
+    #[test]
+    fn a_name_defined_twice_is_refused() {
+        let catalogue = vec![loaded("a", "duplicated", &[])];
+        let extra = vec![loaded("b", "duplicated", &[])];
+        let error = check_name_collisions(&catalogue, &extra, "cat vs ops").unwrap_err();
+        assert!(error.contains("collides"), "{error}");
+    }
+
+    /// An alias in the operator directory may not shadow a catalogue agent — and the reverse.
+    #[test]
+    fn an_operator_alias_may_not_shadow_a_catalogue_agent() {
+        let catalogue = vec![loaded("a", "catalogue-agent", &[])];
+        let extra = vec![loaded("b", "operator-agent", &["catalogue-agent"])];
+        assert!(check_name_collisions(&catalogue, &extra, "cat vs ops").is_err());
+
+        let catalogue = vec![loaded("a", "catalogue-agent", &["shared-name"])];
+        let extra = vec![loaded("b", "shared-name", &[])];
+        assert!(check_name_collisions(&catalogue, &extra, "cat vs ops").is_err());
+    }
+
+    /// Disjoint names are accepted.
+    #[test]
+    fn disjoint_names_are_accepted() {
+        let catalogue = vec![loaded("a", "one", &["one-alias"])];
+        let extra = vec![loaded("b", "two", &["two-alias"])];
+        assert!(check_name_collisions(&catalogue, &extra, "cat vs ops").is_ok());
+    }
+
+    /// A missing operator directory is not an error: catalogue-only is the behaviour of every
+    /// existing checkout.
+    #[test]
+    fn a_missing_operator_directory_is_fine() {
+        let catalogue = temp_dir("cat3");
+        write_agent(&catalogue, "only-agent", None);
+        let missing = std::env::temp_dir().join("mai-agents-does-not-exist");
+        let _ = std::fs::remove_dir_all(&missing);
+
+        StaticModelLoader::create_adapter_with_agents_dir(
+            &catalogue,
+            Some(&missing),
+            Arc::new(NoSecurity),
+        )
+        .expect("catalogue-only must work");
     }
 }
