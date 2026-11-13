@@ -129,23 +129,30 @@ impl RunBackendProcess for LlamaCppBackend {
             self.memfree_reserve_gib,
         );
         if let Some(need_gib) = process_config.args_handle.memory_gib {
-            let mem_free = mem_free_gib();
-            let available_gib = mem_available_gib();
-            if let (Some(mem_free), Some(shortfall)) = (
-                mem_free,
-                mem_free.map(|mf| memfree_shortfall(mf, need_gib, self.memfree_reserve_gib)),
-            ) && let Some(shortfall) = shortfall
-            {
-                error!(
-                    "refusing to start '{}': it declares {need_gib} GiB resident + {} GiB reserve, but MemFree is only {mem_free:.1} GiB (short by {shortfall:.1} GiB). MemAvailable ({:.1} GiB) is not usable here - device memory comes from physically free pages and amdgpu will not reclaim the model page cache. Free the cache (e.g. posix_fadvise DONTNEED on the model files) or stop another backend.",
-                    process_config.args_handle.alias,
-                    self.memfree_reserve_gib,
-                    available_gib.unwrap_or(0.0),
+            let (free, available, total) = (mem_free_gib(), mem_available_gib(), mem_total_gib());
+            if let (Some(free), Some(available), Some(total)) = (free, available, total) {
+                let gate = gate_for(need_gib, total);
+                let headroom = if gate == "MemFree" { free } else { available };
+                if let Some(shortfall) = shortfall(headroom, need_gib, self.memfree_reserve_gib) {
+                    let hint = if gate == "MemFree" {
+                        "That is a cold-box agent (> 1/3 of RAM): drop the page cache (posix_fadvise DONTNEED on the model files) or boot fresh."
+                    } else {
+                        "Free memory or stop another backend."
+                    };
+                    error!(
+                        "refusing to start '{}': it declares {need_gib} GiB resident + {} GiB reserve, but {gate} is only {headroom:.1} GiB (short by {shortfall:.1} GiB; MemFree {free:.1}, MemAvailable {available:.1}, MemTotal {total:.0}). {hint}",
+                        process_config.args_handle.alias,
+                        self.memfree_reserve_gib,
+                    );
+                    tokio::spawn(async move {
+                        let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                    });
+                    return;
+                }
+                info!(
+                    "memory guard: '{}' needs {need_gib} GiB + {} GiB reserve; {gate} {headroom:.1} GiB - ok",
+                    process_config.args_handle.alias, self.memfree_reserve_gib
                 );
-                tokio::spawn(async move {
-                    let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
-                });
-                return;
             }
         }
         if let (Some(available_gib), Some(free_gib)) = (mem_available_gib(), mem_free_gib()) {
@@ -221,9 +228,13 @@ impl RunBackendProcess for LlamaCppBackend {
 /// memory (GTT) is carved out of *physically free* pages, and the amdgpu allocator does not reclaim
 /// the model's page cache to satisfy it. Measured on this box: a 32 GiB device allocation failed
 /// while `MemAvailable` reported 105 GB and only 6.8 GB were actually free.
-fn memfree_shortfall(mem_free_gib: f64, need_gib: u32, reserve_gib: u32) -> Option<f64> {
+fn gate_for(need_gib: u32, mem_total_gib: f64) -> &'static str {
+    if need_gib as f64 > mem_total_gib / 3.0 { "MemFree" } else { "MemAvailable" }
+}
+
+fn shortfall(headroom_gib: f64, need_gib: u32, reserve_gib: u32) -> Option<f64> {
     let required = need_gib as f64 + reserve_gib as f64;
-    (mem_free_gib < required).then(|| required - mem_free_gib)
+    (headroom_gib < required).then(|| required - headroom_gib)
 }
 
 /// `MemFree` from `/proc/meminfo`, in GiB.
@@ -240,6 +251,10 @@ fn mem_available_gib() -> Option<f64> {
     read_meminfo_gib("MemAvailable:")
 }
 
+fn mem_total_gib() -> Option<f64> {
+    read_meminfo_gib("MemTotal:")
+}
+
 fn read_meminfo_gib(field: &str) -> Option<f64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kib = meminfo
@@ -254,30 +269,33 @@ fn read_meminfo_gib(field: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod memory_guard_tests {
-    use super::memfree_shortfall;
+    use super::{gate_for, shortfall};
 
+    const RAM: f64 = 125.0; // MemTotal of this box, GiB
+
+    /// The reported regression (2026-11-13 17:04): a healthy box has `MemFree` ~1 GiB and ~118 GiB
+    /// available. Small agents must start — gating them on free pages refused even `bge-m3`.
     #[test]
-    fn a_declared_footprint_that_fits_is_allowed() {
-        assert_eq!(memfree_shortfall(120.0, 82, 8), None);
-        assert_eq!(
-            memfree_shortfall(90.0, 82, 8),
-            None,
-            "exactly at the limit fits"
-        );
+    fn a_small_agent_is_gated_on_available_memory() {
+        assert_eq!(gate_for(3, RAM), "MemAvailable");
+        assert_eq!(gate_for(22, RAM), "MemAvailable");
+        assert_eq!(shortfall(117.8, 3, 24), None);
+        assert_eq!(shortfall(117.1, 22, 24), None);
+    }
+
+    /// Above a third of RAM the loader streams the file through the page cache it would have to
+    /// reclaim: demand a cold box (free pages).
+    #[test]
+    fn a_large_agent_is_gated_on_free_pages() {
+        assert_eq!(gate_for(88, RAM), "MemFree");
+        assert_eq!(shortfall(115.2, 88, 24), None, "a cold box passes");
+        assert!(shortfall(1.0, 88, 24).is_some(), "a warm box is refused");
     }
 
     #[test]
     fn a_shortfall_is_reported_in_gib() {
-        assert_eq!(memfree_shortfall(60.0, 82, 8), Some(30.0));
-        assert_eq!(memfree_shortfall(0.0, 28, 8), Some(36.0));
-    }
-
-    /// The guard reads `MemFree`; `MemAvailable` is what it must *not* trust. This pins the
-    /// measured trap: 105 GB "available" while a 32 GiB device allocation failed.
-    #[test]
-    fn available_memory_is_not_evidence_that_a_device_allocation_will_fit() {
-        // memfree 6.8 GiB, agent declares 82 GiB -> refuse, whatever MemAvailable says
-        assert!(memfree_shortfall(6.8, 82, 8).is_some());
+        assert_eq!(shortfall(60.0, 82, 24), Some(46.0));
+        assert_eq!(shortfall(0.0, 28, 24), Some(52.0));
     }
 }
 
