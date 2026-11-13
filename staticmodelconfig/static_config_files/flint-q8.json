@@ -1,0 +1,26 @@
+{
+  "agent": "flint-q8",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/flint-GGUF/flint-Q8_0.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "n-gpu-layers": 99,
+    "load-mode": "mlock",
+    "flash-attn": "on",
+    "batch-size": 2048,
+    "ubatch-size": 512,
+    "cache-reuse": 256,
+    "jinja": true
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 20,
+    "top-p": 0.95,
+    "min-p": 0.0
+  },
+  "capabilities": [
+    "completion"
+  ],
+  "vocab-type": 2
+}
