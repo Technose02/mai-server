@@ -206,7 +206,7 @@ async fn chat_ui_dispatch_for(
         // as the public api, so model-switching and the /model & /stop commands
         // keep working
         (false, "v1/chat/completions") => {
-            post_chat_completions_impl(state.config.clone(), profile, request).await
+            post_chat_completions_impl(state.config.clone(), ChatRoute::Chat, request).await
         }
         (false, "v1/embeddings") => post_embeddings(State(state.config.clone()), request).await,
         // anything else: forwarded transparently - unknown upstream endpoints
@@ -256,7 +256,7 @@ async fn profile_api_dispatch(
         }
         (Method::POST, "chat/completions") => {
             check_bearer(&state.security_config, request.headers())?;
-            post_chat_completions_impl(state.config.clone(), profile, request).await
+            post_chat_completions_impl(state.config.clone(), ChatRoute::Api(profile), request).await
         }
         // embeddings are stateless (separate process, aliases only)
         (Method::POST, "embeddings") => {
@@ -291,10 +291,9 @@ async fn chat_ui_document_for(
 ) -> Result<Response<Body>, StatusCode> {
     let cancel = request_cancel();
     if !state.config.skip_chatui_model_ensure() {
-        let default_model_alias = state
-            .config
-            .models_service()
-            .get_default_languagemodel_alias();
+        // D44: opening the page must neither force the env default nor fight the tracked chat
+        // model — it ensures whatever the chat is actually conversing with.
+        let default_model_alias = state.config.models_service().current_chat_model().await;
         state
             .config
             .models_service()
@@ -429,7 +428,6 @@ async fn forward_ui(
         .await
 }
 
-
 async fn get_models(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     Query(query_map): Query<HashMap<String, String>>,
@@ -458,24 +456,28 @@ async fn get_models_impl(
     }
 }
 
-
 async fn post_completions(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    post_chat_completions_impl(
-        application_config,
-        Profile::default_profile(),
-        request,
-    )
-    .await
+    post_chat_completions_impl(application_config, ChatRoute::Chat, request).await
 }
 
-
+/// Which class of route a completion arrived on — they differ in *who* decides the model
+/// (P5.2, D43/D44/D45). Kept as a type so a future route cannot silently pick the wrong half.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatRoute {
+    /// `/chat/…` and the bare `/api/v1/…`: the chat route. It owns the tracked chat model, honours
+    /// `/model <alias>` and `/stop`, and rewrites `payload["model"]` with what it actually served.
+    Chat,
+    /// `/slot-n/api/v1/…`: an API route. `payload["model"]` is authoritative, `/model` is never
+    /// scanned, and the tracked chat model is only ever *read* (as the model-less fallback).
+    Api(Profile),
+}
 
 async fn post_chat_completions_impl(
     application_config: Arc<dyn ApplicationConfig>,
-    profile: Profile,
+    route: ChatRoute,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     // the raw json body is forwarded (only minimally normalized), so llama.cpp
@@ -485,21 +487,30 @@ async fn post_chat_completions_impl(
     let (client_headers, request_body) = read_request_head_and_body(request).await?;
     let cancel = request_cancel();
 
-    let default_model_alias = application_config
-        .models_service()
-        .get_running_languagemodel_alias()
-        .await
-        .unwrap_or_else(|| {
-            application_config
-                .models_service()
-                .get_default_languagemodel_alias()
-        });
+    // what the *client* claimed, read before normalization fills a default in. On the chat route the
+    // value is ignored (D44); on an API route it is authoritative (a name that does not resolve is a
+    // 503, never a silent fallback).
+    let client_model = serde_json::from_str::<serde_json::Value>(&request_body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("model")
+                .and_then(|model| model.as_str())
+                .map(|model| model.trim().to_owned())
+        })
+        .filter(|model| !model.is_empty());
 
-    let mut payload = normalize_chat_completions_payload(&request_body, &default_model_alias)?;
+    // the running process no longer influences which model is served (D44) — normalization only
+    // needs *an* alias to fill a missing field, and both branches overwrite it below
+    let placeholder_alias = application_config
+        .models_service()
+        .get_default_languagemodel_alias();
+    let mut payload = normalize_chat_completions_payload(&request_body, &placeholder_alias)?;
 
     trace!("request: {}", payload);
 
-    if check_user_prompt_for_stop_llamacpp(&mut payload) {
+    // `/stop` is a chat-route command (D48): an API client must not stop the chat's model
+    if route == ChatRoute::Chat && check_user_prompt_for_stop_llamacpp(&mut payload) {
         use async_openai::types::chat::{
             ChatChoiceStream, ChatCompletionStreamResponseDelta,
             CreateChatCompletionStreamResponse, FinishReason, Role,
@@ -516,7 +527,10 @@ async fn post_chat_completions_impl(
             .languagemodelmanager_service()
             .stop_llamacpp_process()
             .await;
-        application_config.embeddingmodelmanager_service().stop_llamacpp_process().await;
+        application_config
+            .embeddingmodelmanager_service()
+            .stop_llamacpp_process()
+            .await;
         let response_json = serde_json::to_string(&CreateChatCompletionStreamResponse {
             id: "none".into(),
             choices: vec![ChatChoiceStream {
@@ -550,18 +564,70 @@ async fn post_chat_completions_impl(
         return Ok(Sse::new(stream).into_response());
     }
 
-    // the model to make sure is served: the `/model` command wins, then the model the client
-    // asked for (normalization guarantees one is present)
-    let requested_model = extract_model_override_from_last_user_text_in_chat_completions_request(
-        &mut payload,
-    )
-    .unwrap_or_else(|| {
-        payload
-            .get("model")
-            .and_then(|value| value.as_str())
-            .unwrap_or(default_model_alias.as_str())
-            .to_string()
-    });
+    // who decides the model: the chat route by `/model` + the tracked alias; an API route by the
+    // payload alone. Neither consults the running process any more (D44). The profile whose KV
+    // identity the request belongs to is the chat profile on the chat route (it has no url, D43) and
+    // the slot profile on an API route — `ensure_*` resolves it from the variant.
+    let served_model = match route {
+        ChatRoute::Chat => {
+            let command = extract_model_override_from_last_user_text_in_chat_completions_request(
+                &mut payload,
+            );
+            if let (Some(claimed), None) = (&client_model, &command) {
+                warn!(
+                    "chat route ignores payload model '{claimed}' - the chat model is tracked; use `/model <alias>` or a /slot-n route to choose a model"
+                );
+            }
+            let served = application_config
+                .models_service()
+                .ensure_chat_model_is_served(command, &cancel)
+                .await
+                .map_err(|_| {
+                    error!("error serving the chat model");
+                    StatusCode::SERVICE_UNAVAILABLE
+                })?;
+            // llama.cpp must see the truth, not what the client guessed
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "model".to_owned(),
+                    serde_json::Value::String(served.clone()),
+                );
+            }
+            served
+        }
+        ChatRoute::Api(profile) => {
+            let requested = match client_model.clone() {
+                Some(requested) => requested,
+                None => {
+                    // absent means "give me what the chat is using" (D45) — read, never write
+                    let chat_model = application_config
+                        .models_service()
+                        .current_chat_model()
+                        .await;
+                    info!(
+                        "completion on /{}/api/v1 carries no model - using the chat model '{chat_model}'",
+                        profile.url_name()
+                    );
+                    chat_model
+                }
+            };
+            application_config
+                .models_service()
+                .ensure_api_model_is_served(profile, &requested, &cancel)
+                .await
+                .map_err(|_| {
+                    error!("error serving requested model '{requested}'");
+                    StatusCode::SERVICE_UNAVAILABLE
+                })?;
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "model".to_owned(),
+                    serde_json::Value::String(requested.clone()),
+                );
+            }
+            requested
+        }
+    };
 
     application_config
         .stable_diffusion_service()
@@ -572,22 +638,11 @@ async fn post_chat_completions_impl(
     // into the process: switching them must not reload a 90 GB model.
     if let Some(request_defaults) = application_config
         .models_service()
-        .get_request_defaults(&requested_model)
+        .get_request_defaults(&served_model)
         .await
     {
         apply_request_defaults(&mut payload, &request_defaults);
     }
-
-
-    application_config
-        .models_service()
-        .ensure_requested_languagemodel_is_served(profile, &requested_model, &cancel)
-        .await
-        .map_err(|_| {
-            error!("error serving requested model '{requested_model}'");
-            // 503 makes the ui retry instead of sticking on a fatal error screen
-            StatusCode::SERVICE_UNAVAILABLE
-        })?;
 
     let payload = serde_json::to_string(&payload).map_err(|e| {
         error!("error serializing chat-completions payload: {e}");
@@ -599,7 +654,6 @@ async fn post_chat_completions_impl(
         .process_chat_completions_json(client_headers, payload)
         .await
 }
-
 
 async fn post_embeddings(
     State(application_config): State<Arc<dyn ApplicationConfig>>,
@@ -626,7 +680,6 @@ async fn post_embeddings_impl(
         .unwrap_or(default_model_alias.as_str())
         .to_string();
 
-
     application_config
         .models_service()
         .ensure_requested_embeddingmodel_is_served(&requested_model, &cancel)
@@ -646,7 +699,6 @@ async fn post_embeddings_impl(
         .process_embedding_json(client_headers, payload)
         .await
 }
-
 
 async fn api_fallback(
     State(application_config): State<Arc<dyn ApplicationConfig>>,

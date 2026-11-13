@@ -171,6 +171,9 @@ struct MockModelsService {
     ensure_llm_profiles: Arc<Mutex<Vec<String>>>,
     ensure_embedding_calls: Arc<Mutex<Vec<String>>>,
     ordering: Arc<Mutex<Vec<String>>>,
+    /// The tracked chat model (D44): written only by the chat route, read by model-less API
+    /// requests. Starts at the deployment default, like the real `KvSlotState`.
+    chat_model: Arc<Mutex<Option<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -212,13 +215,15 @@ impl ModelsServiceInPort for MockModelsService {
         command_alias: Option<String>,
         cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
     ) -> Result<String, ()> {
-        let alias = command_alias.unwrap_or_else(|| self.get_default_languagemodel_alias());
+        let tracked = self.current_chat_model().await;
+        let alias = command_alias.unwrap_or(tracked);
         self.ensure_requested_languagemodel_is_served(
             gw_server::domain::profile::Profile::default_profile(),
             &alias,
             cancel,
         )
         .await?;
+        *self.chat_model.lock().unwrap() = Some(alias.clone());
         Ok(alias)
     }
 
@@ -228,12 +233,21 @@ impl ModelsServiceInPort for MockModelsService {
         alias: &str,
         cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
     ) -> Result<(), ()> {
+        // mirrors the real service: an unknown alias is a 503, and the tracked chat model is
+        // never written by an API route (D45)
+        if alias == "does-not-exist" {
+            return Err(());
+        }
         self.ensure_requested_languagemodel_is_served(profile, alias, cancel)
             .await
     }
 
     async fn current_chat_model(&self) -> String {
-        self.get_default_languagemodel_alias()
+        self.chat_model
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.get_default_languagemodel_alias())
     }
 
     async fn ensure_requested_embeddingmodel_is_served(
@@ -585,10 +599,12 @@ async fn post_chat_v1_chat_completions_re_enters_the_pipeline() {
     // it went through the gateway pipeline (model-ensure + typed request),
     // NOT through a plain ui-forward
     assert_eq!(captures[0].method, "PIPELINE");
-    assert!(captures[0].body.contains("mock-alias"));
+    // D44: the chat route **ignores** the payload's model and forwards the tracked chat model
+    // instead — the process, and a client's guess, no longer select the model here.
+    assert!(!captures[0].body.contains("\"model\":\"mock-alias\""));
     assert_eq!(
         app.ensure_llm_calls.lock().unwrap().as_slice(),
-        ["mock-alias".to_string()]
+        ["mock-default-llm".to_string()]
     );
 
     // a write without bearer must be rejected before the pipeline runs
@@ -1722,11 +1738,13 @@ async fn resumable_streams_are_not_byte_perturbed() {
     // The keepalive wrapper has to drop content-length (it grows the body);
     // for a resumable stream it must not wrap at all, because the client resumes
     // at a *wire byte offset* that has to match the backend's replay buffer.
-    let upstream = upstream::MockUpstream::start(|_path| Answer::Fixed(
-        200,
-        vec![("content-type".into(), "text/event-stream".into())],
-        b"data: chunk\n\n".to_vec(),
-    ))
+    let upstream = upstream::MockUpstream::start(|_path| {
+        Answer::Fixed(
+            200,
+            vec![("content-type".into(), "text/event-stream".into())],
+            b"data: chunk\n\n".to_vec(),
+        )
+    })
     .await;
 
     let security: Arc<dyn SecurityConfig> = Arc::new(MockSecurityConfig { apikey: None });
@@ -1793,4 +1811,160 @@ async fn pipeline_accepts_hop_by_hop_client_headers() {
     let captures = app.captures();
     assert_eq!(captures.len(), 1);
     assert_eq!(captures[0].method, "PIPELINE");
+}
+
+// ---------------------------------------------------------------------------------------------
+// P5.2b — the route contract: who decides the model (D43/D44/D45)
+// ---------------------------------------------------------------------------------------------
+
+/// POST a chat-completions body on `uri` with the test bearer.
+async fn post_chat(app: &TestApp, uri: &str, body: serde_json::Value) -> StatusCode {
+    app.request(
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("authorization", format!("Bearer {TEST_KEY}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+    .status()
+}
+
+/// The `model` the gateway forwarded in the last captured pipeline request.
+fn forwarded_model(app: &TestApp) -> String {
+    let captures = app.captures();
+    let body = &captures.last().expect("a request was forwarded").body;
+    let value: serde_json::Value = serde_json::from_str(body).expect("a json payload");
+    value
+        .get("model")
+        .and_then(|model| model.as_str())
+        .expect("the forwarded payload has a model")
+        .to_owned()
+}
+
+/// (7) The reported bug: a tool request on a slot route must not re-target the chat.
+#[tokio::test]
+async fn an_api_route_never_re_targets_the_chat() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let tool = json!({
+        "model": "other-alias",
+        "messages": [{"role": "user", "content": "tool turn"}]
+    });
+    assert_eq!(
+        post_chat(&app, "/slot-1/api/v1/chat/completions", tool).await,
+        StatusCode::OK
+    );
+
+    // a model-less chat request afterwards still resolves to the tracked chat model
+    let chat = json!({"messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(
+        post_chat(&app, "/chat/v1/chat/completions", chat).await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded_model(&app), "mock-default-llm");
+}
+
+/// (8) The bare `/api/v1/chat/completions` is the chat route as well (D43).
+#[tokio::test]
+async fn the_bare_api_route_is_a_chat_route() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let chat = json!({"messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(
+        post_chat(&app, "/api/v1/chat/completions", chat).await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded_model(&app), "mock-default-llm");
+}
+
+/// (9) The chat route ignores `payload["model"]` and forwards the tracked alias.
+#[tokio::test]
+async fn the_chat_route_ignores_the_payload_model() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let chat = json!({
+        "model": "something-else",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    assert_eq!(
+        post_chat(&app, "/api/v1/chat/completions", chat).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        forwarded_model(&app),
+        "mock-default-llm",
+        "llama.cpp must see the tracked alias, not the client's guess"
+    );
+    assert_eq!(
+        app.ensure_llm_calls.lock().unwrap().as_slice(),
+        ["mock-default-llm".to_string()]
+    );
+}
+
+/// (10) A model-less API request falls back to the *tracked* chat model and keeps its profile.
+#[tokio::test]
+async fn a_model_less_api_request_uses_the_tracked_chat_model() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    // the chat route switches to another-alias via the /model command
+    let switch = json!({
+        "messages": [{"role": "user", "content": "/model other-alias and then hi"}]
+    });
+    assert_eq!(
+        post_chat(&app, "/chat/v1/chat/completions", switch).await,
+        StatusCode::OK
+    );
+
+    let no_model = json!({"messages": [{"role": "user", "content": "tool turn"}]});
+    assert_eq!(
+        post_chat(&app, "/slot-1/api/v1/chat/completions", no_model).await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded_model(&app), "other-alias");
+    assert_eq!(
+        app.ensure_llm_profiles.lock().unwrap().last().map(String::as_str),
+        Some("slot-1"),
+        "the API request keeps its own profile"
+    );
+}
+
+/// (11) An unresolvable alias on an API route is a 503 — never a silent fallback — and the
+/// tracked chat model is untouched.
+#[tokio::test]
+async fn an_unknown_model_on_an_api_route_is_a_503() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let bad = json!({
+        "model": "does-not-exist",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    assert_eq!(
+        post_chat(&app, "/slot-1/api/v1/chat/completions", bad).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let chat = json!({"messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(
+        post_chat(&app, "/chat/v1/chat/completions", chat).await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded_model(&app), "mock-default-llm");
+}
+
+/// (12) A `/model` prefix inside the text is *content* on an API route: no switch, no rewrite.
+#[tokio::test]
+async fn a_model_command_on_an_api_route_neither_switches_nor_rewrites() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let quoted = json!({
+        "messages": [{"role": "user", "content": "/model other-alias is a command the chat route parses"}]
+    });
+    assert_eq!(
+        post_chat(&app, "/slot-1/api/v1/chat/completions", quoted).await,
+        StatusCode::OK
+    );
+    let captures = app.captures();
+    let forwarded = &captures.last().expect("forwarded").body;
+    assert_eq!(forwarded_model(&app), "mock-default-llm");
+    assert!(
+        forwarded.contains("/model other-alias"),
+        "the user text must reach llama.cpp unmodified: {forwarded}"
+    );
 }

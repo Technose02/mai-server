@@ -224,10 +224,16 @@ unless the step is about loading a model on purpose.
   `chat_lock` that makes resolve→activate→record atomic, and validation-on-read (an alias that no
   longer resolves is dropped with a warning instead of pinning every model-less chat request to 503).
   Four service tests pin it (chat records, model-less follows the tracked alias, an API route never
-  re-targets the chat, a failed activation records nothing). **Next is P5.2b (the router half):** the
-  chat/API split of `post_chat_completions_impl`, the `payload["model"]` rewrite, and
-  `get_running_languagemodel_alias()` off the request path — behaviour-visible, so it needs the six
-  integration tests from the task doc. **P5.1b also changed a fact to keep in mind:** `--kv-cache-profiles N` counts *table
+  re-targets the chat, a failed activation records nothing).
+  **P5.2b (the router half) landed 2026-11-13:** `ChatRoute::{Chat, Api(profile)}`, the chat/API split,
+  the `payload["model"]` rewrite with the served alias, `/stop` restricted to the chat route, `/model`
+  never scanned on API routes, `get_running_languagemodel_alias()` off the request path, and
+  `chat_ui_document_for` using `current_chat_model()`. Six integration tests pin the contract
+  (an API route never re-targets the chat; the bare `/api/v1/…` is a chat route; the chat route
+  ignores `payload["model"]`; a model-less API request uses the tracked alias and keeps its profile;
+  an unknown model on an API route is a 503 without touching the tracked alias; `/model` in user text
+  on an API route neither switches nor rewrites). **Next is P5.3 — aliases** (an alias may override
+  only `request-defaults`; it is parsed and unused today). **P5.1b also changed a fact to keep in mind:** `--kv-cache-profiles N` counts *table
   entries* and entry 0 is not a URL, so `3` routes `slot-1` and `slot-2` only.
   **P6 (SD pool borrow, D51)** is decided and independent: P6.1 (the pre-stop save + honest KV state +
   stop the embeddings backend + take the D40 lock) fixes a live data-loss bug and does not wait for P5.2
