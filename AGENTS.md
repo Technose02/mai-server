@@ -130,8 +130,18 @@ fired.
 * **Stable diffusion has no server.** `/api/sd/{config}` spawns `sd-cli` per request and needs the whole pool, so the route stops the LLM — today with **no `save_kv`**, so the chat's context is destroyed unsaved (KV-LOSS C3, `unreviewed-areas.md` §29) — and does not stop the embeddings backend. Decided as **D51** (step **P6**, `agentic-state/SD_POOL_BORROW_TASK.md`): save → stop **both** backends → render → *lazy* restore (the next chat request reloads and restores, the shape P5.0 measured), the whole borrow under the D40 lock, on the chat path. Do **not** re-add the commented-out restore in `stablediffusionrouter.rs`: `process_prompt` returns while the job is still streaming (§29b), so it would reload on top of the diffusion model.
 * **No wall-clock timeouts** on load/save/restore (D20). The wait ends on success, an unresolvable
   name, or 4 consecutive backend deaths.
-* `mlock` is the default: `mmap` hangs on the ROCm path for the 93.7 GB model (>120 s, memory *not*
-  exhausted) while it works on Vulkan. `mmap` stays opt-in per agent.
+* **Backend policy on this box: Vulkan for LLM serving; ROCm is not a candidate (D52, 2026-11-13).**
+  Decode is the metric that matters at scale and Vulkan wins it consistently on every model measured
+  (104 GiB MoE: 22.1 vs 16.9 t/s; and `MODE=gpu` on ROCm does not even complete the load — it spins in
+  context init at any ctx, KB `LLAMA_STRIX_HALO_KB.md` §7.1). ROCm retains exactly one working fast
+  path (`-lm none`, "pinned": 16.9 t/s but 111 GiB resident and the best prefill, 389 t/s); keep it in
+  mind for prefill-heavy work, not for serving. `--rocm` stays in the binary (stable diffusion uses
+  `sd-cli` too), but no agent config should assume it.
+* **`mmap` is the default, `mlock` is deprecated.** `mlock` existed as the ROCm workaround (mmap
+  stalled >120 s on the 93.7 GB model *on ROCm*). With Vulkan-only serving that workaround has no
+  reason to exist, and it is actively harmful: mlock pins the weights so they can never be reclaimed,
+  while `mmap` measures identical in speed (16.14 vs 16.05 t/s, 27B, 2026-11-13) and leaves them
+  reclaimable. All 68 shipped `mlock` configs were migrated to `mmap`; do not reintroduce it.
 * The ctx suffix in the alias **is** the transport for the context size (`…-max` = 262144),
   bounded by the agent's `ctx-size` (D19). Keep it.
 * Sampling / `chat_template_kwargs` / `reasoning_effort` are per-request payload defaults, never

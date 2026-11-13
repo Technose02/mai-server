@@ -95,6 +95,8 @@ pub struct LlamaCppRunConfigDto {
     pub spec_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub spec_draft_n_max: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    pub memory_gib: Option<u32>,
     #[serde(default)]
     pub cpu_moe: bool,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
@@ -175,6 +177,7 @@ impl LlamaCppRunConfigDto {
             args_handle: Arc::new(LlamaCppConfigArgs {
                 alias: self.alias.clone(),
                 api_key: api_key.map(Into::<String>::into),
+                memory_gib: self.memory_gib,
                 cpu_moe: self.cpu_moe,
                 moe_cache_mib: self.moe_cache_mib,
                 moe_cache_cpu_share: self.moe_cache_cpu_share,
@@ -241,6 +244,7 @@ impl From<LlamaCppRunConfig> for LlamaCppRunConfigDto {
             cache_reuse: value.args_handle.cache_reuse,
             spec_type: value.args_handle.spec_type.clone(),
             spec_draft_n_max: value.args_handle.spec_draft_n_max,
+            memory_gib: value.args_handle.memory_gib,
             cpu_moe: value.args_handle.cpu_moe,
             moe_cache_mib: value.args_handle.moe_cache_mib,
             moe_cache_cpu_share: value.args_handle.moe_cache_cpu_share,

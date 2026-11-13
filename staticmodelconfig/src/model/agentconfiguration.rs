@@ -95,6 +95,15 @@ pub struct RuntimeParams {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub moe_cache_cpu_share: Option<f32>,
 
+    /// Expected **resident footprint in GiB** (device buffers + KV + compute + projector), declared by
+    /// the operator. Not a llama.cpp flag: it feeds the memory guard, which refuses to spawn when
+    /// `MemFree` is short (see `inference-backends`). `MemAvailable` is the wrong number on this box —
+    /// device-visible memory comes from *physically free* pages and amdgpu does not reclaim the model
+    /// page cache. Measured footprints: 82 GiB for the 104 GiB MoE in `MODE=gpu` (experts in GTT,
+    /// table file-backed), 111 GiB for the same model with `-lm none`, ~28 GB with `cpu-moe`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub memory_gib: Option<u32>,
+
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub jinja: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
@@ -271,6 +280,7 @@ impl From<ModelConfiguration> for AgentConfiguration {
                 cpu_moe: false,
                 moe_cache_mib: None,
                 moe_cache_cpu_share: None,
+                memory_gib: None,
                 jinja: legacy.jinja,
                 no_warmup: legacy.no_warmup,
                 no_context_shift: legacy.no_context_shift,

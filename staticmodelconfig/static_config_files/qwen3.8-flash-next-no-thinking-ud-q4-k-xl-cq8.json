@@ -18,7 +18,8 @@
     "tensor-overrides": [
       "per_layer_token_embd=CPU"
     ],
-    "jinja": true
+    "jinja": true,
+    "memory-gib": 82
   },
   "request-defaults": {
     "temperature": 0.7,

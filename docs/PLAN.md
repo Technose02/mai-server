@@ -469,6 +469,17 @@ Both build dirs: build 11829 / commit 184f65360 · ROCm lib offload arch: gfx115
 
 ---
 
+**D52 (2026-11-13) — backend policy: Vulkan only for LLM serving on this box; `mmap` everywhere.**
+Measured, same build, same flags: the 104 GiB MoE decodes 22.1 t/s on Vulkan vs 16.9 on ROCm, and
+`MODE=gpu` on ROCm never finishes context init (spins at 100 % of one core, no I/O, `/health` stuck;
+reproduced at ctx 16384 and 262144). Decode throughput is the metric that matters at scale, so ROCm is
+dropped from the serving path; its one working fast path (`-lm none`/pinned, 16.9 t/s, but 389 t/s
+prefill and 111 GiB resident) is documented for prefill-heavy work only. Consequence: the `mlock`
+default was a ROCm workaround and is now deprecated — `mmap` measures identical in speed and keeps the
+weights reclaimable, so all 68 shipped `mlock` configs were migrated. `--rocm` stays (stable diffusion
+also selects `sd-cli` by backend), but no agent may assume it. Evidence and the profile table:
+`LLAMA_STRIX_HALO_KB.md` §3.2, §5, §19.7.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

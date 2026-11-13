@@ -39,6 +39,9 @@ pub struct LlamaCppBackend {
     /// The gateway only ever passes the canonical directory of its KV-cache store, and only
     /// to the **language-model** backend (the embeddings server gets no save path).
     pub slot_save_path: Option<String>,
+    /// Headroom the memory guard insists on, in GiB, on top of an agent's declared footprint
+    /// (`runtime.memory-gib`). Only consulted for agents that declare one.
+    pub memfree_reserve_gib: u32,
 }
 
 impl LlamaCppBackend {
@@ -108,8 +111,41 @@ impl RunBackendProcess for LlamaCppBackend {
             return;
         }
 
-        if let Some(available_gib) = mem_available_gib() {
-            info!("spawning backend with {available_gib:.1} GiB RAM available");
+        // Memory guard (fail closed) for agents that declare `runtime.memory-gib`: the gateway is the
+        // only thing between a 104 GiB model and a box that will thrash for minutes before failing.
+        info!(
+            "memory guard: agent '{}' declares {} GiB, reserve {} GiB",
+            process_config.args_handle.alias,
+            process_config
+                .args_handle
+                .memory_gib
+                .map(|g| format!("{g}"))
+                .unwrap_or_else(|| "no footprint (unguarded)".to_owned()),
+            self.memfree_reserve_gib,
+        );
+        if let Some(need_gib) = process_config.args_handle.memory_gib {
+            let mem_free = mem_free_gib();
+            let available_gib = mem_available_gib();
+            if let (Some(mem_free), Some(shortfall)) =
+                (mem_free, mem_free.map(|mf| memfree_shortfall(mf, need_gib, self.memfree_reserve_gib)))
+                && let Some(shortfall) = shortfall
+            {
+                error!(
+                    "refusing to start '{}': it declares {need_gib} GiB resident + {} GiB reserve, but MemFree is only {mem_free:.1} GiB (short by {shortfall:.1} GiB). MemAvailable ({:.1} GiB) is not usable here - device memory comes from physically free pages and amdgpu will not reclaim the model page cache. Free the cache (e.g. posix_fadvise DONTNEED on the model files) or stop another backend.",
+                    process_config.args_handle.alias,
+                    self.memfree_reserve_gib,
+                    available_gib.unwrap_or(0.0),
+                );
+                tokio::spawn(async move {
+                    let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                });
+                return;
+            }
+        }
+        if let (Some(available_gib), Some(free_gib)) = (mem_available_gib(), mem_free_gib()) {
+            info!(
+                "spawning backend with {available_gib:.1} GiB available ({free_gib:.1} GiB actually free)"
+            );
         }
 
         // provide std-streams
@@ -173,21 +209,66 @@ impl RunBackendProcess for LlamaCppBackend {
     }
 }
 
+/// Why an agent's declared footprint does not fit, or `None` when it does.
+///
+/// Deliberately keyed on **MemFree**, not `MemAvailable`: on a unified-memory APU the device-visible
+/// memory (GTT) is carved out of *physically free* pages, and the amdgpu allocator does not reclaim
+/// the model's page cache to satisfy it. Measured on this box: a 32 GiB device allocation failed
+/// while `MemAvailable` reported 105 GB and only 6.8 GB were actually free.
+fn memfree_shortfall(mem_free_gib: f64, need_gib: u32, reserve_gib: u32) -> Option<f64> {
+    let required = need_gib as f64 + reserve_gib as f64;
+    (mem_free_gib < required).then(|| required - mem_free_gib)
+}
+
+/// `MemFree` from `/proc/meminfo`, in GiB.
+fn mem_free_gib() -> Option<f64> {
+    read_meminfo_gib("MemFree:")
+}
+
 /// `MemAvailable` from `/proc/meminfo`, in GiB.
 ///
 /// Informational only: the gateway deliberately does not refuse to load a model because memory
 /// looks tight. It logs the number so that a slow load or a thrashing machine can be explained
 /// afterwards instead of guessed at.
 fn mem_available_gib() -> Option<f64> {
+    read_meminfo_gib("MemAvailable:")
+}
+
+fn read_meminfo_gib(field: &str) -> Option<f64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kib = meminfo
         .lines()
-        .find(|line| line.starts_with("MemAvailable:"))?
+        .find(|line| line.starts_with(field))?
         .split_whitespace()
         .nth(1)?
         .parse::<f64>()
         .ok()?;
     Some(kib / 1024.0 / 1024.0)
+}
+
+#[cfg(test)]
+mod memory_guard_tests {
+    use super::memfree_shortfall;
+
+    #[test]
+    fn a_declared_footprint_that_fits_is_allowed() {
+        assert_eq!(memfree_shortfall(120.0, 82, 8), None);
+        assert_eq!(memfree_shortfall(90.0, 82, 8), None, "exactly at the limit fits");
+    }
+
+    #[test]
+    fn a_shortfall_is_reported_in_gib() {
+        assert_eq!(memfree_shortfall(60.0, 82, 8), Some(30.0));
+        assert_eq!(memfree_shortfall(0.0, 28, 8), Some(36.0));
+    }
+
+    /// The guard reads `MemFree`; `MemAvailable` is what it must *not* trust. This pins the
+    /// measured trap: 105 GB "available" while a 32 GiB device allocation failed.
+    #[test]
+    fn available_memory_is_not_evidence_that_a_device_allocation_will_fit() {
+        // memfree 6.8 GiB, agent declares 82 GiB -> refuse, whatever MemAvailable says
+        assert!(memfree_shortfall(6.8, 82, 8).is_some());
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +283,7 @@ mod slot_save_path_tests {
             llama_cpp_command: "./build-rocm/bin/llama-server".to_owned(),
             llama_cpp_execdir: "/data0/inference/llama.cpp".to_owned(),
             slot_save_path: slot_save_path.map(str::to_owned),
+            memfree_reserve_gib: 8,
         }
     }
 

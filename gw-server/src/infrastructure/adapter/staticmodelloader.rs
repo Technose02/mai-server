@@ -89,6 +89,7 @@ impl ModelLoaderOutPort for StaticModelLoader {
             cache_reuse: runtime.cache_reuse,
             spec_type: runtime.spec_type.clone(),
             spec_draft_n_max: runtime.spec_draft_n_max,
+            memory_gib: runtime.memory_gib,
             cpu_moe: runtime.cpu_moe,
             moe_cache_mib: runtime.moe_cache_mib,
             moe_cache_cpu_share: runtime.moe_cache_cpu_share,

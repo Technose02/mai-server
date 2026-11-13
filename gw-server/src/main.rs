@@ -436,6 +436,10 @@ pub struct RunOptions {
     /// off by default: when the ui is served under /chat, the worker's precache
     /// pins a stale document + bundle across llama.cpp rebuilds.
     pub chat_pwa: bool,
+    /// Headroom, in GiB, that the memory guard demands on top of an agent's declared
+    /// `runtime.memory-gib` before it refuses to spawn the backend (`--memfree-reserve-gib`,
+    /// default 8). Only agents that declare a footprint are guarded.
+    pub memfree_reserve_gib: u32,
 }
 
 #[derive(Default)]
@@ -729,6 +733,7 @@ async fn create_app(
         accelerator_backend.llamacpp_command(),
         backend_config.llm_execdir.clone(),
         kv_startup.slot_save_path.clone(),
+        run_options.memfree_reserve_gib,
     )
     .await;
     let llamacpp_embeddings_backend_controller = LlamaCppControllerAdapter::create_adapter(
@@ -738,6 +743,7 @@ async fn create_app(
         backend_config.embeddings_execdir.clone(),
         // the embeddings server never saves slot KV (design §11: the LLM controller only)
         None,
+        run_options.memfree_reserve_gib,
     )
     .await;
 
@@ -961,6 +967,8 @@ async fn main() {
         // env (or built-in defaults) first, CLI flags below win; see `KvCacheConfig` for what
         // phase 2.1 does with it (parse + report only)
         let mut kv_cache = KvCacheConfig::default();
+        // memory guard headroom (see `RunOptions::memfree_reserve_gib`)
+        let mut memfree_reserve_gib: u32 = 8;
 
         while let Some(a) = args.next() {
             if port.is_none() && (a == "--port" || a == "-p") {
@@ -1008,6 +1016,11 @@ async fn main() {
             }
 
             // ---- KV-cache policy (phase 2.1: parsed, validated, logged; nothing else) ----
+            if a == "--memfree-reserve-gib" {
+                let value = args.next().expect("no value for \"--memfree-reserve-gib\" provided");
+                memfree_reserve_gib = cli_number::<u32>("--memfree-reserve-gib", &value);
+            }
+
             if a == "--kv-cache-persistence-location" {
                 let value = args.next().expect(
                     "no value for \"--kv-cache-persistence-location\" provided (a path, or 'none')",
@@ -1092,6 +1105,8 @@ async fn main() {
             None => 8443,
         };
         let host = override_host.unwrap_or(IpAddr::V4(Ipv4Addr::from([0, 0, 0, 0])));
+        // the memory guard's headroom, parsed above (RunOptions is the carrier to create_app)
+        run_options.memfree_reserve_gib = memfree_reserve_gib;
         (
             host,
             port,
@@ -1157,6 +1172,8 @@ async fn main() {
     // `--slot-save-path` (the embeddings backend gets none). `None` when persistence is off
     // for this run — no directory, no flag. The orphan reaping above the store open is what
     // makes the sweep below safe (D33).
+    // parsed above; the guard only consults it for agents that declare `runtime.memory-gib`
+
     let kv_startup = KvCacheStartup {
         slot_save_path: kv_store.store().and_then(|store| {
             match store.dir().to_str() {

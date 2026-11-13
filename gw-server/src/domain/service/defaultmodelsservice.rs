@@ -1065,6 +1065,7 @@ mod kv_state_tests {
             cache_reuse: None,
             spec_type: None,
             spec_draft_n_max: None,
+            memory_gib: None,
             cpu_moe: false,
             moe_cache_mib: None,
             moe_cache_cpu_share: None,

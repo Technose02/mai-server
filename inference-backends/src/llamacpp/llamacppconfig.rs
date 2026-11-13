@@ -287,6 +287,10 @@ pub struct LlamaCppConfigArgs {
     pub moe_cache_mib: Option<u32>,
     /// `--moe-cache-cpu-share`: share of the cache misses the CPU computes instead of uploading.
     pub moe_cache_cpu_share: Option<f32>,
+    /// Expected resident footprint in GiB, declared by the agent. Never reaches argv: it is the input
+    /// of the memory guard in `run_backend_process`. Deliberately **not** part of `group_key` — it does
+    /// not change what the process computes, only whether we are willing to start it now.
+    pub memory_gib: Option<u32>,
     /// `--override-tensor`: per-tensor buffer placement, e.g. `["per_layer_token_embd=CPU"]`.
     /// Measured on Vulkan 2026-11-13: not *required* for `qwen4exp` — with `--load-mode mmap` the
     /// lazy table already stays host-side (byte-identical buffer sizes with and without it) — so
@@ -642,6 +646,7 @@ mod group_key_tests {
             cache_reuse: None,
             spec_type: None,
             spec_draft_n_max: None,
+            memory_gib: None,
             cpu_moe: false,
             moe_cache_mib: None,
             moe_cache_cpu_share: None,

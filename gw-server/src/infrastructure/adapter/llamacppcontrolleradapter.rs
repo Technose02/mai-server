@@ -20,6 +20,8 @@ impl LlamaCppControllerAdapter {
         // The gateway passes the KV-cache store's canonical directory for the
         // language-model backend only; the embeddings backend gets `None`.
         slot_save_path: Option<String>,
+        // headroom the memory guard demands on top of an agent's declared `runtime.memory-gib`
+        memfree_reserve_gib: u32,
     ) -> Arc<dyn LlamaCppControllerOutPort> {
         let llama_cpp_command = llama_cpp_command.into();
         info!("using llama_cpp_command '{}'", llama_cpp_command);
@@ -30,6 +32,7 @@ impl LlamaCppControllerAdapter {
             llama_cpp_command,
             llama_cpp_execdir: llama_cpp_execdir.into(),
             slot_save_path,
+            memfree_reserve_gib,
         })
         .await;
 

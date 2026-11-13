@@ -16,7 +16,8 @@
     "cache-reuse": 256,
     "spec-type": "draft-mtp",
     "spec-draft-n-max": 2,
-    "jinja": true
+    "jinja": true,
+    "memory-gib": 18
   },
   "request-defaults": {
     "temperature": 1.0,

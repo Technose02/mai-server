@@ -19,6 +19,7 @@ async fn main() {
         llama_cpp_command: "./build/bin/llama-server".to_owned(),
         llama_cpp_execdir: "/data0/inference/llama.cpp/".to_owned(),
         slot_save_path: None,
+        memfree_reserve_gib: 8,
     };
 
     let llama_cpp_backend_controller =
@@ -60,6 +61,7 @@ async fn main() {
             cache_reuse: None,
             spec_type: None,
             spec_draft_n_max: None,
+            memory_gib: None,
             cpu_moe: false,
             moe_cache_mib: None,
             moe_cache_cpu_share: None,
@@ -111,6 +113,7 @@ async fn main() {
             cache_reuse: None,
             spec_type: None,
             spec_draft_n_max: None,
+            memory_gib: None,
             cpu_moe: false,
             moe_cache_mib: None,
             moe_cache_cpu_share: None,

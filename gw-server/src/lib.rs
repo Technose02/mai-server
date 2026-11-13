@@ -25,7 +25,10 @@ pub mod model;
 
 // OVERRIDES FOR ENV-VARS
 const DEFAULT_CHAT_LLM_ENV: &str = "DEFAULT_CHAT_LLM";
-const DEFAULT_CHAT_LLM: &str = "qwen3.8-27b-thinking-swift15-gsq-rco-iq3"; // "qwen3.8-27b-thinking-gsq-rco-iq3-cq8-max"
+/// Fallback when `DEFAULT_CHAT_LLM` is unset: the 104 GiB MoE on Vulkan (21.15 t/s decode at 262144 ctx,
+/// measured 2026-11-13). Keep this and `.env` in step -- a bare `cargo run` must not serve a different
+/// model than the operator scripts do.
+const DEFAULT_CHAT_LLM: &str = "qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8";
 
 pub const LLAMACPP_EXECDIR_LLM_ENV: &str = "LLAMACPP_EXECDIR_LLM";
 pub const LLAMACPP_EXECDIR_LLM: &str = "/data0/inference/llama.cpp"; // "/data0/inference/llama-cpp-kolibri-1/llama.cpp"
