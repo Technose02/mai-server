@@ -640,10 +640,16 @@ What the control run settles:
       *Verified:* 25 integration tests pass — the 23 pre-existing ones unchanged (frozen surface)
       plus two new ones (agent pins + injects; unknown agent → 404, no capture, no ensure).
       Any name the loader knows already works as an agent today (`agent == alias` for legacy files).
-- [ ] **P1.3b — agent directory + discovery.** A dedicated `agents/` directory (three files to
+- [x] **P1.3b — agent directory + discovery.** A dedicated `agents/` directory (three files to
       start, count is config) loaded *in addition* to `static_config_files/`, so the agent
       definitions never change `/v1/models`; plus `GET /agents` for discovery. Legacy configs stay
       resolvable as agents by their alias.
+      **Done 2026-11-13 (mechanism; directory empty by design):** `staticmodelconfig/agents/` is loaded
+      alongside the catalogue (`MAISERVER_AGENTS_DIR` overrides; absent = catalogue only), a name may
+      exist only once across both directories (pure rule + 4 tests; collisions refused, not shadowed),
+      and `GET /agents` was deliberately **not** added — after P5.3 several names for one model are an
+      alias, and a file belongs in `agents/` only when the variant differs in something a process is
+      built from (D53). Remaining value: operator-owned names surviving catalogue regeneration.
 - [x] **P1.4 — sampling/template out of the process identity.** `apply_request_defaults()` fills
       `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty`, `seed`,
       `chat_template_kwargs` and `reasoning_effort` into the payload only where the client sent
