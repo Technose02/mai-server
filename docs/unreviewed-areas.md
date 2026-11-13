@@ -133,13 +133,16 @@ becomes a trap.
 | field | state |
 | --- | --- |
 | `runtime.slots` | parsed, unused — belongs to the KV-slot work (P2) |
-| `runtime.tensor-overrides` | parsed; the loader logs a warning and does **not** emit `--override-tensor` |
+| `runtime.tensor-overrides` | **wired** (2026-11-13): emitted as `--override-tensor`, part of the process identity |
 | `runtime.prio` | wired |
 | `aliases` | unused (see above) |
 
-`tensor-overrides` is the interesting one: on Vulkan the `qwen4exp` per-layer embedding table
-(`ple.*`) stays host-side, and `-ot 'ple.*=CPU'` would make that placement explicit instead of
-implicit (P3.1). Ten lines in `LlamaCppConfigArgs::apply`.
+`tensor-overrides` was the interesting one and is now closed: on Vulkan the `qwen4exp` per-layer
+embedding table already stays host-side by default (measured byte-identical buffer sizes with and
+without the override — `CPU_Mapped 27465.95 MiB` + `Vulkan0 78056.39 MiB`), so `-ot
+'per_layer_token_embd=CPU'` makes an existing placement explicit rather than changing it.
+`cpu-moe`, `moe-cache-mib` and `moe-cache-cpu-share` were added at the same time: they are what makes
+the low-RAM profile expressible (8.25 t/s in ~28 GB versus 21.15 t/s in ~82 GiB).
 
 ## 8. Overrides kept only for payload stability
 

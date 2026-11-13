@@ -69,9 +69,31 @@ pub struct RuntimeParams {
     pub spec_draft_n_max: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub prio: Option<u8>,
-    /// Per-tensor placement overrides, e.g. `["ple.*=CPU"]`.
+    /// Per-tensor placement overrides (`-ot`), e.g. `["per_layer_token_embd=CPU"]`.
+    ///
+    /// Optional, not a requirement: with `load-mode: mmap` the >4 GiB lazy tensor already stays
+    /// host-side on Vulkan (measured byte-identical buffer sizes with and without the override).
+    /// Use it to pin a placement down so a future default change cannot move a 26.8 GiB table into
+    /// device memory.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tensor_overrides: Option<Vec<String>>,
+
+    /// `--cpu-moe`: compute the MoE expert FFN on the CPU instead of the GPU. Measured on this box:
+    /// ~50 GiB/s effective versus ~140 with the experts on the GPU, i.e. a 104 GiB MoE drops from
+    /// ~21 t/s to ~8 t/s — but its resident footprint falls from ~82 GiB to ~20 GB. That trade is the
+    /// whole point of this flag: use it when RAM, not speed, is the constraint.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub cpu_moe: bool,
+
+    /// `--moe-cache-mib`: keep this many MiB of the host experts in a device-side LRU. Only meaningful
+    /// together with `cpu-moe`. Measured: 8 GiB buys +30 % decode over plain `cpu-moe` (13.1 vs 9.8
+    /// t/s) for 8 GiB of device memory; 48/64 GiB buy more decode but destroy prefill.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub moe_cache_mib: Option<u32>,
+
+    /// `--moe-cache-cpu-share`: share (0.0–1.0) of cache misses the CPU computes instead of uploading.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub moe_cache_cpu_share: Option<f32>,
 
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub jinja: bool,
@@ -244,6 +266,11 @@ impl From<ModelConfiguration> for AgentConfiguration {
                 spec_draft_n_max: legacy.spec_draft_n_max,
                 prio: legacy.prio,
                 tensor_overrides: None,
+                // the legacy (flat) format never carried MoE placement: it always meant "everything
+                // the GPU can take", which is `cpu_moe: false`
+                cpu_moe: false,
+                moe_cache_mib: None,
+                moe_cache_cpu_share: None,
                 jinja: legacy.jinja,
                 no_warmup: legacy.no_warmup,
                 no_context_shift: legacy.no_context_shift,

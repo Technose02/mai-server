@@ -696,7 +696,11 @@ save/restore test shares the window with P3.
 
 1. Where does prefill time go? (P3.1)
 2. Does `512/128` beat `2048/512` on this box, contrary to the current assumption? (P3.2)
-3. Is the 26.8 GiB pinned block exactly the `ple` table (→ `-ot 'ple.*=CPU'` reproducible)? (P3.1)
+3. ~~Is the 26.8 GiB pinned block exactly the `ple` table (→ `-ot 'ple.*=CPU'` reproducible)? (P3.1)~~
+   **Answered 2026-11-13:** yes, and it is host-side *by default* — with `load-mode: mmap` the buffer
+   sizes are byte-identical with and without `--override-tensor per_layer_token_embd=CPU`
+   (`CPU_Mapped 27465.95` / `Vulkan0 78056.39`), and decode is unchanged (21.13 vs 21.15 t/s). The
+   override is now wired for explicitness, not because it changes placement.
 4. Does `ngram-simple` accept well on the real agentic prompt mix? (P3.3)
 5. Real blob size per agent on `kolibri` (SWA + checkpoints)? (P3.4)
 6. Which of the 27 model files are worth keeping? (3 in daily use)

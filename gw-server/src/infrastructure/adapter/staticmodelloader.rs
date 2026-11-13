@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use inference_backends::LlamaCppConfigArgs;
 use staticmodelconfig::{ContextSizeAwareAlias, LoadedAgent, load_agents};
 use std::{error::Error, path::Path, sync::Arc};
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 pub struct StaticModelLoader {
     loaded_agents: Vec<LoadedAgent>,
@@ -24,15 +24,6 @@ impl StaticModelLoader {
             loaded_agents.len(),
             configurations_dir.display()
         );
-
-        for agent in &loaded_agents {
-            if agent.configuration.runtime.tensor_overrides.is_some() {
-                warn!(
-                    "agent '{}': `tensor-overrides` is configured but not wired into the command line yet (see P3.1) - ignoring it",
-                    agent.configuration.agent
-                );
-            }
-        }
 
         Ok(Arc::new(Self {
             loaded_agents,
@@ -98,6 +89,10 @@ impl ModelLoaderOutPort for StaticModelLoader {
             cache_reuse: runtime.cache_reuse,
             spec_type: runtime.spec_type.clone(),
             spec_draft_n_max: runtime.spec_draft_n_max,
+            cpu_moe: runtime.cpu_moe,
+            moe_cache_mib: runtime.moe_cache_mib,
+            moe_cache_cpu_share: runtime.moe_cache_cpu_share,
+            tensor_overrides: runtime.tensor_overrides.clone(),
             no_context_shift: runtime.no_context_shift,
             no_cont_batching: runtime.no_cont_batching,
             min_p: defaults.min_p,

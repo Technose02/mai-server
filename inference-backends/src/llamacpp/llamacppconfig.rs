@@ -278,6 +278,21 @@ pub struct LlamaCppConfigArgs {
     pub cache_reuse: Option<i16>,
     pub spec_type: Option<String>,
     pub spec_draft_n_max: Option<u8>,
+
+    /// `--cpu-moe`: keep the MoE expert FFN on the host and compute it on the CPU threads. That is
+    /// the *slow* path on this machine (50 GiB/s versus ~140 on the GPU, measured), so it exists for
+    /// the low-RAM profile only, where a 104 GiB MoE then runs in ~20 GB of RAM.
+    pub cpu_moe: bool,
+    /// `--moe-cache-mib`: device-side LRU slice of the host experts (only meaningful with `cpu_moe`).
+    pub moe_cache_mib: Option<u32>,
+    /// `--moe-cache-cpu-share`: share of the cache misses the CPU computes instead of uploading.
+    pub moe_cache_cpu_share: Option<f32>,
+    /// `--override-tensor`: per-tensor buffer placement, e.g. `["per_layer_token_embd=CPU"]`.
+    /// Measured on Vulkan 2026-11-13: not *required* for `qwen4exp` — with `--load-mode mmap` the
+    /// lazy table already stays host-side (byte-identical buffer sizes with and without it) — so
+    /// this exists to make the placement explicit instead of implicit.
+    pub tensor_overrides: Option<Vec<String>>,
+
     pub no_context_shift: bool,
     pub no_cont_batching: bool,
     pub min_p: Option<f32>,
@@ -324,7 +339,8 @@ impl LlamaCppConfigArgs {
             key,
             "model={}|mmproj={:?}|draft={:?}|prio={:?}|ngl={:?}|ctx={:?}|load={:?}|fa={:?}\
              |fit={:?}|b={:?}|ub={:?}|ctk={:?}|ctv={:?}|cram={:?}|creuse={:?}|spec={:?}\
-             |specmax={:?}|jinja={}|warmup={}|shift={}|contb={}|embd={}|prompt={}\
+             |specmax={:?}|cpumoe={}|moecache={:?}|moeshare={:?}|ot={:?}\
+             |jinja={}|warmup={}|shift={}|contb={}|embd={}|prompt={}\
              |reasoning={:?}|budget={:?}",
             self.model_path,
             self.mmproj_path,
@@ -343,6 +359,10 @@ impl LlamaCppConfigArgs {
             self.cache_reuse,
             self.spec_type,
             self.spec_draft_n_max,
+            self.cpu_moe,
+            self.moe_cache_mib,
+            self.moe_cache_cpu_share,
+            self.tensor_overrides,
             self.jinja,
             self.no_warmup,
             self.no_context_shift,
@@ -506,6 +526,26 @@ impl LlamaCppConfigArgs {
             argv.push(spec_draft_n_max.to_string());
         }
 
+        // Weight placement: `cpu_moe` is what makes the low-RAM profile possible (the experts stay
+        // in host memory); without it `n_gpu_layers` decides and the GPU computes them.
+        if self.cpu_moe {
+            argv.push("--cpu-moe".to_owned());
+        }
+        if let Some(moe_cache_mib) = self.moe_cache_mib {
+            argv.push("--moe-cache-mib".to_owned());
+            argv.push(moe_cache_mib.to_string());
+        }
+        if let Some(share) = self.moe_cache_cpu_share {
+            argv.push("--moe-cache-cpu-share".to_owned());
+            argv.push(format!("{share:.2}"));
+        }
+        if let Some(overrides) = &self.tensor_overrides {
+            for one in overrides {
+                argv.push("--override-tensor".to_owned());
+                argv.push(one.clone());
+            }
+        }
+
         if self.no_context_shift {
             argv.push("--no-context-shift".to_owned());
         }
@@ -602,6 +642,10 @@ mod group_key_tests {
             cache_reuse: None,
             spec_type: None,
             spec_draft_n_max: None,
+            cpu_moe: false,
+            moe_cache_mib: None,
+            moe_cache_cpu_share: None,
+            tensor_overrides: None,
             no_context_shift: false,
             no_cont_batching: false,
             min_p: Some(0.0),
@@ -723,6 +767,35 @@ mod group_key_tests {
             out
         };
         assert_eq!(strip(a.argv_args()), strip(b.argv_args()));
+    }
+
+    /// The MoE placement knobs must reach the command line *and* the process identity: they change
+    /// which buffers exist, so two agents that differ only here must not share a process (and a KV
+    /// cache). Measured on this box, `cpu-moe` is the difference between ~21 t/s in 82 GiB and
+    /// ~8 t/s in 20 GB, so it is never a cosmetic flag.
+    #[test]
+    fn moe_placement_and_tensor_overrides_reach_argv_and_the_group_key() {
+        let mut args = base();
+        args.cpu_moe = true;
+        args.moe_cache_mib = Some(8192);
+        args.moe_cache_cpu_share = Some(0.5);
+        args.tensor_overrides = Some(vec!["per_layer_token_embd=CPU".into()]);
+
+        let argv = args.argv_args();
+        let joined = argv.join(" ");
+        assert!(argv.iter().any(|a| a == "--cpu-moe"), "{argv:?}");
+        assert!(joined.contains("--moe-cache-mib 8192"), "{argv:?}");
+        assert!(joined.contains("--moe-cache-cpu-share 0.50"), "{argv:?}");
+        assert!(
+            joined.contains("--override-tensor per_layer_token_embd=CPU"),
+            "{argv:?}"
+        );
+
+        // ... and they are part of the identity, unlike the sampling flags
+        let mut plain = base();
+        assert_ne!(plain.group_key(), args.group_key());
+        plain.cpu_moe = true;
+        assert_ne!(plain.group_key(), args.group_key(), "cache size must matter");
     }
 
     #[test]
