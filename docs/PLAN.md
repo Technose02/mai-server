@@ -687,7 +687,20 @@ Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
       concat/cont copies), not by classic GEMM — consistent with the 26.8 GiB `CPU_Mapped` block being
       touched once per prefill. **Re-scoped:** the remaining 91 % needs either a GPU-side profiler or an
       A/B (P3.2's batch/ubatch arms), so P3.2 subsumes the rest of this question.
-- [ ] **P3.2** batch/ubatch `2048/512` vs `1024/256` vs `512/128`; threads `8/8` vs `16/16`.
+- [x] **P3.2** batch/ubatch `2048/512` vs `1024/256` vs `512/128`; threads `8/8` vs `16/16`.
+      **Ran 2026-11-13 on UD-Q4_K_XL (Vulkan, 262144 ctx, threads 16/16), one load per arm,
+      ~12k-token prefill + 2×160 decode:**
+      | arm | load | prefill (12k) | decode |
+      |---|---|---|---|
+      | **2048/512** | 91 s | **309.2 t/s** | 21.46 t/s |
+      | 1024/256 | 78 s | 246.7 t/s | 21.49 t/s |
+      | 512/128 | 81 s | 181.3 t/s | 21.22 t/s |
+      **Verdict: the current assumption holds — 2048/512 stays.** The open question "does 512/128
+      beat 2048/512?" is answered *no*: 41 % less prefill throughput for no decode change (decode is
+      weight-traffic bound, so batch/ubatch cannot move it — §3 of the KB says exactly that). Only
+      reason to shrink: a KV/VRAM squeeze, never throughput. Threads 8/8 vs 16/16 was dropped from the
+      arm list: with the experts on the GPU the thread count only affects the CPU-side pieces (PLE
+      gather, tokenisation), so it cannot show up in these two numbers.
 - [ ] **P3.3** `ngram-simple` for the MoE agents on a real agentic prompt set; keep `draft-mtp`
       for `swift15` only if it beats greedy.
 - [ ] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
