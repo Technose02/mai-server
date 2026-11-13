@@ -74,6 +74,31 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         requested_model_variant: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()>;
+    /// **CHAT ROUTE** (the bare host: `/chat/…`, `/api/v1/…`). Resolve the chat model — the
+    /// `/model <alias>` prefix, else the tracked `chat_model_alias`, else `DEFAULT_CHAT_LLM` — make
+    /// it served on the default profile, **record** it, and return the alias actually served so the
+    /// router can rewrite `payload["model"]` (D44). A failed activation records nothing.
+    async fn ensure_chat_model_is_served(
+        &self,
+        command_alias: Option<String>,
+        cancel: &Arc<dyn RequestCancel>,
+    ) -> Result<String, ()>;
+
+    /// **API ROUTE** (`/slot-n/api/v1/…`). Serve `alias` on `profile`. Never touches the tracked
+    /// chat alias (D45) — an API request must not change what the chat converses with.
+    async fn ensure_api_model_is_served(
+        &self,
+        profile: Profile,
+        alias: &str,
+        cancel: &Arc<dyn RequestCancel>,
+    ) -> Result<(), ()>;
+
+    /// The alias the chat route converses with: the tracked one, or `DEFAULT_CHAT_LLM` when
+    /// nothing has been tracked yet — and also when the tracked alias no longer resolves (agent
+    /// file removed/renamed), which is dropped with a warning so it cannot pin every model-less
+    /// chat request to `503`.
+    async fn current_chat_model(&self) -> String;
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,

@@ -207,6 +207,35 @@ impl ModelsServiceInPort for MockModelsService {
             .push(profile.url_name().to_string());
         Ok(())
     }
+    async fn ensure_chat_model_is_served(
+        &self,
+        command_alias: Option<String>,
+        cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
+    ) -> Result<String, ()> {
+        let alias = command_alias.unwrap_or_else(|| self.get_default_languagemodel_alias());
+        self.ensure_requested_languagemodel_is_served(
+            gw_server::domain::profile::Profile::default_profile(),
+            &alias,
+            cancel,
+        )
+        .await?;
+        Ok(alias)
+    }
+
+    async fn ensure_api_model_is_served(
+        &self,
+        profile: gw_server::domain::profile::Profile,
+        alias: &str,
+        cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
+    ) -> Result<(), ()> {
+        self.ensure_requested_languagemodel_is_served(profile, alias, cancel)
+            .await
+    }
+
+    async fn current_chat_model(&self) -> String {
+        self.get_default_languagemodel_alias()
+    }
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,

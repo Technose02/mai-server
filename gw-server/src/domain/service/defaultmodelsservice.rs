@@ -38,6 +38,11 @@ pub struct KvSlotState {
     pub last_known_cfg: Option<Arc<LlamaCppConfigArgs>>,
     pub dirty: HashMap<(Profile, String), bool>,
     pub last_n_prompt_tokens: HashMap<(Profile, String), u64>,
+    /// The alias the **chat route** converses with (D44). `None` until the first chat request,
+    /// which resolves to `DEFAULT_CHAT_LLM`. Only the chat route writes it; API routes read it as
+    /// their model-less fallback and never touch it (D45) — that is why the running process no
+    /// longer selects the model for a model-less request.
+    pub chat_model_alias: Option<String>,
 }
 
 impl KvSlotState {
@@ -45,6 +50,19 @@ impl KvSlotState {
     /// served.
     fn set_current_profile(&mut self, profile: Profile) {
         self.current_profile = Some(profile);
+    }
+
+    /// Record the alias the chat route served (`None` never happens: the route resolves a value
+    /// before it activates, so a successful activation always has one).
+    fn set_chat_model_alias(&mut self, alias: String) {
+        self.chat_model_alias = Some(alias);
+    }
+
+    /// Drop a tracked alias that no longer resolves (agent file removed/renamed): without this a
+    /// deleted agent would pin every model-less chat request to `503` with no escape but a
+    /// hand-typed `/model` (P5.2, validation-on-read).
+    fn forget_chat_model_alias(&mut self) {
+        self.chat_model_alias = None;
     }
 
     /// A model switch is about to stop the running backend, after which the process state no
@@ -99,6 +117,11 @@ pub struct DefaultModelsService {
     /// wanted configuration and the KV-state update run under it, so concurrent requests for
     /// different models serialize on the one slot instead of cancelling each other's loads
     activation_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes *chat* resolution + activation + record (P5.2). The chat route is the only
+    /// writer of `chat_model_alias`, so this lock is what makes "tracked alias" and "served
+    /// configuration" impossible to desynchronize between two concurrent chat requests. It is
+    /// always taken *before* `activation_lock` (never the other way round), so no cycle.
+    chat_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl DefaultModelsService {
@@ -134,7 +157,25 @@ impl DefaultModelsService {
             kv_max_gb,
             kv_llama_build,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
+    }
+
+    /// The chat model as it stands, validated (P5.2). Does **not** take `chat_lock`: the write
+    /// path (`ensure_chat_model_is_served`) holds it and calls this, so taking it here would
+    /// deadlock. Everything else may call it freely.
+    async fn resolve_chat_model(&self) -> String {
+        let tracked = { self.kv_state.lock().unwrap().chat_model_alias.clone() };
+        if let Some(alias) = tracked {
+            if self.model_loader.get_model_configuration(&alias).await.is_ok() {
+                return alias;
+            }
+            warn!(
+                "tracked chat model '{alias}' no longer resolves (agent removed or renamed) - dropping it and falling back to the default"
+            );
+            self.kv_state.lock().unwrap().forget_chat_model_alias();
+        }
+        self.get_default_languagemodel_alias()
     }
 
     fn create_run_config_from_args_and_current_state(
@@ -830,6 +871,48 @@ impl ModelsServiceInPort for DefaultModelsService {
         default_chat_llm
     }
 
+    async fn ensure_chat_model_is_served(
+        &self,
+        command_alias: Option<String>,
+        cancel: &Arc<dyn RequestCancel>,
+    ) -> Result<String, ()> {
+        // Resolve -> activate -> record under one lock. Only the chat route writes the tracked
+        // alias, so this lock is exactly what keeps "tracked" and "served" in step (P5.2).
+        let _chat = self.chat_lock.lock().await;
+        let alias = match command_alias {
+            Some(command) => command,
+            None => self.resolve_chat_model().await,
+        };
+        self.ensure_requested_languagemodel_is_served(Profile::default_profile(), &alias, cancel)
+            .await?;
+        self.kv_state
+            .lock()
+            .unwrap()
+            .set_chat_model_alias(alias.clone());
+        info!("chat model is '{alias}'");
+        Ok(alias)
+    }
+
+    async fn ensure_api_model_is_served(
+        &self,
+        profile: Profile,
+        alias: &str,
+        cancel: &Arc<dyn RequestCancel>,
+    ) -> Result<(), ()> {
+        if profile.is_default() {
+            // cannot happen through a URL (the default profile has no segment); stated here so a
+            // future caller does not turn the chat profile into an API target by accident
+            warn!("API route resolved to the chat profile - serving '{alias}' there anyway");
+        }
+        // never records: an API request must not change what the chat converses with (D45)
+        self.ensure_requested_languagemodel_is_served(profile, alias, cancel)
+            .await
+    }
+
+    async fn current_chat_model(&self) -> String {
+        self.resolve_chat_model().await
+    }
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model: &str,
@@ -1141,6 +1224,7 @@ mod kv_state_tests {
             kv_max_gb: 64,
             kv_llama_build: None,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -1174,6 +1258,7 @@ mod kv_state_tests {
             kv_max_gb,
             kv_llama_build,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -3876,6 +3961,137 @@ mod kv_state_tests {
             kv.dirty.get(&(profile("default"), key_a)),
             Some(&true),
             "kept on failure"
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // P5.2 — the tracked chat model (D44/D45): who resolves the model, and who may record it
+    // ---------------------------------------------------------------------------------------
+
+    /// A service whose loader knows `modelA`/`modelB`, with the slot running `modelA`.
+    fn chat_model_service() -> (
+        DefaultModelsService,
+        Arc<std::sync::Mutex<KvSlotState>>,
+    ) {
+        let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
+        let cfg_b = test_args("modelB", "/models/b.gguf", ContextSize::T8192);
+        // a model-less chat request resolves to the deployment default (`DEFAULT_CHAT_LLM`, or the
+        // env override) — that name must resolve here too, or the fixture would test a 503
+        let mut configs = HashMap::from([
+            ("modelA".to_owned(), cfg_a.clone()),
+            ("modelB".to_owned(), cfg_b.clone()),
+        ]);
+        configs.insert(crate::DEFAULT_CHAT_LLM.to_owned(), cfg_a.clone());
+        if let Ok(override_name) = std::env::var(crate::DEFAULT_CHAT_LLM_ENV) {
+            configs.insert(override_name, cfg_a.clone());
+        }
+        let loader = Arc::new(TestLoader { configs });
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            None,
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let service = build_service(llm, emb, loader, kv.clone(), None);
+        (service, kv)
+    }
+
+    /// The chat route records what it served, and a later model-less chat request follows it
+    /// instead of "whatever the process happens to run" (the D44 bug).
+    #[tokio::test]
+    async fn the_chat_route_tracks_the_alias_it_served() {
+        let (service, kv) = chat_model_service();
+
+        // nothing tracked, no command -> the default, and that is what gets recorded
+        let served = service.ensure_chat_model_is_served(None, &no_cancel()).await.unwrap();
+        assert_eq!(served, service.get_default_languagemodel_alias());
+        assert_eq!(
+            kv.lock().unwrap().chat_model_alias.as_deref(),
+            Some(served.as_str())
+        );
+
+        // `/model modelB` -> served and recorded; the next model-less request follows it
+        let served = service
+            .ensure_chat_model_is_served(Some("modelB".to_owned()), &no_cancel())
+            .await
+            .unwrap();
+        assert_eq!(served, "modelB");
+        let next = service.ensure_chat_model_is_served(None, &no_cancel()).await.unwrap();
+        assert_eq!(next, "modelB", "a model-less chat request follows the tracked alias");
+        assert_eq!(service.current_chat_model().await, "modelB");
+    }
+
+    /// An API request on a slot profile serves its own model and must **not** change what the
+    /// chat converses with (D45).
+    #[tokio::test]
+    async fn an_api_request_never_changes_the_tracked_chat_model() {
+        let (service, kv) = chat_model_service();
+        service
+            .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+            .await
+            .unwrap();
+        assert_eq!(service.current_chat_model().await, "modelA");
+
+        service
+            .ensure_api_model_is_served(profile("slot-1"), "modelB", &no_cancel())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            service.current_chat_model().await,
+            "modelA",
+            "an API route must not re-target the chat"
+        );
+        assert_eq!(
+            kv.lock().unwrap().chat_model_alias.as_deref(),
+            Some("modelA")
+        );
+    }
+
+    /// A tracked alias that no longer resolves (agent file removed/renamed) must not pin every
+    /// model-less chat request to a 503: it is dropped and the default is used.
+    #[tokio::test]
+    async fn an_unresolvable_tracked_alias_falls_back_and_is_forgotten() {
+        let (service, kv) = chat_model_service();
+        kv.lock()
+            .unwrap()
+            .set_chat_model_alias("ghost-agent".to_owned());
+
+        assert_eq!(
+            service.current_chat_model().await,
+            service.get_default_languagemodel_alias()
+        );
+        assert!(
+            kv.lock().unwrap().chat_model_alias.is_none(),
+            "the unresolvable alias is dropped, not kept"
+        );
+    }
+
+    /// A failed activation records nothing — the tracked alias keeps pointing at a model that
+    /// actually got served.
+    #[tokio::test]
+    async fn a_failed_chat_activation_does_not_record() {
+        let (service, kv) = chat_model_service();
+        service
+            .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+            .await
+            .unwrap();
+
+        let failed = service
+            .ensure_chat_model_is_served(Some("does-not-exist".to_owned()), &no_cancel())
+            .await;
+        assert!(failed.is_err(), "an unresolvable model is a 503, never a fallback");
+        assert_eq!(
+            kv.lock().unwrap().chat_model_alias.as_deref(),
+            Some("modelA"),
+            "the failed attempt must not overwrite the tracked alias"
         );
     }
 }

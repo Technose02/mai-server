@@ -1511,6 +1511,30 @@ mod shutdown_hook_tests {
         ) -> Result<(), ()> {
             unimplemented!()
         }
+        async fn ensure_chat_model_is_served(
+            &self,
+            command_alias: Option<String>,
+            _cancel: &Arc<dyn RequestCancel>,
+        ) -> Result<String, ()> {
+            let alias = command_alias.unwrap_or_else(|| self.get_default_languagemodel_alias());
+            self.recorder.record("ensure-chat-model");
+            Ok(alias)
+        }
+
+        async fn ensure_api_model_is_served(
+            &self,
+            _profile: Profile,
+            _alias: &str,
+            _cancel: &Arc<dyn RequestCancel>,
+        ) -> Result<(), ()> {
+            self.recorder.record("ensure-api-model");
+            Ok(())
+        }
+
+        async fn current_chat_model(&self) -> String {
+            self.get_default_languagemodel_alias()
+        }
+
         async fn ensure_requested_embeddingmodel_is_served(
             &self,
             _requested_model_variant: &str,
