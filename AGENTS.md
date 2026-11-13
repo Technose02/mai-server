@@ -211,6 +211,12 @@ fired.
 
 ## 4. Verification
 
+**A quiet-box pass does not verify a servicing change.** The `mlock`→`mmap` migration measured
+speed-identical on an idle machine and then froze the box twice on a live desktop (D55): `mmap` turns the
+weights into userptr file pages, and the driver cannot keep those validated while VS Code, a browser and
+a compositor also use the GPU. So: measure the flags on the machine *as it is used*, and check the buffer
+line (`CPU_Mapped` = userptr/fragile, `Vulkan0` = device buffer/robust) rather than only the t/s.
+
 No hand-over script and no session-end ceremony: verify in the session that made the change, with
 plain cargo:
 
