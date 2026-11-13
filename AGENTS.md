@@ -222,10 +222,27 @@ plain cargo:
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
-cargo test  -q --workspace --lib                      # 149 passed + 1 ignored (130 gw-server + 9 + 10, as of 3.6)
-cargo test  -q -p gw-server --bin gw-server           # 11  (--lib does NOT run bin tests)
-cargo test  -q -p gw-server --test chat_ui_integration # 32  (mocks only, ~20 s)
+cargo test --release --workspace -- --test-threads=1  # EVERY `test result:` line, measured 2026-11-13:
+#   139 lib (gw-server) + 13 bin + 37 integration (chat_ui) + 14 lib (inference-backends, 1 ignored)
+#   + 13 lib (staticmodelconfig) + 0 (managed_process) — six suites in four crates
+cargo test -q -p gw-server --lib                      # parallel is green too since 2026-11-13
 ```
+
+**Two traps in that recipe.** (1) `--test-threads=1` used to be *required*: `kv_state_tests` failed 1-2
+tests in ~3 parallel runs because `temp_model_file()` created a path every test shares with a
+check-then-write, so siblings truncated it while another test's manifest check read len+mtime. That is
+fixed (locked once-per-process creation, 0/10 red after), so run the parallel form as well — it is the
+cheap way to catch the next one. (2) A workspace run stops at the first failing suite by default and the
+suite order is not fixed: read **every** `test result:` line, not the first. A four-suite reading of a
+six-suite workspace is how a deterministically failing `staticmodelconfig` test survived a whole session
+(2026-11-13).
+
+For a live check, spare ports only (§1 rule A): `--no-https --port 18443` with
+`LLAMACPP_LLM_PORT=11450 LLAMACPP_EMBEDDINGS_PORT=11451`. Then `curl -s --compressed -o /dev/null -w
+'%{http_code}' http://127.0.0.1:18443/chat/` → **200**; without `--compressed` the same URL answers
+**415** (pre-existing header quirk, not a failure). A completion goes to **`/api/v1/chat/completions`**
+(the chat route) or `/{profile}/api/v1/…` — the root `/v1/chat/completions` is a deliberate `404`
+(D46), and on the chat route a payload `model` is ignored (D44).
 
 Commit only after those are green, and report what was verified. A step that needs a **second live
 gateway** (the startup log, port behaviour, a real request) is fine whenever the ladder allows it:
@@ -234,9 +251,14 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
-* **P5 is the open phase: the chat route and the tracked chat model** (operator decisions D43-D50 in
+* **P5 is COMPLETE (2026-11-13)** — the chat route and the tracked chat model (operator decisions D43-D50 in
   `docs/PLAN.md` §2, 2026-11-09; design amendment `docs/kv-cache-profiles.md` §21; implementation plan
-  `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`). The bare host is the **chat route** (`/chat`,
+  `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`). **What is open now is not in this list**: read
+  `agentic-state/HANDOFF-NEXT-SESSION.md` §1 — P3.3's cold-box arm (needs ≥ 112 GiB `MemFree`), R5/§8-5
+  (SWA blob size, needs a kolibri window), the stream-key registry (**needs one operator decision:
+  slot, profile or `X-Conversation-Id`?**), P6.1 (needs D40) and the parked `slots.count`. P3 is closed:
+  P3.1-P3.4 measured, **P3.5 recommended for retirement** (D52 decides the backend matrix, and
+  `allow-cross-backend: false` exists to forbid the restore P3.5 would test). The bare host is the **chat route** (`/chat`,
   `/api/v1/…`), `/slot-n/api/v1/…` are the **API routes**; `default` stops being a URL segment (plain
   `404`, no redirect) and `/{profile}/chat…` disappears; the chat's model is **tracked server-side**
   (`KvSlotState.chat_model_alias`) so the running process stops being the thing that selects a model
@@ -267,8 +289,10 @@ unless the step is about loading a model on purpose.
   (an API route never re-targets the chat; the bare `/api/v1/…` is a chat route; the chat route
   ignores `payload["model"]`; a model-less API request uses the tracked alias and keeps its profile;
   an unknown model on an API route is a 503 without touching the tracked alias; `/model` in user text
-  on an API route neither switches nor rewrites). **Next is P5.3 — aliases** (an alias may override
-  only `request-defaults`; it is parsed and unused today). **P5.1b also changed a fact to keep in mind:** `--kv-cache-profiles N` counts *table
+  on an API route neither switches nor rewrites). **P5.3 then landed the same day** — `AgentAlias`
+  (name, or name + `request-defaults`) resolves to the agent's configuration, is listed in `/v1/models`,
+  and is merged field by field: configs went 102 files → 97 with all 102 names and 571 ids preserved.
+  **P5.1b also changed a fact to keep in mind:** `--kv-cache-profiles N` counts *table
   entries* and entry 0 is not a URL, so `3` routes `slot-1` and `slot-2` only.
   **P6 (SD pool borrow, D51)** is decided and independent: P6.1 (the pre-stop save + honest KV state +
   stop the embeddings backend + take the D40 lock) fixes a live data-loss bug and does not wait for P5.2
