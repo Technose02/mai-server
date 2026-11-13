@@ -495,6 +495,17 @@ part of the arithmetic. Verified after the change: the 27B default loads and ans
 the 104 GiB agent is refused at 58 GiB free with a 503 and no device-lost line. **Rule: the 104 GiB
 agents are cold-box only — the guard enforces it now instead of the operator remembering it.**
 
+**D55 (2026-11-13 evening) — `mlock` for GPU-offloaded agents; `mmap` only for what cannot be pinned.**
+D52 also migrated all 68 `mlock` configs to `mmap` (speed-identical, reclaimable). That was wrong, and
+it froze the machine twice more (06:35 with 88 GiB, 18:14 with 22 GiB, the second taking the whole
+session): `--load-mode mmap` turns the model's file pages into **userptr** mappings, and validating those
+ranges under desktop memory pressure fails (`amdgpu_vm_validate() failed`, `Not enough memory for command
+submission`). Measured placement: `mmap` → `CPU_Mapped` buffers; `mlock` → **`Vulkan0` device buffer**
+(15718 MiB for the 27B), and the same load on the same live desktop produced **0** such kernel lines at
+16.64 t/s. Policy now: `mlock` when the **shard set** fits pinned (≤ ~60 GiB — 88 agents), `mmap` only
+for larger models (cold-box-only, the guard's `MemFree` tier enforces that) and for `cpu-moe` agents
+(the CPU reads the file). Sizing trap: shard 1 of a split GGUF is ~10 MB; always sum the shard set.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

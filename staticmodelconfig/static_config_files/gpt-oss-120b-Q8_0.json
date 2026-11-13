@@ -5,7 +5,8 @@
   },
   "runtime": {
     "ctx-size": 32768,
-    "no-context-shift": true
+    "no-context-shift": true,
+    "load-mode": "mlock"
   },
   "request-defaults": {},
   "capabilities": [

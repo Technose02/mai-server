@@ -5,7 +5,8 @@
   },
   "runtime": {
     "ctx-size": 8192,
-    "embeddings": true
+    "embeddings": true,
+    "load-mode": "mlock"
   },
   "request-defaults": {},
   "capabilities": [

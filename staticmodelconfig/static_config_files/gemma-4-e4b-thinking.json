@@ -5,7 +5,8 @@
     "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-E4B-it-GGUF/mmproj-BF16.gguf"
   },
   "runtime": {
-    "ctx-size": 131072
+    "ctx-size": 131072,
+    "load-mode": "mlock"
   },
   "request-defaults": {
     "temperature": 1.0,

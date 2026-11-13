@@ -5,7 +5,8 @@
     "mmproj-path": "/model_data/huggingface/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf"
   },
   "runtime": {
-    "ctx-size": 131072
+    "ctx-size": 131072,
+    "load-mode": "mlock"
   },
   "request-defaults": {
     "temperature": 1.0,

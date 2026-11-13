@@ -6,7 +6,8 @@
   "runtime": {
     "ctx-size": 8192,
     "embeddings": true,
-    "memory-gib": 3
+    "memory-gib": 3,
+    "load-mode": "mlock"
   },
   "request-defaults": {},
   "capabilities": [

@@ -6,7 +6,8 @@
   },
   "runtime": {
     "ctx-size": 131072,
-    "prio": 2
+    "prio": 2,
+    "load-mode": "mlock"
   },
   "request-defaults": {
     "min-p": 0.01

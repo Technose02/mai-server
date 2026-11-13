@@ -154,11 +154,18 @@ fired.
   path (`-lm none`, "pinned": 16.9 t/s but 111 GiB resident and the best prefill, 389 t/s); keep it in
   mind for prefill-heavy work, not for serving. `--rocm` stays in the binary (stable diffusion uses
   `sd-cli` too), but no agent config should assume it.
-* **`mmap` is the default, `mlock` is deprecated.** `mlock` existed as the ROCm workaround (mmap
-  stalled >120 s on the 93.7 GB model *on ROCm*). With Vulkan-only serving that workaround has no
-  reason to exist, and it is actively harmful: mlock pins the weights so they can never be reclaimed,
-  while `mmap` measures identical in speed (16.14 vs 16.05 t/s, 27B, 2026-11-13) and leaves them
-  reclaimable. All 68 shipped `mlock` configs were migrated to `mmap`; do not reintroduce it.
+* **`mlock` is the default for GPU-offloaded agents — `mmap` is the fragile path on Vulkan.**
+  Corrected 2026-11-13 after two freezes: `--load-mode mmap` places the weights in **`CPU_Mapped`**
+  buffers, i.e. the model's *file pages registered with the GPU as userptr*; under desktop memory
+  pressure the driver cannot keep those ranges validated (`amdgpu_vm_validate() failed`, `Not enough
+  memory for command submission`) and the device is lost — the whole session went with it at 18:14.
+  `--load-mode mlock` places the same weights in a **`Vulkan0` device buffer** (measured: 15718 MiB for
+  the 27B) and is stable on the same box with the desktop running (0 such kernel lines, 16.64 t/s).
+  Speed is identical (16.14 vs 16.05 t/s), so the only cost is pinned RAM. Rule:
+  `mlock` for agents whose shard set fits pinned (≤ ~60 GiB) · `mmap` only above that (they cannot be
+  pinned and are cold-box-only anyway) and for `cpu-moe` agents (the CPU must read the file pages).
+  Beware the trap that caused this: **a split GGUF's shard 1 is ~10 MB** — size a model by its whole
+  shard set, never by the file the config points at.
 * **A per-agent file states only what differs.** The knobs that were constant across every shipped
   config are serde defaults in `RuntimeParams` (`jinja`=true, `flash-attn`=on, `n-gpu-layers`=99,
   `batch-size`=2048, `ubatch-size`=512, `cache-reuse`=256) — see P1.5 in `docs/PLAN.md`. Do not paste

@@ -8,7 +8,8 @@
   "runtime": {
     "ctx-size": 262144,
     "spec-type": "draft-mtp",
-    "spec-draft-n-max": 4
+    "spec-draft-n-max": 4,
+    "load-mode": "mlock"
   },
   "request-defaults": {
     "temperature": 1.0,
