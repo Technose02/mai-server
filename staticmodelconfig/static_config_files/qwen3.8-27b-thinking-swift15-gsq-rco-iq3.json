@@ -6,15 +6,9 @@
   },
   "runtime": {
     "ctx-size": 262144,
-    "n-gpu-layers": 99,
     "load-mode": "mmap",
-    "flash-attn": "on",
-    "batch-size": 2048,
-    "ubatch-size": 512,
-    "cache-reuse": 256,
     "spec-type": "draft-mtp",
-    "spec-draft-n-max": 3,
-    "jinja": true
+    "spec-draft-n-max": 3
   },
   "request-defaults": {
     "temperature": 1.0,

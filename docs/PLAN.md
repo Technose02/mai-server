@@ -625,9 +625,16 @@ What the control run settles:
       CLI options) and therefore stay in the group key.
       *Accept:* unit tests for "client wins", "invalid kwargs ignored", and
       "sampling does not change the group key".
-- [ ] **P1.5 — drop dead knobs from the *new* agent schema and from arg emission** (`jinja`,
+- [x] **P1.5 — drop dead knobs from the *new* agent schema and from arg emission** (`jinja`,
       `no-context-shift`, `cache-reuse` for multimodal). `ContextSizeAwareAlias` and the legacy
       JSON files keep working — they are part of the frozen surface (D17).
+      **Done 2026-11-13 as *defaults*, not deletions** (capability is kept; the file stops stating
+      what never varies): `jinja`=true, `flash-attn`=on, `n-gpu-layers`=99, `batch-size`=2048,
+      `ubatch-size`=512, `cache-reuse`=256 now live in `RuntimeParams`' serde defaults, and the six
+      fields were removed from **90 of 97** config files (any file that carried a non-default value
+      kept it — the script printed those rather than rewriting them). Verified through to the spawned
+      argv: `--n-gpu-layers 99 --flash-attn on --batch-size 2048 --ubatch-size 512 --cache-reuse 256
+      --jinja --fit off` are still emitted.
       *Evidence, 2026-11-13 (102 shipped configs, counted):* **constant → schema/host default**
       (safe to drop per-agent): `jinja` 95×true, `flash-attn` 95×on, `n-gpu-layers` 95×99,
       `batch-size` 94×2048, `ubatch-size` 94×512, `cache-reuse` 90×256. **Not dead, keep:**

@@ -32,6 +32,32 @@ pub struct ModelIdentity {
     pub model_draft: Option<String>,
 }
 
+/// Defaults for the knobs that turned out to be **constant across every shipped config**
+/// (P1.5, counted on 97 files 2026-11-13: `jinja` 95×true, `flash-attn` 95×on,
+/// `n-gpu-layers` 95×99, `batch-size` 94×2048, `ubatch-size` 94×512, `cache-reuse` 90×256).
+///
+/// Spelling them here instead of in 97 files keeps a per-agent file to what actually *differs*
+/// — which is the whole reason the schema has a `runtime` section. A file may still set any of
+/// them explicitly; an explicit value always wins over the default.
+fn default_true() -> bool {
+    true
+}
+fn default_n_gpu_layers() -> Option<i16> {
+    Some(99)
+}
+fn default_flash_attn() -> Option<OnOffAutoValue> {
+    Some(OnOffAutoValue::On)
+}
+fn default_batch_size() -> Option<u16> {
+    Some(2048)
+}
+fn default_ubatch_size() -> Option<u16> {
+    Some(512)
+}
+fn default_cache_reuse() -> Option<i16> {
+    Some(256)
+}
+
 /// Construction-time parameters. Changing any of these requires a restart, so they are the
 /// only fields (next to `model`) that may influence the process identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -43,17 +69,17 @@ pub struct RuntimeParams {
 
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub slots: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none", default = "default_n_gpu_layers")]
     pub n_gpu_layers: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub load_mode: Option<LoadMode>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none", default = "default_flash_attn")]
     pub flash_attn: Option<OnOffAutoValue>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub fit: Option<OnOffAutoValue>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none", default = "default_batch_size")]
     pub batch_size: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none", default = "default_ubatch_size")]
     pub ubatch_size: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cache_type_k: Option<String>,
@@ -61,7 +87,7 @@ pub struct RuntimeParams {
     pub cache_type_v: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cache_ram: Option<i16>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none", default = "default_cache_reuse")]
     pub cache_reuse: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spec_type: Option<String>,
@@ -104,7 +130,7 @@ pub struct RuntimeParams {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub memory_gib: Option<u32>,
 
-    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[serde(skip_serializing_if = "std::ops::Not::not", default = "default_true")]
     pub jinja: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub no_warmup: bool,

@@ -5,11 +5,6 @@
   },
   "runtime": {
     "ctx-size": 32768,
-    "n-gpu-layers": 99,
-    "flash-attn": "on",
-    "batch-size": 2048,
-    "ubatch-size": 512,
-    "jinja": true,
     "no-context-shift": true
   },
   "request-defaults": {},

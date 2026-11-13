@@ -6,10 +6,7 @@
   },
   "runtime": {
     "ctx-size": 131072,
-    "n-gpu-layers": 99,
-    "flash-attn": "on",
-    "prio": 2,
-    "jinja": true
+    "prio": 2
   },
   "request-defaults": {
     "min-p": 0.01

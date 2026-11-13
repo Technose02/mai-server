@@ -5,13 +5,7 @@
     "mmproj-path": "/model_data/huggingface/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive/mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf"
   },
   "runtime": {
-    "ctx-size": 131072,
-    "n-gpu-layers": 99,
-    "flash-attn": "on",
-    "batch-size": 2048,
-    "ubatch-size": 512,
-    "cache-reuse": 256,
-    "jinja": true
+    "ctx-size": 131072
   },
   "request-defaults": {
     "temperature": 1.0,

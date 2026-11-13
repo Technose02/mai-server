@@ -142,6 +142,11 @@ fired.
   reason to exist, and it is actively harmful: mlock pins the weights so they can never be reclaimed,
   while `mmap` measures identical in speed (16.14 vs 16.05 t/s, 27B, 2026-11-13) and leaves them
   reclaimable. All 68 shipped `mlock` configs were migrated to `mmap`; do not reintroduce it.
+* **A per-agent file states only what differs.** The knobs that were constant across every shipped
+  config are serde defaults in `RuntimeParams` (`jinja`=true, `flash-attn`=on, `n-gpu-layers`=99,
+  `batch-size`=2048, `ubatch-size`=512, `cache-reuse`=256) — see P1.5 in `docs/PLAN.md`. Do not paste
+  them back into files; a file that sets one explicitly still wins, which is how a genuine exception
+  (e.g. a 512/128 prefill experiment, P3.2) stays visible instead of drowning in boilerplate.
 * The ctx suffix in the alias **is** the transport for the context size (`…-max` = 262144),
   bounded by the agent's `ctx-size` (D19). Keep it.
 * Sampling / `chat_template_kwargs` / `reasoning_effort` are per-request payload defaults, never

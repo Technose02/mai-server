@@ -6,15 +6,9 @@
   },
   "runtime": {
     "ctx-size": 262144,
-    "n-gpu-layers": 99,
-    "flash-attn": "on",
-    "batch-size": 2048,
-    "ubatch-size": 512,
     "cache-type-k": "q8_0",
     "cache-type-v": "q8_0",
     "cache-ram": -1,
-    "cache-reuse": 256,
-    "jinja": true,
     "no-context-shift": true
   },
   "request-defaults": {
