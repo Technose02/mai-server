@@ -15,6 +15,7 @@
   },
 
   "slots": {
+    "_comment_impl": "NOT IMPLEMENTED: --parallel is hardcoded to 1 and save/restore always uses id_slot = 0, so the profile table is multiplexed onto ONE live slot (see agentic-state/SLOTS_VS_PROFILES.md). count currently changes nothing.",
     "_comment": "S = live KV containers (RAM-bound). NOT the number of agents. -c is the TOTAL pool, so per-slot ctx = ctx-total / count",
     "count": 2,
     "ctx-total": 262144,
@@ -41,9 +42,9 @@
   },
 
   "load": {
-    "load-mode": "auto",
+    "load-mode": "mmap",
     "fit": "off",
-    "cache-ram-mib": 8192,
+    "cache-ram-mib": 4096,
     "cache-idle-slots": true,
     "batch-size": 512,
     "ubatch-size": 128

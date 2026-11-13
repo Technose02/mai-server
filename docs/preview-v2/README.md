@@ -3,8 +3,15 @@
 **Status: implemented.** The real `staticmodelconfig/static_config_files/*.json` now use this
 shape (migrated in P1.1c, 95 files). This directory is kept as the design reference only; it is
 not loaded by anything. Differences to the shipped schema: the real files use `model.model-path`
-/ `model.mmproj-path` (not `path`/`mmproj`), and the `kv` block shown below is not implemented yet
-(it belongs to the persistence work, P2).
+/ `model.mmproj-path` (not `path`/`mmproj`).
+
+**Updated 2026-11-13** — since this preview was written, P2 and P3 landed: the persistence knobs are
+real (`--kv-cache-persistence-location`, `--kv-cache-max-gb`, `--kv-cache-max-age-days`,
+`--kv-cache-min-tokens`, `--kv-cache-profiles`, `--slot-save-path`), and a profile switch saves,
+stops, reloads and restores. Still **not** implemented: the `aliases` mechanism (P5.3 — until then a
+thinking/non-thinking variant is still its own file, though variants differing only in
+`request-defaults` already share one process through the group key) and the `slots` block (there is
+exactly one live slot today; see `agentic-state/SLOTS_VS_PROFILES.md`).
 
 ## The one rule
 

@@ -617,21 +617,42 @@ What the control run settles:
 - [ ] **P1.5 — drop dead knobs from the *new* agent schema and from arg emission** (`jinja`,
       `no-context-shift`, `cache-reuse` for multimodal). `ContextSizeAwareAlias` and the legacy
       JSON files keep working — they are part of the frozen surface (D17).
+      *Evidence, 2026-11-13 (102 shipped configs, counted):* **constant → schema/host default**
+      (safe to drop per-agent): `jinja` 95×true, `flash-attn` 95×on, `n-gpu-layers` 95×99,
+      `batch-size` 94×2048, `ubatch-size` 94×512, `cache-reuse` 90×256. **Not dead, keep:**
+      `cache-type-k/v` (present = the `cq8` variant, absent = f16 — deliberately a different
+      process), `ctx-size` (89×262144 but varies for a reason), `load-mode` (68×mlock vs 9×mmap —
+      mlock was the ROCm workaround for big models, see `inference-backends/.../llamacppconfig.rs`;
+      on Vulkan `mmap` is measured identical in speed and reclaimable, so the 68 want migrating
+      *if and only if* the gateway runs Vulkan), `spec-draft-n-max` (2/3/4 — model-family dependent;
+      measured optimum 2 for the dense 27B), `no-context-shift` 25×true.
+      `cache-reuse` + multimodal is confirmed **inert** (llama.cpp drops prompt-cache reuse when a
+      projector is loaded), and on this box it silently stops working for the 90+ multimodal agents.
 
 No window needed: buildable and unit-testable behind a dual-read loader (old + new JSON).
 
-### P2 — group switching with KV persistence (G1)
+### P2 — group switching with KV persistence (G1)  **— COMPLETE; the status block at the top is authoritative**
 
-- [ ] **P2.1 — slot table + `activate(agent)`**: free slot → restore-if-blob; all busy → save LRU,
+This checklist went stale while the phase was built (2026-11-13: all five items are in the tree and
+covered by the gates in the status block). Boxes below are ticked for the acceptance criteria only.
+
+- [x] **P2.1 — slot table + `activate(agent)`**: free slot → restore-if-blob; all busy → save LRU,
       restore target; pinned agents (`default`) are never victims.
-- [ ] **P2.2 — `Saving → Stopping → Starting → Restoring`** in `managed-process` (today:
+- [x] **P2.2 — `Saving → Stopping → Starting → Restoring`** in `managed-process` (today:
       `cancel_sender → kill()`). Crash skips the save — a no-op, never an error.
-- [ ] **P2.3 — manifest** per blob (`llama-build`, model path+size+mtime, `n-ctx-slot`, kv types,
+- [x] **P2.3 — manifest** per blob (`llama-build`, model path+size+mtime, `n-ctx-slot`, kv types,
       flash-attn, `n-tokens`, agent, `backend` as *advisory*) + refuse on mismatch + sweep on
       startup. `allow-cross-backend` starts **false** (per-backend blobs) and flips to true only
       after P3.5 proves a Vulkan↔ROCm restore.
-- [ ] **P2.4 — GC**: `max-total-gib`, LRU by mtime, `--slot-save-path …/kv/<group-id>/` with flat
-      `<agent>.bin` (subdirs are rejected upstream).
+- [x] **P2.4 — GC**: `max-total-gib`, LRU by mtime, `--slot-save-path` = the store directory.
+- [x] **P2.5 — `kvslotclient`** (`GET /slots`, `POST /slots/{id_slot}?action=save|restore`).
+
+**One correction recorded here rather than in the status block:** "slot" means two different things.
+The gateway's *profile* table (`p0…pN`, `--kv-cache-profiles`) is a set of **persisted KV identities**;
+there is exactly **one** live `llama.cpp` slot (`id_slot = 0`, `--parallel` hardcoded 1) and the
+profiles are multiplexed onto it by save/restore. The `slots.count` block in
+`docs/preview-v2/host-policy.json` describes a *different, unimplemented* feature (N live containers).
+Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
 
 ### P3 — one measurement window (~1–2 h, exclusive GPU)
 
