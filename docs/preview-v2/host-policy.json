@@ -42,16 +42,19 @@
   },
 
   "load": {
-    "load-mode": "mmap",
+    "_comment": "P0/D55: 'auto' resolves to read-into-buffers on an iGPU and 'mmap' makes the weights CPU_Mapped userptr pages that the driver cannot keep validated under desktop pressure (two freezes). mlock = a Vulkan0 device buffer, same speed. mmap only above ~60 GiB or for cpu-moe agents.",
+    "load-mode": "mlock",
     "fit": "off",
     "cache-ram-mib": 4096,
     "cache-idle-slots": true,
-    "batch-size": 512,
-    "ubatch-size": 128
+    "_comment_batch": "P3.2 measured: 2048/512 prefill 309 t/s vs 247 (1024/256) vs 181 (512/128), decode unchanged",
+    "batch-size": 2048,
+    "ubatch-size": 512
   },
 
   "memory-guard": {
-    "reserve-gib": 8,
+    "_comment": "24 GiB, not 8: the reserve must cover the desktop AND any other backend (measured too small on 2026-11-13)",
+    "reserve-gib": 24,
     "fail-closed": true
   },
 

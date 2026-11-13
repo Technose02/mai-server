@@ -7,6 +7,12 @@
 //! Do not add fields here. Anything that changes a process belongs in `runtime`, anything that
 //! changes one request belongs in `request-defaults`, and model metadata is derived from the
 //! GGUF header.
+//!
+//! **The five constant knobs carry the same serde defaults as `RuntimeParams`** (`jinja`,
+//! `flash-attn`, `batch-size`, `ubatch-size`, `cache-reuse`; P1.5). Without them a legacy file that
+//! omits a key and a nested file that omits it produce *different* `RuntimeParams` — hence a
+//! different `group_key`, a different argv and two processes for one configuration. They are read
+//! from `agentconfiguration` so the two readers cannot drift apart again.
 
 use crate::{Error, Result};
 use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
@@ -40,19 +46,31 @@ pub struct ModelConfiguration {
     pub prio: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub n_gpu_layers: Option<i16>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "super::agentconfiguration::default_flash_attn"
+    )]
     pub flash_attn: Option<OnOffAutoValue>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub fit: Option<OnOffAutoValue>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "super::agentconfiguration::default_batch_size"
+    )]
     pub batch_size: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "super::agentconfiguration::default_ubatch_size"
+    )]
     pub ubatch_size: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub cache_type_v: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub cache_ram: Option<i16>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "super::agentconfiguration::default_cache_reuse"
+    )]
     pub cache_reuse: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub spec_type: Option<String>,
@@ -81,7 +99,7 @@ pub struct ModelConfiguration {
 
     #[serde(
         skip_serializing_if = "std::ops::Not::not",
-        default = "default_to_false"
+        default = "super::agentconfiguration::default_true"
     )]
     pub jinja: bool,
     #[serde(

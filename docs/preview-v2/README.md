@@ -1,5 +1,23 @@
 # `static_config_files/` — shape after the refactor (preview only)
 
+**Updated 2026-11-13 (evening)** — the three files in this directory were re-applied after an
+over-broad `git checkout` during a cleanup lost the operator's edits. What was re-applied is what
+the docs themselves demanded, verified against the code, not a guess at the lost text:
+
+* `spec-type` is **one string** (`--spec-type` takes one value; the CLI comma-joins several
+  types). `["ngram-simple"]` never deserialised into `Option<String>`, so the example could not
+  load at all.
+* `kv: {persist, slots}` is **not** a field of `AgentConfiguration`; it is silently ignored (no
+  `deny_unknown_fields`). The real knobs are host-level (`--kv-cache-*`) and `slots` is not
+  implemented. Both files now carry a `_kv_comment` saying so instead of a block that pretends.
+* `load-mode` in `host-policy.json` is **`mlock`**, not `mmap`/`auto` (P0/D55) — `auto` resolves to
+  read-into-buffers on an iGPU and `mmap` is the userptr path that froze the box twice.
+* `batch-size`/`ubatch-size` are **2048/512** (P3.2 measured), `cache-ram-mib` is the machine
+  default **4096** (not 8192), and `memory-guard.reserve-gib` is **24** (8 measured too small).
+* The IQ4_XS example points at shard `…-00004.gguf` (four shards), matching the real config, and
+  declares **no** `memory-gib`: that model is ~87 GiB resident and `mmap`-only, and an under-stated
+  guard is worse than an absent one (the shipped `qwen3.8-flash-next-*iq4-xs*` agents omit it too).
+
 **Status: implemented.** The real `staticmodelconfig/static_config_files/*.json` now use this
 shape (migrated in P1.1c, 95 files). This directory is kept as the design reference only; it is
 not loaded by anything. Differences to the shipped schema: the real files use `model.model-path`

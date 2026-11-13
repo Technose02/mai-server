@@ -39,22 +39,26 @@ pub struct ModelIdentity {
 /// Spelling them here instead of in 97 files keeps a per-agent file to what actually *differs*
 /// — which is the whole reason the schema has a `runtime` section. A file may still set any of
 /// them explicitly; an explicit value always wins over the default.
-fn default_true() -> bool {
+///
+/// `pub(crate)` because the legacy flat reader (`modelconfiguration.rs`) has to apply the *same*
+/// defaults: a legacy file that omits a key and a nested file that omits it must produce the same
+/// process, or the same configuration would get two `group_key`s.
+pub(crate) fn default_true() -> bool {
     true
 }
-fn default_n_gpu_layers() -> Option<i16> {
+pub(crate) fn default_n_gpu_layers() -> Option<i16> {
     Some(99)
 }
-fn default_flash_attn() -> Option<OnOffAutoValue> {
+pub(crate) fn default_flash_attn() -> Option<OnOffAutoValue> {
     Some(OnOffAutoValue::On)
 }
-fn default_batch_size() -> Option<u16> {
+pub(crate) fn default_batch_size() -> Option<u16> {
     Some(2048)
 }
-fn default_ubatch_size() -> Option<u16> {
+pub(crate) fn default_ubatch_size() -> Option<u16> {
     Some(512)
 }
-fn default_cache_reuse() -> Option<i16> {
+pub(crate) fn default_cache_reuse() -> Option<i16> {
     Some(256)
 }
 

@@ -358,17 +358,23 @@ OPEN      no deep review is queued: **P3.4 has never had one**, and §25d alread
           wants one
 OPEN      stream-key isolation — no gateway registry exists; phase 4 closed without touching
           it (an open decision — ask before fixing, AGENTS.md §5); the evidence is in
-          docs/unreviewed-areas.md §16b
-OPEN      group-key canonicity (KV-LOSS-FINDINGS C6) — `apply()` applies `cache_ram.unwrap_or(4096)`
-          and a `fit`/`n_gpu_layers` default while the key hashes the `Option`s, and the seven
-          sampling flags (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`,
-          `--presence-penalty`, `--seed`) are per-request by design (D23) yet still baked into the
-          spawn. **Skipped on purpose, 2026-10-28** (FINDINGS §7: the group key ⊇ the hard
-          blob-compatibility set, so the key is never unsafely coarse, and no agent JSON in the
-          tree hits the divergence). **Not a safe decision** — if gratuitous reloads appear
-          between `cache_ram: null`/`4096` aliases, first-spawner contamination by sampling
-          defaults becomes visible, or the persistence key needs to be a canonical form of the
-          executed argv (with §20f), re-think it, before 3.3 at the latest
+          docs/unreviewed-areas.md §16b. **Still not to be fixed unilaterally (2026-11-13):** the
+          registry has to answer "which SSE streams believe they own the one slot" *across* the
+          `/chat/…` and `/{profile}/api/v1/…` route classes, and every shape I could defend
+          (per-slot holder, per-request key, per-conversation id) changes a client-visible contract
+          (D40/D44/D45). Needs one operator decision: is the key the slot, the profile or the
+          `X-Conversation-Id`?
+CLOSED    group-key canonicity (KV-LOSS-FINDINGS C6) — **fixed 2026-11-13, D56.** The key is now the
+          canonical form of the executed argv: `cache_ram`/`fit` are canonicalised (equal argv ⇒ equal
+          key), and the seven sampling flags are no longer baked into the spawn at all (they are
+          per-request by design, and the gateway injects them at the single `apply_request_defaults`
+          call site). Test: `inference-backends` `equivalent_spawns_are_one_group` +
+          `per_request_fields_do_not_reach_the_process_argv` + the widened
+          `equal_group_keys_give_equal_argv_modulo_alias_and_key` (no more "known gap" list).
+          Also closed in the same pass: the `kv_state_tests` **parallel flake** — root cause was
+          `temp_model_file()`'s check-then-write on a path every test shares (a sibling's manifest
+          check reads len+mtime), reproduced 4/6 parallel runs, 0/10 after making it a locked
+          once-per-process creation.
 DROPPED   /agent/{agent}/… and /api/{n_parallel}/… — superseded by the profile paths (D23)
 ```
 
@@ -505,6 +511,22 @@ submission`). Measured placement: `mmap` → `CPU_Mapped` buffers; `mlock` → *
 16.64 t/s. Policy now: `mlock` when the **shard set** fits pinned (≤ ~60 GiB — 88 agents), `mmap` only
 for larger models (cold-box-only, the guard's `MemFree` tier enforces that) and for `cpu-moe` agents
 (the CPU reads the file). Sizing trap: shard 1 of a split GGUF is ~10 MB; always sum the shard set.
+
+**D56 (2026-11-13, closing the C6 line) — the group key is the canonical form of the argv: the seven
+sampling flags leave the spawn line, and `cache_ram`/`fit` are canonicalised in the key.**
+`cache_ram: null` and `cache_ram: 4096` emit the same `--cache-ram 4096` (`unwrap_or(DEFAULT_CACHE_RAM_MIB)`),
+and `fit: null` next to a set `n_gpu_layers` emits `--fit off` — so those two pairs now hash equal
+(`group_key()` builds a canonical `fit`/`cache_ram` local, `equivalent_spawns_are_one_group` pins it);
+before, two aliases of one model could sit in two groups and reload a 100 GiB model for nothing. The
+other direction was open too: `--temp/--top-k/--top-p/--min-p/--repeat-penalty/--presence-penalty/--seed`
+were baked into the *first* spawner's process while being per-request by design (D23) — and the key did
+not carry them, so the argv was coarser than the identity. They are **removed from `argv_args()`**
+(the same move D36 made for `chat_template_kwargs`/`reasoning_effort`), because the gateway injects
+them on **every** completion route through the single `apply_request_defaults` call site in
+`post_chat_completions_impl` (`openairouter.rs:644`) — verified: `/api/v1/chat/completions` (chat
+route) and `/{profile}/api/v1/chat/completions` both go through it, and no other route reaches the
+backend's completion endpoint. `reasoning`/`reasoning_budget` stay in both, because llama.cpp accepts
+them only as process flags. Net: **equal key ⇔ equal argv (modulo `--alias`/`--api-key`)**.
 
 ## 3. Target architecture (one paragraph)
 
@@ -739,14 +761,38 @@ Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
       prompt decides — `ngram-simple` 3.3x on structured text and nothing on prose *and needs
       no draft model*; `draft-mtp` +80 % on prose. The reference model's own arm is deferred to
       a cold window (it is mmap-only; a live desktop + 88 GiB userptr froze the box twice).
-- [ ] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
+- [x] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
       without `--mmproj` (mmproj silently disables `cache-reuse`).
-- [ ] **P3.5 — backend matrix + KV portability.** Per focus model, both backends: 4 k and 32 k
-      prefill, 256-token decode, load time, `MemAvailable`, peak GTT. Then: save a slot under
-      Vulkan, restore it under ROCm (and the reverse); if the output matches, set
-      `allow-cross-backend: true`.
-      *Accept:* one table in the audit doc with a Vulkan and a ROCm column per model, plus a
-      documented verdict on cross-backend portability.
+      **DONE 2026-11-13 — measurements and the reasoning: `agentic-state/P3.4-CACHE-RAM-FINDINGS.md`.**
+      9 arms, dense 27B (`mlock`, ctx 262144, q8_0 KV, MTP `n_max=2`, `--parallel 1`), the sequence
+      P1 → P2 (a different prompt) → P1:
+      * `--cache-ram ≥ 2048` restores **345 of 349** prompt tokens from the RAM prompt cache
+        (**1.1 % re-prefilled**); `--cache-ram 0` restores **0 (100 % re-prefilled)**. 8192 / 4096 / 2048
+        are indistinguishable at this prompt size (all 345) — the size buys head-room for more/longer
+        states, not speed. Keep **4096** machine-wide (the code default) and let the 104 GiB agent
+        lower it to 2048 as the KB recommends.
+      * `--no-cache-idle-slots` changes **nothing** with one slot (345 again): upstream saves/restores
+        the state of *idle* slots, and with `--parallel 1` the slot is never idle. It is an S>1 flag and
+        stays parked with `slots.count`.
+      * the **`--mmproj` half is a non-question**: `--cache-reuse` is disabled on *every* shipped agent
+        twice over — "not supported by multimodal" with a projector, and "not supported by this
+        context" without one (`llama_memory_can_shift()` false; upstream `server-context.cpp:1409-1429`).
+        It is not silent: both are `W` lines in the log at default verbosity. The gateway keeps emitting
+        `--cache-reuse 256` as harmless explicitness; the only mechanism that saves work on a prefix is
+        `--cache-ram`.
+      * prefill is unaffected (309 / 308 / 307 / 297 t/s cold, `-cram 0` the slowest, i.e. noise).
+      * R5 / §8-5 (blob growth via SWA checkpoints) is **not** answered here: the 27B has no SWA
+        (`n_swa == 0`, no `swa` line in the load log), so it needs a kolibri-class window:
+        `--slot-save-path` + `POST /slots/0?action=save`, then the same with `--ctx-checkpoints 0`.
+- [ ] ~~**P3.5 — backend matrix + KV portability.**~~ **RECOMMEND RETIRING (2026-11-13).** Both halves
+      are already decided or unreachable: the backend matrix is settled (D52 — Vulkan for serving,
+      ROCm cannot finish `MODE=gpu` at any ctx, and its `MODE=pinned` row is already in the KB §12.2),
+      and the cross-backend restore it wants to test is what `allow-cross-backend: false` exists to
+      forbid — the manifest records the backend, so a Vulkan blob is refused under ROCm by design. What
+      the item would still prove (a Vulkan↔ROCm restore either works or corrupts) cannot be *used* unless
+      the operator wants a two-backend deployment, which D52 rules out. Keep `allow-cross-backend: false`
+      permanently, and keep the decided line in §3.1 (`R8`). Retiring it removes the last "needs an
+      exclusive GPU window" item from P3.
 
 ---
 

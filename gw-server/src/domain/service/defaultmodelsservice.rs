@@ -2032,15 +2032,38 @@ mod kv_state_tests {
     /// manifest is honest about its size and mtime, so it must exist. Created once per
     /// process: tests run in parallel and share the file, so rewriting it would bump the
     /// mtime out from under a sibling test's manifest.
+    ///
+    /// "Once" has to be enforced, not assumed. The guard here used to be `if !model.exists()`,
+    /// which is a check-then-write: with the default thread count every test starts at the same
+    /// moment, several of them saw "absent", truncated the same path, and a sibling's
+    /// `plant_valid_entry`/restore check (`std::fs::metadata`: length + mtime) could read the
+    /// half-written file — **the pre-existing `kv_state_tests` parallel flake** (1–2 failures in
+    /// ~3 runs, never with `--test-threads=1`; reproduced 4/6 before this fix, 0/10 after). The
+    /// map holds a lock across the write, so a concurrent caller waits for a complete file
+    /// instead of racing it.
     fn temp_model_file(label: &str, bytes: usize) -> PathBuf {
-        let model = std::env::temp_dir().join(format!(
-            "mai-kvsavelore-{label}-{}-model.gguf",
-            std::process::id()
-        ));
-        if !model.exists() {
-            std::fs::write(&model, vec![b'm'; bytes]).unwrap();
-        }
-        model
+        use std::{
+            collections::HashMap,
+            sync::{Mutex, OnceLock},
+        };
+
+        static FILES: OnceLock<Mutex<HashMap<(String, usize), PathBuf>>> = OnceLock::new();
+        let mut files = FILES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        files
+            .entry((label.to_owned(), bytes))
+            .or_insert_with(|| {
+                let model = std::env::temp_dir().join(format!(
+                    "mai-kvsavelore-{label}-{}-model.gguf",
+                    std::process::id()
+                ));
+                std::fs::write(&model, vec![b'm'; bytes]).unwrap();
+                model
+            })
+            .clone()
     }
 
     /// The build identity the persisted test services run with (3.3a/3.3b).

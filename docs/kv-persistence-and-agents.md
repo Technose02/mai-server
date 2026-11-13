@@ -76,12 +76,23 @@ files; the legacy `static_config_files/` stay as they are until their aliases ar
 {
   "backend": "vulkan",
   "process": { "threads": 16, "threads-batch": 16, "timeout-seconds": 14400, "metrics": true },
-  "load":    { "load-mode": "auto", "fit": "off", "batch-size": 512, "ubatch-size": 128 },
-  "groups":  { "slots-default": 1, "cache-ram-mib": 8192, "cache-idle-slots": true,
+  // P0/D55 (2026-11-13): NOT "auto" and NOT "mmap". `auto` resolves to "read into buffers" on
+  // this iGPU; `mmap` makes the weights CPU_Mapped userptr pages the driver cannot keep validated
+  // under desktop pressure (two freezes, KB §7.10/§20). `mlock` = a Vulkan0 device buffer, same
+  // speed (16.64 vs 16.05 t/s). `mmap` only above ~60 GiB, where pinning is impossible, and for
+  // cpu-moe agents (the CPU reads the file anyway).
+  "load":    { "load-mode": "mlock", "fit": "off", "batch-size": 2048, "ubatch-size": 512 },
+  // 2048/512 is the measured choice: prefill 309 / 247 / 181 t/s for 2048-512 / 1024-256 / 512-128,
+  // decode unchanged (P3.2). "catch-ram" 4096 is the machine default the code emits; an agent may
+  // lower it (the 104 GiB MoE sets 2048 — it competes with the device allocation, KB §19.7-1).
+  "groups":  { "slots-default": 1, "cache-ram-mib": 4096, "cache-idle-slots": true,
                "serialize-requests": true },
   "persistence": { "enabled": true, "dir": "/var/lib/mai-server/kv",
                    "min-tokens": 2048, "max-total-gib": 40, "evict": "lru" },
-  "memory-guard": { "reserve-gib": 8, "fail-closed": true }
+  // 24, not 8: measured too small (2026-11-13 incident #2 — 8 GiB let an 82 GiB device
+  // allocation start next to the desktop and the embeddings backend). The reserve must cover the
+  // desktop AND any other backend, KB §2.4 / §19.7-3.
+  "memory-guard": { "reserve-gib": 24, "fail-closed": true }
 }
 ```
 
@@ -96,13 +107,23 @@ files; the legacy `static_config_files/` stay as they are until their aliases ar
   "runtime": {
     "ctx-size": 262144,
     "cache-type-k": "q8_0", "cache-type-v": "q8_0",
-    "spec-type": ["ngram-simple"],
-    "tensor-overrides": ["ple.*=CPU"]
+    // one string, not a list: `spec-type` is a single llama.cpp flag value (`--spec-type`); several
+    // types are comma-joined at the CLI, not by this field (P3.3: ngram-simple for repetitive text,
+    // draft-mtp where a draft head exists).
+    "spec-type": "ngram-simple",
+    "tensor-overrides": ["per_layer_token_embd=CPU"]
   },
   "request-defaults": { "temperature": 0.3, "top_k": 20, "top_p": 0.95 },
-  "kv": { "persist": true, "slots": 1 }
+  "kv": { "persist": true, "slots": 1 }   // NOT in the schema yet — see the note below
 }
 ```
+
+* **`kv`** is a *proposal*, not a field: the shipped `AgentConfiguration` has no `kv` block, so a
+  file carrying one loads with the block silently ignored (unknown fields are not rejected).
+  Today's real knobs are host-level: `--kv-cache-persistence-location`, `--kv-cache-max-gb`,
+  `--kv-cache-min-tokens`, `--kv-cache-profiles`; `slots` would be `--parallel` and is not
+  implemented (`agentic-state/SLOTS_VS_PROFILES.md`). Same for `spec-type`: a list is not
+  deserialisable into `Option<String>`, which is why the examples below must be strings.
 
 * `runtime` → group hash (construction-time). `request-defaults` → injected into the payload,
   never part of the identity.

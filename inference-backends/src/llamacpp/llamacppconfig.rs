@@ -338,6 +338,18 @@ impl LlamaCppConfigArgs {
     pub fn group_key(&self) -> String {
         use std::fmt::Write as _;
 
+        // Canonical form, not the raw `Option`s: `cache_ram: null` and `cache_ram: 4096` pass the
+        // same `--cache-ram 4096` to the backend (see `argv_args`), and `fit: null` next to a set
+        // `n_gpu_layers` passes `--fit off`. A key built from the `Option`s would put two identical
+        // processes into two groups — a reload of a 100 GiB model for nothing (FINDINGS C6, the
+        // OPEN `cache_ram`/`fit` line in `docs/PLAN.md`).
+        let cache_ram = self.cache_ram.unwrap_or(DEFAULT_CACHE_RAM_MIB);
+        let fit = match (self.fit.clone(), self.n_gpu_layers) {
+            (Some(fit), _) => Some(fit),
+            (None, Some(_)) => Some(OnOffAutoValue::Off),
+            (None, None) => None,
+        };
+
         let mut key = String::new();
         let _ = write!(
             key,
@@ -354,12 +366,12 @@ impl LlamaCppConfigArgs {
             self.ctx_size,
             self.load_mode,
             self.flash_attn,
-            self.fit,
+            fit,
             self.batch_size,
             self.ubatch_size,
             self.cache_type_k,
             self.cache_type_v,
-            self.cache_ram,
+            cache_ram,
             self.cache_reuse,
             self.spec_type,
             self.spec_draft_n_max,
@@ -401,10 +413,19 @@ impl LlamaCppConfigArgs {
     /// spawning a process: two configurations with an equal `group_key()` must produce an
     /// equal argv (modulo `--alias` / `--api-key`), because they share one process.
     ///
-    /// **Not** part of this argv: `chat_template_kwargs` and `reasoning_effort` — they are
-    /// per-request payload defaults ([`LlamaCppConfigArgs::request_defaults`], D23) and baking
-    /// the *first* spawner's values into the process made every later agent on the same group
-    /// key inherit them (KV-LOSS-FINDINGS C6a, D36).
+    /// **Not** part of this argv, deliberately (D23 / D36 / D56):
+    /// * `chat_template_kwargs` and `reasoning_effort` — per-request payload defaults
+    ///   ([`LlamaCppConfigArgs::request_defaults`]); baking the *first* spawner's values into the
+    ///   process made every later agent on the same group key inherit them (KV-LOSS-FINDINGS C6a).
+    /// * the seven sampling flags (`--temp --top-k --top-p --min-p --repeat-penalty
+    ///   --presence-penalty --seed`) — per request by design (D23), and the gateway injects them on
+    ///   *every* completion route through the single `apply_request_defaults` call site in
+    ///   `post_chat_completions_impl`, so the process copy was a fallback that never decided a
+    ///   response while silently diverging the argv of two configs with one group key (FINDINGS
+    ///   C6b, the OPEN `cache_ram`/`fit` line in `docs/PLAN.md`).
+    ///
+    /// `reasoning` / `reasoning_budget` *are* here: llama.cpp accepts them only as process flags,
+    /// which is also why they are part of the group key.
     pub fn argv_args(&self) -> Vec<String> {
         let mut argv = vec![
             "--alias".to_owned(),
@@ -558,41 +579,6 @@ impl LlamaCppConfigArgs {
             argv.push("--no-cont-batching".to_owned());
         }
 
-        if let Some(min_p) = self.min_p {
-            argv.push("--min-p".to_owned());
-            argv.push(format!("{min_p:.2}"));
-        }
-
-        if let Some(temp) = self.temp {
-            argv.push("--temp".to_owned());
-            argv.push(format!("{temp:.2}"));
-        }
-
-        if let Some(repeat_penalty) = self.repeat_penalty {
-            argv.push("--repeat-penalty".to_owned());
-            argv.push(format!("{repeat_penalty:.2}"));
-        }
-
-        if let Some(presence_penalty) = self.presence_penalty {
-            argv.push("--presence-penalty".to_owned());
-            argv.push(format!("{presence_penalty:.2}"));
-        }
-
-        if let Some(seed) = self.seed {
-            argv.push("--seed".to_owned());
-            argv.push(seed.to_string());
-        }
-
-        if let Some(top_k) = self.top_k {
-            argv.push("--top-k".to_owned());
-            argv.push(top_k.to_string());
-        }
-
-        if let Some(top_p) = self.top_p {
-            argv.push("--top-p".to_owned());
-            argv.push(format!("{top_p:.2}"));
-        }
-
         if let Some(reasoning) = &self.reasoning {
             argv.push("--reasoning".to_owned());
             argv.push(Into::<String>::into(reasoning.clone()));
@@ -696,7 +682,7 @@ mod group_key_tests {
             |a: &mut LlamaCppConfigArgs| a.mmproj_path = Some("/models/mmproj.gguf".into()),
             |a: &mut LlamaCppConfigArgs| a.n_gpu_layers = Some(0),
             |a: &mut LlamaCppConfigArgs| a.cache_type_k = Some("f16".into()),
-            |a: &mut LlamaCppConfigArgs| a.cache_ram = None,
+            |a: &mut LlamaCppConfigArgs| a.cache_ram = Some(2048),
             |a: &mut LlamaCppConfigArgs| a.batch_size = Some(2048),
             |a: &mut LlamaCppConfigArgs| a.reasoning = Some(OnOffAutoValue::Off),
             |a: &mut LlamaCppConfigArgs| a.embeddings = true,
@@ -708,31 +694,46 @@ mod group_key_tests {
     }
 
     /// The per-request fields must not leak into the spawn command line: the process must not
-    /// carry any agent's template kwargs / reasoning effort as its defaults
-    /// (KV-LOSS-FINDINGS C6a).
+    /// carry any agent's template kwargs / reasoning effort *or* sampling values as its defaults
+    /// (KV-LOSS-FINDINGS C6a/C6b, D23).
     #[test]
     fn per_request_fields_do_not_reach_the_process_argv() {
         let mut args = base();
         args.chat_template_kwargs = Some(r#"{"enable_thinking":false}"#.into());
         args.reasoning_effort = Some("none".into());
+        args.temp = Some(0.4);
+        args.top_k = Some(17);
+        args.top_p = Some(0.8);
+        args.min_p = Some(0.05);
+        args.repeat_penalty = Some(1.1);
+        args.presence_penalty = Some(1.5);
+        args.seed = Some(7);
 
         let argv = args.argv_args();
-        assert!(
-            !argv.iter().any(|arg| arg == "--chat-template-kwargs"),
-            "argv must not carry --chat-template-kwargs: {argv:?}"
-        );
-        assert!(
-            !argv.iter().any(|arg| arg == "--reasoning-effort"),
-            "argv must not carry --reasoning-effort: {argv:?}"
-        );
+        for flag in [
+            "--chat-template-kwargs",
+            "--reasoning-effort",
+            "--temp",
+            "--top-k",
+            "--top-p",
+            "--min-p",
+            "--repeat-penalty",
+            "--presence-penalty",
+            "--seed",
+        ] {
+            assert!(
+                !argv.iter().any(|arg| arg == flag),
+                "argv must not carry {flag}: {argv:?}"
+            );
+        }
+        // ... but they must still reach the request payload
+        assert_eq!(args.request_defaults().temp, Some(0.4));
     }
 
-    /// The group-key canonicity invariant (E2), scoped to what D36 closed: two configurations
-    /// that share one process must produce the same spawn command line, modulo `--alias` /
-    /// `--api-key` and the seven sampling flags (`--temp`, `--top-k`, `--top-p`, `--min-p`,
-    /// `--repeat-penalty`, `--presence-penalty`, `--seed`). The sampling flags are the remaining
-    /// known gap of this family — per-request by design (D23) yet still baked in, same status as
-    /// the OPEN `cache_ram`/`fit` line in `docs/PLAN.md` (FINDINGS C6b): not decided.
+    /// The group-key canonicity invariant: two configurations that share one process must produce
+    /// the same spawn command line, and equal command lines must produce the same key. Both halves
+    /// hold now — the sampling flags are no longer baked into the process (C6b, D56), and
+    /// `cache_ram`/`fit` are canonicalised in the key (C6).
     #[test]
     fn equal_group_keys_give_equal_argv_modulo_alias_and_key() {
         let a = base();
@@ -748,21 +749,12 @@ mod group_key_tests {
 
         assert_eq!(a.group_key(), b.group_key(), "precondition: same identity");
 
-        const KNOWN_GAP_FLAGS: &[&str] = &[
-            "--temp",
-            "--top-k",
-            "--top-p",
-            "--min-p",
-            "--repeat-penalty",
-            "--presence-penalty",
-            "--seed",
-        ];
+        // only the two per-process values that must differ may differ
         let strip = |argv: Vec<String>| {
             let mut it = argv.into_iter();
             let mut out = Vec::new();
             while let Some(arg) = it.next() {
-                if arg == "--alias" || arg == "--api-key" || KNOWN_GAP_FLAGS.contains(&arg.as_str())
-                {
+                if arg == "--alias" || arg == "--api-key" {
                     it.next(); // drop the value
                     continue;
                 }
@@ -771,6 +763,32 @@ mod group_key_tests {
             out
         };
         assert_eq!(strip(a.argv_args()), strip(b.argv_args()));
+    }
+
+    /// `cache_ram: null` and `cache_ram: 4096` spawn the same process, so they must be one group;
+    /// the same for `fit: null` next to a set `n_gpu_layers` versus an explicit `--fit off`.
+    #[test]
+    fn equivalent_spawns_are_one_group() {
+        let mut a = base();
+        a.cache_ram = None;
+        let mut b = base();
+        b.cache_ram = Some(DEFAULT_CACHE_RAM_MIB);
+        assert_eq!(a.argv_args(), b.argv_args(), "precondition: same argv");
+        assert_eq!(a.group_key(), b.group_key());
+
+        // `fit: null` + `n_gpu_layers` == `--fit off` + `n_gpu_layers`
+        let mut c = base();
+        c.fit = None;
+        assert_eq!(c.n_gpu_layers, Some(99));
+        let mut d = base();
+        d.fit = Some(OnOffAutoValue::Off);
+        assert_eq!(c.argv_args(), d.argv_args(), "precondition: same argv");
+        assert_eq!(c.group_key(), d.group_key());
+
+        // ... and a *different* cache size is still a different process
+        let mut e = base();
+        e.cache_ram = Some(2048);
+        assert_ne!(e.group_key(), base().group_key());
     }
 
     /// The MoE placement knobs must reach the command line *and* the process identity: they change
