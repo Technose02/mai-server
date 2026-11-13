@@ -733,8 +733,12 @@ Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
       reason to shrink: a KV/VRAM squeeze, never throughput. Threads 8/8 vs 16/16 was dropped from the
       arm list: with the experts on the GPU the thread count only affects the CPU-side pieces (PLE
       gather, tokenisation), so it cannot show up in these two numbers.
-- [ ] **P3.3** `ngram-simple` for the MoE agents on a real agentic prompt set; keep `draft-mtp`
+- [x] **P3.3** `ngram-simple` for the MoE agents on a real agentic prompt set; keep `draft-mtp`
       for `swift15` only if it beats greedy.
+      **DONE 2026-11-13 — see `agentic-state/P3.3-NGRAM-FINDINGS.md`:** complementary, the
+      prompt decides — `ngram-simple` 3.3x on structured text and nothing on prose *and needs
+      no draft model*; `draft-mtp` +80 % on prose. The reference model's own arm is deferred to
+      a cold window (it is mmap-only; a live desktop + 88 GiB userptr froze the box twice).
 - [ ] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
       without `--mmproj` (mmproj silently disables `cache-reuse`).
 - [ ] **P3.5 — backend matrix + KV portability.** Per focus model, both backends: 4 k and 32 k
