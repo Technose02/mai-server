@@ -38,12 +38,7 @@ use gw_server::{
 use rand::Rng;
 use rustls::pki_types::{IpAddr, Ipv4Addr};
 use std::{
-    borrow::Cow,
-    collections::HashMap,
-    net::SocketAddr,
-    path::PathBuf,
-    process::Command,
-    sync::Arc,
+    borrow::Cow, collections::HashMap, net::SocketAddr, path::PathBuf, process::Command, sync::Arc,
 };
 use tracing::{info, warn};
 
@@ -152,7 +147,9 @@ fn default_kv_cache_location() -> Option<PathBuf> {
     match std::env::current_exe() {
         Ok(exe) => exe.parent().map(|dir| dir.join(KV_CACHE_DEFAULT_DIR_NAME)),
         Err(error) => {
-            warn!("cannot determine the executable directory ({error}) - no default KV-cache location, persistence stays off for this run");
+            warn!(
+                "cannot determine the executable directory ({error}) - no default KV-cache location, persistence stays off for this run"
+            );
             None
         }
     }
@@ -174,12 +171,16 @@ fn resolve_kv_cache_location(raw: &str) -> Option<PathBuf> {
         Ok(exe) => match exe.parent() {
             Some(dir) => dir.to_path_buf(),
             None => {
-                warn!("executable path '{exe:?}' has no parent directory - cannot resolve the relative KV-cache location '{raw}', persistence disabled");
+                warn!(
+                    "executable path '{exe:?}' has no parent directory - cannot resolve the relative KV-cache location '{raw}', persistence disabled"
+                );
                 return None;
             }
         },
         Err(error) => {
-            warn!("cannot determine the executable directory ({error}) - cannot resolve the relative KV-cache location '{raw}', persistence disabled");
+            warn!(
+                "cannot determine the executable directory ({error}) - cannot resolve the relative KV-cache location '{raw}', persistence disabled"
+            );
             return None;
         }
     };
@@ -539,7 +540,10 @@ fn reap_orphaned_backends(command: &str, ports: &[u16]) -> usize {
 
         // only a process that serves one of *our* ports is a leftover gateway backend
         let uses_our_port = tokens.windows(2).any(|pair| {
-            pair[0] == "--port" && pair[1].parse::<u16>().is_ok_and(|port| ports.contains(&port))
+            pair[0] == "--port"
+                && pair[1]
+                    .parse::<u16>()
+                    .is_ok_and(|port| ports.contains(&port))
         });
         if !uses_our_port {
             continue;
@@ -560,9 +564,9 @@ fn reap_orphaned_backends(command: &str, ports: &[u16]) -> usize {
 fn wait_for_free_ports(host: &str, ports: &[u16], timeout: std::time::Duration) -> bool {
     let start = std::time::Instant::now();
     loop {
-        let all_free = ports.iter().all(|port| {
-            std::net::TcpListener::bind((host, *port)).map(drop).is_ok()
-        });
+        let all_free = ports
+            .iter()
+            .all(|port| std::net::TcpListener::bind((host, *port)).map(drop).is_ok());
         if all_free {
             return true;
         }
@@ -1017,7 +1021,9 @@ async fn main() {
 
             // ---- KV-cache policy (phase 2.1: parsed, validated, logged; nothing else) ----
             if a == "--memfree-reserve-gib" {
-                let value = args.next().expect("no value for \"--memfree-reserve-gib\" provided");
+                let value = args
+                    .next()
+                    .expect("no value for \"--memfree-reserve-gib\" provided");
                 memfree_reserve_gib = cli_number::<u32>("--memfree-reserve-gib", &value);
             }
 
@@ -1031,22 +1037,30 @@ async fn main() {
             }
 
             if a == "--kv-cache-max-gb" {
-                let value = args.next().expect("no value for \"--kv-cache-max-gb\" provided");
+                let value = args
+                    .next()
+                    .expect("no value for \"--kv-cache-max-gb\" provided");
                 kv_cache.max_gb = cli_number::<u64>("--kv-cache-max-gb", &value);
             }
 
             if a == "--kv-cache-max-age-days" {
-                let value = args.next().expect("no value for \"--kv-cache-max-age-days\" provided");
+                let value = args
+                    .next()
+                    .expect("no value for \"--kv-cache-max-age-days\" provided");
                 kv_cache.max_age_days = cli_number::<u64>("--kv-cache-max-age-days", &value);
             }
 
             if a == "--kv-cache-min-tokens" {
-                let value = args.next().expect("no value for \"--kv-cache-min-tokens\" provided");
+                let value = args
+                    .next()
+                    .expect("no value for \"--kv-cache-min-tokens\" provided");
                 kv_cache.min_tokens = cli_number::<usize>("--kv-cache-min-tokens", &value);
             }
 
             if a == "--kv-cache-profiles" {
-                let value = args.next().expect("no value for \"--kv-cache-profiles\" provided");
+                let value = args
+                    .next()
+                    .expect("no value for \"--kv-cache-profiles\" provided");
                 kv_cache.profiles = cli_number::<usize>("--kv-cache-profiles", &value);
             }
 
@@ -1276,7 +1290,11 @@ mod kv_flag_tests {
     use super::*;
 
     fn exe_dir() -> PathBuf {
-        std::env::current_exe().unwrap().parent().unwrap().to_path_buf()
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
     }
 
     #[test]
@@ -1406,13 +1424,17 @@ mod kv_flag_tests {
             .to_path_buf();
         let line = kv_cache_policy_summary(&policy(Some(location.clone()), 1), &store);
         println!("{line}");
-        assert!(location.display().to_string().contains("./"), "{location:?}");
-        assert!(!line.contains("./"), "the typed path must not survive: {line}");
+        assert!(
+            location.display().to_string().contains("./"),
+            "{location:?}"
+        );
+        assert!(
+            !line.contains("./"),
+            "the typed path must not survive: {line}"
+        );
         assert!(line.contains(&dir.display().to_string()), "{line}");
         drop(store);
-        let _ = std::fs::remove_dir_all(
-            dir.parent().and_then(|p| p.parent()).unwrap_or(&dir),
-        );
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(|p| p.parent()).unwrap_or(&dir));
     }
 
     #[test]

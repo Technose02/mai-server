@@ -167,7 +167,12 @@ impl DefaultModelsService {
     async fn resolve_chat_model(&self) -> String {
         let tracked = { self.kv_state.lock().unwrap().chat_model_alias.clone() };
         if let Some(alias) = tracked {
-            if self.model_loader.get_model_configuration(&alias).await.is_ok() {
+            if self
+                .model_loader
+                .get_model_configuration(&alias)
+                .await
+                .is_ok()
+            {
                 return alias;
             }
             warn!(
@@ -947,6 +952,16 @@ impl ModelsServiceInPort for DefaultModelsService {
             for agent in loaded_agents.iter() {
                 let max_ctx_size = agent.ctx_size();
                 let capabilities = agent.configuration.capabilities();
+                // every name the agent answers to (its own + aliases, P5.3) is advertised with the
+                // same context-size suffixes, so `/v1/models` keeps listing every id a client may send
+                let mut names = vec![agent.configuration.agent.clone()];
+                names.extend(
+                    agent
+                        .configuration
+                        .aliases
+                        .iter()
+                        .map(|alias| alias.name().to_owned()),
+                );
                 'inner: for ctx_size in [
                     ContextSize::T8192,
                     ContextSize::T16384,
@@ -958,15 +973,16 @@ impl ModelsServiceInPort for DefaultModelsService {
                     if ctx_size > max_ctx_size {
                         break 'inner;
                     }
-                    let caa =
-                        ContextSizeAwareAlias::from((agent.configuration.agent.clone(), ctx_size));
-                    trace!("adding model '{}' to list", caa.alias());
-                    model_list.add_agent(
-                        caa.alias(),
-                        capabilities.clone(),
-                        &agent.meta,
-                        agent.configuration.vocab_type.unwrap_or(0),
-                    );
+                    for name in &names {
+                        let caa = ContextSizeAwareAlias::from((name.clone(), ctx_size));
+                        trace!("adding model '{}' to list", caa.alias());
+                        model_list.add_agent(
+                            caa.alias(),
+                            capabilities.clone(),
+                            &agent.meta,
+                            agent.configuration.vocab_type.unwrap_or(0),
+                        );
+                    }
                 }
             }
 
@@ -3970,10 +3986,7 @@ mod kv_state_tests {
     // ---------------------------------------------------------------------------------------
 
     /// A service whose loader knows `modelA`/`modelB`, with the slot running `modelA`.
-    fn chat_model_service() -> (
-        DefaultModelsService,
-        Arc<std::sync::Mutex<KvSlotState>>,
-    ) {
+    fn chat_model_service() -> (DefaultModelsService, Arc<std::sync::Mutex<KvSlotState>>) {
         let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
         let cfg_b = test_args("modelB", "/models/b.gguf", ContextSize::T8192);
         // a model-less chat request resolves to the deployment default (`DEFAULT_CHAT_LLM`, or the
@@ -4011,7 +4024,10 @@ mod kv_state_tests {
         let (service, kv) = chat_model_service();
 
         // nothing tracked, no command -> the default, and that is what gets recorded
-        let served = service.ensure_chat_model_is_served(None, &no_cancel()).await.unwrap();
+        let served = service
+            .ensure_chat_model_is_served(None, &no_cancel())
+            .await
+            .unwrap();
         assert_eq!(served, service.get_default_languagemodel_alias());
         assert_eq!(
             kv.lock().unwrap().chat_model_alias.as_deref(),
@@ -4024,8 +4040,14 @@ mod kv_state_tests {
             .await
             .unwrap();
         assert_eq!(served, "modelB");
-        let next = service.ensure_chat_model_is_served(None, &no_cancel()).await.unwrap();
-        assert_eq!(next, "modelB", "a model-less chat request follows the tracked alias");
+        let next = service
+            .ensure_chat_model_is_served(None, &no_cancel())
+            .await
+            .unwrap();
+        assert_eq!(
+            next, "modelB",
+            "a model-less chat request follows the tracked alias"
+        );
         assert_eq!(service.current_chat_model().await, "modelB");
     }
 
@@ -4088,7 +4110,10 @@ mod kv_state_tests {
         let failed = service
             .ensure_chat_model_is_served(Some("does-not-exist".to_owned()), &no_cancel())
             .await;
-        assert!(failed.is_err(), "an unresolvable model is a 503, never a fallback");
+        assert!(
+            failed.is_err(),
+            "an unresolvable model is a 503, never a fallback"
+        );
         assert_eq!(
             kv.lock().unwrap().chat_model_alias.as_deref(),
             Some("modelA"),

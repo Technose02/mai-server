@@ -46,10 +46,12 @@ impl ModelLoaderOutPort for StaticModelLoader {
                 Err(_) => (alias.clone(), None),
             };
 
+        // `model_key` may be the agent's own name or one of its aliases (P5.3): an alias differs
+        // only in request-defaults, so the *process* configuration is the agent's either way.
         let Some(agent) = self
             .loaded_agents
             .iter()
-            .find(|agent| agent.configuration.agent == model_key)
+            .find(|agent| agent.configuration.answers_to(&model_key))
         else {
             error!("no agent-configuration found for alias '{model_key}'");
             return Err(());
@@ -57,7 +59,8 @@ impl ModelLoaderOutPort for StaticModelLoader {
 
         let configuration = &agent.configuration;
         let runtime = &configuration.runtime;
-        let defaults = &configuration.request_defaults;
+        // agent defaults + this alias' overrides (P5.3); `model_key` is the name that was requested
+        let merged = configuration.request_defaults_for(&model_key);
 
         // the alias carries the requested context size (`-max`, `-32768`, …); the agent's
         // configuration is the upper bound. A bare name means "the configured maximum".
@@ -96,19 +99,19 @@ impl ModelLoaderOutPort for StaticModelLoader {
             tensor_overrides: runtime.tensor_overrides.clone(),
             no_context_shift: runtime.no_context_shift,
             no_cont_batching: runtime.no_cont_batching,
-            min_p: defaults.min_p,
-            temp: defaults.temperature,
-            repeat_penalty: defaults.repeat_penalty,
-            presence_penalty: defaults.presence_penalty,
-            seed: defaults.seed,
-            top_k: defaults.top_k,
-            top_p: defaults.top_p,
-            chat_template_kwargs: defaults.chat_template_kwargs.clone(),
-            reasoning: defaults.reasoning.clone(),
-            reasoning_budget: defaults.reasoning_budget,
+            min_p: merged.min_p,
+            temp: merged.temperature,
+            repeat_penalty: merged.repeat_penalty,
+            presence_penalty: merged.presence_penalty,
+            seed: merged.seed,
+            top_k: merged.top_k,
+            top_p: merged.top_p,
+            chat_template_kwargs: merged.chat_template_kwargs.clone(),
+            reasoning: merged.reasoning.clone(),
+            reasoning_budget: merged.reasoning_budget,
             embeddings: runtime.embeddings,
             no_cache_prompt: runtime.no_cache_prompt,
-            reasoning_effort: defaults.reasoning_effort.clone(),
+            reasoning_effort: merged.reasoning_effort.clone(),
         }))
     }
 }

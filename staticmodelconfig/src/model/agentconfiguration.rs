@@ -147,14 +147,50 @@ pub struct RequestDefaults {
     pub reasoning_budget: Option<i16>,
 }
 
+/// One additional name for an agent (P5.3).
+///
+/// An alias may carry **`request-defaults`** and nothing else: two names that differ in anything a
+/// process is built from are two models, and modelling them as aliases would only hide the reload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AgentAlias {
+    /// just another name for this exact configuration
+    Name(String),
+    /// a name plus payload defaults that apply only when it is used
+    WithDefaults {
+        name: String,
+        #[serde(rename = "request-defaults", default, skip_serializing_if = "Option::is_none")]
+        request_defaults: Option<RequestDefaults>,
+    },
+}
+
+impl AgentAlias {
+    pub fn name(&self) -> &str {
+        match self {
+            AgentAlias::Name(name) => name,
+            AgentAlias::WithDefaults { name, .. } => name,
+        }
+    }
+
+    pub fn request_defaults(&self) -> Option<&RequestDefaults> {
+        match self {
+            AgentAlias::Name(_) => None,
+            AgentAlias::WithDefaults {
+                request_defaults, ..
+            } => request_defaults.as_ref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct AgentConfiguration {
     /// Routing key. Also the name of the KV cache that belongs to this agent.
     pub agent: String,
 
+    /// Additional names for this agent; an alias may override `request-defaults` only (P5.3).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub aliases: Vec<String>,
+    pub aliases: Vec<AgentAlias>,
 
     pub model: ModelIdentity,
 
@@ -176,7 +212,46 @@ pub struct AgentConfiguration {
     pub vocab_type: Option<u8>,
 }
 
+impl RequestDefaults {
+    /// Apply `other` on top of `self`, field by field: `None` in `other` keeps `self`'s value.
+    fn merge_over(&mut self, other: &RequestDefaults) {
+        macro_rules! take {
+            ($($field:ident),+) => { $( if other.$field.is_some() { self.$field = other.$field.clone(); } )+ };
+        }
+        take!(
+            temperature,
+            top_k,
+            top_p,
+            min_p,
+            repeat_penalty,
+            presence_penalty,
+            seed,
+            chat_template_kwargs,
+            reasoning,
+            reasoning_effort,
+            reasoning_budget
+        );
+    }
+}
+
 impl AgentConfiguration {
+    /// Whether `name` is this agent's own name or one of its aliases.
+    pub fn answers_to(&self, name: &str) -> bool {
+        self.agent == name || self.aliases.iter().any(|alias| alias.name() == name)
+    }
+
+    /// The request defaults for `name`: the agent's own, with the alias' overrides on top (field by
+    /// field — an alias that sets only `temperature` keeps the agent's other defaults).
+    pub fn request_defaults_for(&self, name: &str) -> RequestDefaults {
+        let mut defaults = self.request_defaults.clone();
+        if let Some(alias) = self.aliases.iter().find(|alias| alias.name() == name)
+            && let Some(overrides) = alias.request_defaults()
+        {
+            defaults.merge_over(overrides);
+        }
+        defaults
+    }
+
     /// Capabilities to advertise. An explicit override wins (legacy files); otherwise they are
     /// derived: an embedding model is one started with `embeddings`, a multimodal one has a
     /// projector.
@@ -226,9 +301,8 @@ impl AgentConfiguration {
         }
 
         let data = std::fs::read(file).map_err(Error::IoError)?;
-        let value: serde_json::Value = serde_json::from_slice(&data).map_err(|e| {
-            Error::DeserializationError(format!("{}: {e}", file.display()))
-        })?;
+        let value: serde_json::Value = serde_json::from_slice(&data)
+            .map_err(|e| Error::DeserializationError(format!("{}: {e}", file.display())))?;
 
         let is_nested = value
             .get("model")
@@ -236,9 +310,8 @@ impl AgentConfiguration {
             .unwrap_or(false);
 
         if is_nested {
-            serde_json::from_value::<Self>(value).map_err(|e| {
-                Error::DeserializationError(format!("{}: {e}", file.display()))
-            })
+            serde_json::from_value::<Self>(value)
+                .map_err(|e| Error::DeserializationError(format!("{}: {e}", file.display())))
         } else {
             let legacy = serde_json::from_value::<ModelConfiguration>(value).map_err(|e| {
                 Error::DeserializationError(format!("{} (legacy format): {e}", file.display()))
@@ -307,7 +380,6 @@ impl From<ModelConfiguration> for AgentConfiguration {
         }
     }
 }
-
 
 /// The clamp notice is emitted from a poll loop, so remember what was already said.
 fn warn_once_about_clamp(agent: &str, requested: u64, configured: u64) {
@@ -580,7 +652,10 @@ mod tests {
         let config = AgentConfiguration::load_from_json_file(&path).unwrap();
         assert_eq!(config.agent, "legacy-agent");
         assert_eq!(config.model.model_path, "/nonexistent/model.gguf");
-        assert_eq!(config.model.mmproj_path.as_deref(), Some("/nonexistent/mmproj.gguf"));
+        assert_eq!(
+            config.model.mmproj_path.as_deref(),
+            Some("/nonexistent/mmproj.gguf")
+        );
         assert_eq!(config.runtime.ctx_size, Some(ContextSize::T32768));
         assert_eq!(config.runtime.n_gpu_layers, Some(99));
         assert_eq!(config.runtime.cache_type_k.as_deref(), Some("q8_0"));
@@ -713,9 +788,15 @@ mod tests {
         // bare name -> the configured maximum
         assert_eq!(agent.ctx_for(None), ContextSize::T131072);
         // a suffix may ask for less
-        assert_eq!(agent.ctx_for(Some(ContextSize::T32768)), ContextSize::T32768);
+        assert_eq!(
+            agent.ctx_for(Some(ContextSize::T32768)),
+            ContextSize::T32768
+        );
         // but never for more than the configuration allows
-        assert_eq!(agent.ctx_for(Some(ContextSize::T262144)), ContextSize::T131072);
+        assert_eq!(
+            agent.ctx_for(Some(ContextSize::T262144)),
+            ContextSize::T131072
+        );
     }
 
     #[test]
@@ -747,5 +828,50 @@ mod tests {
             split_count: 1,
         };
         assert_eq!(config.effective_ctx_size(&meta), ContextSize::from(4096u64));
+    }
+
+    // ---------------------------------------------------------------- P5.3: aliases
+    use super::{AgentAlias, AgentConfiguration, RequestDefaults};
+
+    /// An alias may carry request-defaults: they apply *on top of* the agent's, field by field.
+    fn two_name_agent() -> AgentConfiguration {
+        let json = r#"{
+            "agent": "think",
+            "model": { "model-path": "/models/a.gguf" },
+            "runtime": { "ctx-size": 262144, "load-mode": "mmap" },
+            "request-defaults": { "temperature": 1.0, "top-p": 0.95, "presence-penalty": 0.0 },
+            "aliases": [
+                "think",
+                { "name": "no-think", "request-defaults": { "temperature": 0.7, "presence-penalty": 1.5 } }
+            ]
+        }"#;
+        serde_json::from_str(json).expect("the alias form parses")
+    }
+
+    #[test]
+    fn a_plain_alias_is_just_another_name() {
+        let agent = two_name_agent();
+        assert!(agent.answers_to("think"));
+        assert!(agent.answers_to("no-think"));
+        assert!(!agent.answers_to("other"));
+        // no overrides -> the agent's own defaults
+        assert_eq!(agent.request_defaults_for("think"), agent.request_defaults);
+        assert_eq!(agent.request_defaults_for("no-think-old"), agent.request_defaults);
+    }
+
+    #[test]
+    fn an_alias_overrides_only_the_fields_it_sets() {
+        let agent = two_name_agent();
+        let merged = agent.request_defaults_for("no-think");
+        assert_eq!(merged.temperature, Some(0.7), "overridden");
+        assert_eq!(merged.presence_penalty, Some(1.5), "overridden");
+        assert_eq!(merged.top_p, Some(0.95), "kept from the agent");
+    }
+
+    #[test]
+    fn a_bare_string_alias_and_a_spec_alias_coexist() {
+        let agent = two_name_agent();
+        let names: Vec<&str> = agent.aliases.iter().map(AgentAlias::name).collect();
+        assert_eq!(names, ["think", "no-think"]);
     }
 }

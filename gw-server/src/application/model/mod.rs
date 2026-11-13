@@ -6,7 +6,8 @@ use base64::prelude::{BASE64_STANDARD, Engine};
 use http_body_util::BodyExt;
 use inference_backends::{
     ContextSize, LlamaCppConfigArgs, LlamaCppRequestDefaults, LlamaCppRunConfig, LoadMode,
-    OnOffAutoValue, stablediffusioncpp::{RefImageArgs, SamplingMethod, Scheduler},
+    OnOffAutoValue,
+    stablediffusioncpp::{RefImageArgs, SamplingMethod, Scheduler},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -330,9 +331,7 @@ pub fn normalize_chat_completions_payload(
         .get("model")
         .and_then(|v| v.as_str())
         .is_some_and(|model| !model.trim().is_empty());
-    if !has_model
-        && let Some(object) = payload.as_object_mut()
-    {
+    if !has_model && let Some(object) = payload.as_object_mut() {
         object.insert(
             "model".to_string(),
             serde_json::Value::String(default_model_alias.to_string()),
@@ -424,9 +423,7 @@ pub fn normalize_embeddings_payload(
         .get("model")
         .and_then(|v| v.as_str())
         .is_some_and(|model| !model.trim().is_empty());
-    if !has_model
-        && let Some(object) = payload.as_object_mut()
-    {
+    if !has_model && let Some(object) = payload.as_object_mut() {
         object.insert(
             "model".to_string(),
             serde_json::Value::String(default_model_alias.to_string()),
@@ -677,7 +674,10 @@ mod payload_normalisation_tests {
         assert_eq!(payload["top_k"], json!(20));
         assert_eq!(payload["presence_penalty"], json!(1.5));
         assert_eq!(payload["seed"], json!(42));
-        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], json!(false));
+        assert_eq!(
+            payload["chat_template_kwargs"]["enable_thinking"],
+            json!(false)
+        );
         assert_eq!(payload["reasoning_effort"], json!("none"));
         // nothing else is touched
         assert_eq!(payload["messages"][0]["content"], json!("hi"));
