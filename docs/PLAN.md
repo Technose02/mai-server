@@ -674,8 +674,19 @@ Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
 
 ### P3 — one measurement window (~1–2 h, exclusive GPU)
 
-- [ ] **P3.1** `GGML_VK_PERF_LOGGER=1` on a 12 k prefill → where the time actually goes
+- [x] **P3.1** `GGML_VK_PERF_LOGGER=1` on a 12 k prefill → where the time actually goes
       (`matmul_id_*_iq4_xs_*_cm1` exists; dense `matmul_iq4_xs_*` has no coopmat variant).
+      **Ran 2026-11-13 on UD-Q4_K_XL, Vulkan, 262144 ctx, 2048/512:** 15 853 prompt tokens in
+      53.4 s = **296.9 t/s** prefill (a *large* prompt, not the 744-token sample in the earlier
+      table). The logger attributes only **4.82 s of the 53.4 s (9 %)**, and **no matmul op appears at
+      all** — so the per-op table does not cover the expert GEMMs on this build. Within the logged
+      9 %: `MUL` 20.5 %, **`DSV4_HC_PRE` 16.3 %**, **`GATED_DELTA_NET` 14.9 %**, **`GET_ROWS` 12.6 %**
+      (the PLE table lookups), **`LIGHTNING_INDEXER` 7.5 %**, `CONCAT` 7.1 %, `GLU` 5.3 %, `CONT` 3.6 %.
+      Reading: the *instrumented* prefill time is dominated by the `qwen4exp`-specific hyper-connection /
+      linear-attention / indexer machinery and by data movement (get_rows of the 26.8 GiB table,
+      concat/cont copies), not by classic GEMM — consistent with the 26.8 GiB `CPU_Mapped` block being
+      touched once per prefill. **Re-scoped:** the remaining 91 % needs either a GPU-side profiler or an
+      A/B (P3.2's batch/ubatch arms), so P3.2 subsumes the rest of this question.
 - [ ] **P3.2** batch/ubatch `2048/512` vs `1024/256` vs `512/128`; threads `8/8` vs `16/16`.
 - [ ] **P3.3** `ngram-simple` for the MoE agents on a real agentic prompt set; keep `draft-mtp`
       for `swift15` only if it beats greedy.
