@@ -104,9 +104,7 @@ impl RunBackendProcess for LlamaCppBackend {
                 self.host, self.port
             );
             tokio::spawn(async move {
-                let _ = notifier
-                    .send(LlamaCppProtocol::ProcessFinished(None))
-                    .await;
+                let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
             });
             return;
         }
@@ -126,9 +124,10 @@ impl RunBackendProcess for LlamaCppBackend {
         if let Some(need_gib) = process_config.args_handle.memory_gib {
             let mem_free = mem_free_gib();
             let available_gib = mem_available_gib();
-            if let (Some(mem_free), Some(shortfall)) =
-                (mem_free, mem_free.map(|mf| memfree_shortfall(mf, need_gib, self.memfree_reserve_gib)))
-                && let Some(shortfall) = shortfall
+            if let (Some(mem_free), Some(shortfall)) = (
+                mem_free,
+                mem_free.map(|mf| memfree_shortfall(mf, need_gib, self.memfree_reserve_gib)),
+            ) && let Some(shortfall) = shortfall
             {
                 error!(
                     "refusing to start '{}': it declares {need_gib} GiB resident + {} GiB reserve, but MemFree is only {mem_free:.1} GiB (short by {shortfall:.1} GiB). MemAvailable ({:.1} GiB) is not usable here - device memory comes from physically free pages and amdgpu will not reclaim the model page cache. Free the cache (e.g. posix_fadvise DONTNEED on the model files) or stop another backend.",
@@ -253,7 +252,11 @@ mod memory_guard_tests {
     #[test]
     fn a_declared_footprint_that_fits_is_allowed() {
         assert_eq!(memfree_shortfall(120.0, 82, 8), None);
-        assert_eq!(memfree_shortfall(90.0, 82, 8), None, "exactly at the limit fits");
+        assert_eq!(
+            memfree_shortfall(90.0, 82, 8),
+            None,
+            "exactly at the limit fits"
+        );
     }
 
     #[test]

@@ -690,7 +690,8 @@ mod group_key_tests {
     #[test]
     fn construction_parameters_are_part_of_the_process_identity() {
         for mutate in [
-            (|a: &mut LlamaCppConfigArgs| a.ctx_size = Some(ContextSize::T32768)) as fn(&mut LlamaCppConfigArgs),
+            (|a: &mut LlamaCppConfigArgs| a.ctx_size = Some(ContextSize::T32768))
+                as fn(&mut LlamaCppConfigArgs),
             |a: &mut LlamaCppConfigArgs| a.model_path = "/models/b.gguf".into(),
             |a: &mut LlamaCppConfigArgs| a.mmproj_path = Some("/models/mmproj.gguf".into()),
             |a: &mut LlamaCppConfigArgs| a.n_gpu_layers = Some(0),
@@ -760,9 +761,7 @@ mod group_key_tests {
             let mut it = argv.into_iter();
             let mut out = Vec::new();
             while let Some(arg) = it.next() {
-                if arg == "--alias"
-                    || arg == "--api-key"
-                    || KNOWN_GAP_FLAGS.contains(&arg.as_str())
+                if arg == "--alias" || arg == "--api-key" || KNOWN_GAP_FLAGS.contains(&arg.as_str())
                 {
                     it.next(); // drop the value
                     continue;
@@ -800,7 +799,11 @@ mod group_key_tests {
         let mut plain = base();
         assert_ne!(plain.group_key(), args.group_key());
         plain.cpu_moe = true;
-        assert_ne!(plain.group_key(), args.group_key(), "cache size must matter");
+        assert_ne!(
+            plain.group_key(),
+            args.group_key(),
+            "cache size must matter"
+        );
     }
 
     #[test]
