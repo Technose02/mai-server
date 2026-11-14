@@ -10,7 +10,8 @@
     "cache-type-k": "q8_0",
     "cache-type-v": "q8_0",
     "cache-ram": -1,
-    "no-context-shift": true
+    "no-context-shift": true,
+    "memory-gib": 30
   },
   "request-defaults": {
     "temperature": 1.0,

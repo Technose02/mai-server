@@ -719,6 +719,40 @@ live: boot `11451` closed, `/api/v1/embeddings` 200 → port up, chat 200 → po
 `stopping the embeddings backend before the LLM request`, `died, restarting` = 0. The cost is a ~0.5 s
 reload per embeddings request that follows a chat turn (bge-m3 is 1.2 GB and stays in the page cache).
 
+**D66 (2026-11-14) — the whole catalogue re-derived from the model files, not from 98 experiments.**
+The rules from D60-D65 were applied mechanically to all 98 configs by
+`audit_agent_configs.py` + `apply_agent_configs.py` (project root), which read each GGUF **header**
+(no model load) and compute the footprint. Result: **96 `mlock`, 2 `cpu-moe`, and no `mmap` +
+GPU-experts agent left** — the shape that loses the device on Vulkan and hangs ROCm is gone from the
+tree. Names and aliases are untouched (104 names before and after); ids went 571 -> 579 because one
+agent was added this session and **no** ctx suffix was removed (the first pass cut ctx on 13 gemma
+configs; the final pass restored all of them).
+
+What the audit had to get right, and how each was validated against llama.cpp's own numbers:
+* **KV from the tensor shapes**, not from `block_count`: only layers that own `blk.N.attn_k/v` have a
+  cache, and the width is `shape[1]` (n_embd_k_gqa). `qwen4exp` 262144/q8_0 -> 3.19 GiB (log: 3264 MiB),
+  `qwen35` 27B -> 9.03 GiB (log: 8704 MiB; 17 vs 16 layers, i.e. 6 % conservative). Counting all layers
+  over-estimates hybrid archs by 4-8x — that is what made the 262144 window look impossible earlier in
+  the night.
+* **compute allowance** calibrated from a measurement, not guessed: the 104 GiB MoE under mlock at
+  262144 measured 115.9 GiB resident = weights + projector + KV + 7.5, so `max(3, 7 % of weights)`.
+* **gemma4 is measured, not computed**: its header is unreadable for some quants and the shape-based KV
+  over-counts it ~4x, so three real loads were taken (ctx 262144, mlock, q8_0 KV): 12b **17.0 GiB**,
+  26b-A4B **25.9 GiB**, 31b **55.7 GiB**. With those anchors gemma-31b fits at **full 262144** (63 GiB
+  declared) — the ctx reduction the first pass made was unnecessary, which is why the baseline ctx is
+  now taken from a pre-apply snapshot so a re-run can raise it again.
+
+Rule set as applied: `mlock` when the model fits resident (<=114 GiB measured-working); `cpu-moe` for a
+MoE that cannot pin, or when the config already asked for it (the two `-lowram`/`-cpu-moe-262k`
+profiles keep their intent); `q8_0` KV when KV exceeds the weights (gemma, flint); a smaller window only
+as the last resort. Declarations above ~95 GiB need a clean box, and the memory guard says so per box
+rather than the config pretending otherwise.
+
+**Archive proposal, not executed:** 98 files collapse to **46 distinct process identities** — 27 groups
+hold 52 files that differ *only* in `request-defaults`, which is precisely what aliases (P5.3) are for.
+Folding them would cut the catalogue to ~46 files with the same 104 names. Not done here because it
+changes file ownership/notification per alias and deserves its own verified pass.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

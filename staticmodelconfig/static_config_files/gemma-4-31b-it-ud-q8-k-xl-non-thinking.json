@@ -10,7 +10,8 @@
     "cache-type-v": "q8_0",
     "cache-ram": -1,
     "no-context-shift": true,
-    "load-mode": "mlock"
+    "load-mode": "mlock",
+    "memory-gib": 37
   },
   "request-defaults": {
     "temperature": 1.0,

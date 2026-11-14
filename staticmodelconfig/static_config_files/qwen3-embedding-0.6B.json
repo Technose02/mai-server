@@ -6,7 +6,10 @@
   "runtime": {
     "ctx-size": 131072,
     "embeddings": true,
-    "load-mode": "mlock"
+    "load-mode": "mlock",
+    "memory-gib": 12,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0"
   },
   "request-defaults": {},
   "capabilities": [

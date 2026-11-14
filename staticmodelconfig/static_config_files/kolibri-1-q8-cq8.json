@@ -8,7 +8,7 @@
     "load-mode": "mlock",
     "cache-type-k": "q8_0",
     "cache-type-v": "q8_0",
-    "memory-gib": 88
+    "memory-gib": 97
   },
   "request-defaults": {
     "temperature": 1.0,
