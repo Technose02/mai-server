@@ -706,9 +706,13 @@ the only one that can serve a 262144 window, so `run_rocm.sh` is the recommended
 refused in `run_backend_process` (`rocm_hang_shape`, keyed on the configured binary path) with a message
 naming `mlock`, `cpu-moe` and the Vulkan launcher, so an un-migrated agent fails fast instead of hanging.
 Migration of the 7 `mmap` agents: **`kolibri-1-q8` / `-cq8` → `mlock`, `memory-gib: 88`** (77.4 GiB of
-weights, measured below); `qwen3.8-flash-next-*iq4-xs*` (87.2 GiB) and `gpt-oss-120b-f16` (60.9 GiB) are
-left on `mmap` deliberately — they are cold-box models, and on ROCm they now refuse cleanly instead of
-spinning. Verification on ROCm through the gateway, 0 `amdgpu_vm_validate`/`ErrorDeviceLost`/
+weights, measured below); `qwen3.8-flash-next-*iq4-xs*` (87.2 GiB) and `gpt-oss-120b-f16` (60.9 GiB) were
+left on `mmap` at this point, deliberately — they are cold-box models, and on ROCm they refuse cleanly
+instead of spinning. **Correction (2026-11-14, D66):** the catalogue-wide re-derivation migrated those
+too, so `iq4-xs` is `mlock` 95 and `gpt-oss` is `mlock` 68/66; **no `mmap`-with-GPU-experts agent is
+shipped any more** (the only two `mmap` files left are the `cpu-moe` ones, which are exempt by
+construction). The `gpt-oss` row below is therefore a record of the refusal working, not of a shipped
+configuration. Verification on ROCm through the gateway, 0 `amdgpu_vm_validate`/`ErrorDeviceLost`/
 `amdkfd`-failure lines:
 
 | agent | decode (t/s) | prefill | note |
@@ -774,6 +778,20 @@ reuses the file's own reclaimable cache instead of allocating all of it. Declare
 prefill 176, ~9 GiB available afterwards, 0 device errors. Same correction applies to every declaration
 in D66's pass: they are available-side numbers, which is why they are all comfortably below the held
 footprints.
+
+**D67 amendment (2026-11-14, the review pass): the rule was applied to one agent and then contradicted
+the next one.** `qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8` (the ctx-65536 sibling) had been
+re-declared **113** by D66's derivation — a *footprint* (103 weights + 3.2 KV + 7 compute), i.e. exactly
+the pre-D67 semantics — which with the 8 GiB default reserve demands 121 GiB and refuses the agent on
+any box that has been used. Measured the same way as the 262k number above: `MemAvailable` **121.2
+before / 13.5 after** with the model answering, i.e. **107.7 GiB consumed** (110 GiB held resident, the
+rest reclaimable cache); declared **108** now, so it needs 114 GiB with `run_rocm.sh`'s reserve 6 and
+116 with the default 8. Two consequences worth keeping: the `apply_agent_configs.py` `MEASURED` table
+still carried `mem=116` for the 262k agent, so a documented re-run would have silently undone D67 and
+made the agent unstartable again — corrected to 111 there as well; and four gemma-12b agents carried a
+shape-based KV ~4× too large (69/60 GiB for a 17.0 GiB model) because the measured-KV override was keyed
+`gemma-4-12B` while the directory is `gemma-4-12b-it-GGUF` — case-sensitive, so it never matched;
+now 26/16. Reviewed and verified live 2026-11-14 (see `docs/unreviewed-areas.md` §32).
 
 ## 3. Target architecture (one paragraph)
 

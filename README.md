@@ -231,9 +231,12 @@ cargo run --release -p gw-server -- --api-key <key> --rocm
 **Why two launchers.** The accelerator is a startup flag, so it applies to every agent in the process.
 ROCm owns the desktop profiles (`mlock`, `cpu-moe`) and is measurably faster there (27B 19.73 vs ~18.2
 t/s); Vulkan owns the full-GPU profile, which reaches 21.5-22.4 t/s but only from an essentially empty
-box, and it is the only backend that can run the remaining `mmap` agents. The ROCm launcher passes
+box, and it is the only backend a cold-box `mmap`-with-GPU-experts agent can run on at all (that shape
+needs `ALLOW_LARGE_MMAP=1`; it is refused by default on both backends). The ROCm launcher passes
 `--memfree-reserve-gib 6` — the fully-resident 104 GiB agent (`…-cq8-262k`, 18 t/s at ctx 262144)
 consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
+Its ctx-65536 sibling (`…-cq8`) consumes 108 (measured 121.2 -> 13.5 GiB available, 2026-11-14) and
+holds ~110 resident.
 See `../LLAMA_STRIX_HALO_KB.md` §12.2 for every measured number.
 
 The `run_*.sh` scripts write one log file per run to `logs/gateway-<timestamp>.log` (last 5 kept)

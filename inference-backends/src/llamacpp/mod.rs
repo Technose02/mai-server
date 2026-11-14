@@ -131,32 +131,14 @@ impl RunBackendProcess for LlamaCppBackend {
         // **115 GiB**, so it never predicted it — the real mechanism is the mmap *userptr* path
         // (`amdgpu_vm_validate()`), which froze a 22 GiB model with the box nearly empty (incident #4).
         // `MemFree` as a gate refused working configurations and missed the broken one. Its replacement
-        // is direct: drop the target model's page cache below (D58), which removes the competition
-        // instead of guessing at it. Nothing here can make `mmap` safe — `load-mode: mlock` does, and
-        // the warning below says so.
+        // is direct: drop the target model's page cache (D58) — but *after* the refusal checks below,
+        // so a refused start costs nothing (it used to evict the target's whole shard set and then
+        // refuse, four times over on the retry loop), and removes the competition instead of guessing
+        // at it. Nothing here can make `mmap` safe — `load-mode: mlock` does, and the warning below
+        // says so.
+        //
+        // Order (§2.1 of the handover): port check → D64 → D60 → D62 → D58 drop → MemAvailable gate.
         let total_gib = mem_total_gib();
-        if let (Some(need_gib), Some(total)) = (process_config.args_handle.memory_gib, total_gib) {
-            if is_cold_box_agent(need_gib, total) {
-                let free_before = mem_free_gib();
-                let paths = [
-                    Some(process_config.args_handle.model_path.clone()),
-                    process_config.args_handle.mmproj_path.clone(),
-                    process_config.args_handle.model_draft.clone(),
-                ];
-                let paths: Vec<&str> = paths.iter().filter_map(|p| p.as_deref()).collect();
-                let (dropped, failed) = pagecache::drop_page_cache(&paths);
-                info!(
-                    "memory guard: dropped the page cache of {dropped} model file(s) ({failed} skipped) for '{}' — MemFree {} -> {} GiB",
-                    process_config.args_handle.alias,
-                    free_before
-                        .map(|g| format!("{g:.1}"))
-                        .unwrap_or_else(|| "?".to_owned()),
-                    mem_free_gib()
-                        .map(|g| format!("{g:.1}"))
-                        .unwrap_or_else(|| "?".to_owned()),
-                );
-            }
-        }
         // D64: the ROCm backend hangs at ctx init on `mmap` with the experts on the GPU (KB §7.1).
         // Refuse it here — a refusal with a reason beats a spin that ends in a timeout, and the same
         // agent still works on Vulkan or as `cpu-moe`.
@@ -258,6 +240,32 @@ impl RunBackendProcess for LlamaCppBackend {
                     let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
                 });
                 return;
+            }
+            // D58: the guard's input has to be honest. This box almost always holds 20-80 GiB of the
+            // *last* model's GGUF pages in `Cached`, so `MemFree` used to look exhausted while 118 GiB
+            // were realistically available (measured: `MemFree` 36.2 next to `MemAvailable` 118.5).
+            // `llama_serve.sh` has always run `./dropfile` here; the gateway never inherited it. Safe
+            // only at this point: the previous backend has been stopped (its port is free — the bind
+            // check above passed), so no live `mmap`/GTT mapping is still backed by these pages.
+            if is_cold_box_agent(need_gib, total_gib.unwrap_or(f64::INFINITY)) {
+                let free_before = mem_free_gib();
+                let paths = [
+                    Some(process_config.args_handle.model_path.clone()),
+                    process_config.args_handle.mmproj_path.clone(),
+                    process_config.args_handle.model_draft.clone(),
+                ];
+                let paths: Vec<&str> = paths.iter().filter_map(|p| p.as_deref()).collect();
+                let (dropped, failed) = pagecache::drop_page_cache(&paths);
+                info!(
+                    "memory guard: dropped the page cache of {dropped} model file(s) ({failed} skipped) for '{}' — MemFree {} -> {} GiB",
+                    process_config.args_handle.alias,
+                    free_before
+                        .map(|g| format!("{g:.1}"))
+                        .unwrap_or_else(|| "?".to_owned()),
+                    mem_free_gib()
+                        .map(|g| format!("{g:.1}"))
+                        .unwrap_or_else(|| "?".to_owned()),
+                );
             }
             let (free, available, total) = (mem_free_gib(), mem_available_gib(), mem_total_gib());
             if let (Some(free), Some(available), Some(total)) = (free, available, total) {
@@ -369,17 +377,11 @@ impl RunBackendProcess for LlamaCppBackend {
     }
 }
 
-/// Why an agent's declared footprint does not fit, or `None` when it does.
-///
-/// Deliberately keyed on **MemFree**, not `MemAvailable`: on a unified-memory APU the device-visible
-/// memory (GTT) is carved out of *physically free* pages, and the amdgpu allocator does not reclaim
-/// the model's page cache to satisfy it. Measured on this box: a 32 GiB device allocation failed
-/// while `MemAvailable` reported 105 GB and only 6.8 GB were actually free.
-/// Above a third of RAM an agent is a *cold-box* agent: it needs its own page cache gone and, if it is
-/// `mmap`, its userptr ranges to stay valid — which is not a function of free memory (incident #4 froze
-/// a 22 GiB `mmap` model with the box nearly empty). Since D59 this decides (a) whether to drop the
-/// target's page cache and (b) whether to warn — never whether to start. The start is gated on
-/// `MemAvailable`, like every other agent.
+/// Above a third of RAM an agent is a *cold-box* agent: it needs its own page cache gone (D58) and,
+/// if it is `mmap`, its userptr ranges to stay valid — which is not a function of free memory
+/// (incident #4 froze a 22 GiB `mmap` model with the box nearly empty). Since D59 this decides (a)
+/// whether to drop the target's page cache and (b) whether to warn — never whether to start. The
+/// start is gated on `MemAvailable`, like every other agent.
 fn is_cold_box_agent(need_gib: u32, mem_total_gib: f64) -> bool {
     need_gib as f64 > mem_total_gib / 3.0
 }
@@ -475,6 +477,15 @@ fn footprint_below_weights(
     }
 }
 
+/// How much headroom an agent is short of, or `None` when it fits.
+///
+/// The one GTT caveat worth keeping: on this unified-memory APU the device-visible memory is carved
+/// out of *physically free* pages, and the amdgpu allocator does not reclaim the model's page cache to
+/// satisfy it (measured: a 32 GiB device allocation failed while `MemAvailable` reported 105 GB and
+/// 6.8 GB were free). That is why `cpu-moe` above 8 GiB of MoE cache needs the page cache dropped
+/// first — the D58 drop — not why the gate would use `MemFree`: D59 measured that a `MemFree` gate
+/// refuses correct starts (36.2/118.5, 83.4/114.5, 94.9/118.7) and did not predict the one failure
+/// it was a proxy for.
 fn shortfall(headroom_gib: f64, need_gib: u32, reserve_gib: u32) -> Option<f64> {
     let required = need_gib as f64 + reserve_gib as f64;
     (headroom_gib < required).then(|| required - headroom_gib)
@@ -487,9 +498,10 @@ fn mem_free_gib() -> Option<f64> {
 
 /// `MemAvailable` from `/proc/meminfo`, in GiB.
 ///
-/// Informational only: the gateway deliberately does not refuse to load a model because memory
-/// looks tight. It logs the number so that a slow load or a thrashing machine can be explained
-/// afterwards instead of guessed at.
+/// **This is the number the guard gates on** (D59, D67): the kernel's own promise of how much it can
+/// hand out after reclaiming cache. An agent's declared `memory-gib` is the `MemAvailable` one start
+/// consumes, so `memory-gib + reserve <= MemAvailable` is the whole test. `MemFree` is reported in the
+/// messages for the operator's benefit and decides nothing but the page-cache drop below.
 fn mem_available_gib() -> Option<f64> {
     read_meminfo_gib("MemAvailable:")
 }

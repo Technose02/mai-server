@@ -153,6 +153,11 @@ fired.
   (desktop + bge-m3), `bge-m3` declares `memory-gib: 3`, and the footprints restated to include
   KV/compute/projector (Q4_K_XL 88, lowram 30, 27B 22). The 104 GiB agents are now *cold-box only by
   construction*: they refuse to spawn below 112 GiB free (verified: 503 at 58 GiB free).
+  **Those numbers are history, not the current catalogue** (D57 lowered the reserve back to 8 and
+  `run_rocm.sh` passes 6; D66/D67 re-derived every declaration as the `MemAvailable` a start
+  *consumes*; the same agents now read `bge-m3` 5, lowram 34, 27B 30, the 104 GiB `mlock` 108 at ctx
+  65536 / 111 at 262144). Read `staticmodelconfig/static_config_files/*.json` for what is shipped and
+  `docs/PLAN.md` D66/D67 for why.
 * **Backend policy on this box: Vulkan for LLM serving; ROCm is not a candidate (D52, 2026-11-13).**
   Decode is the metric that matters at scale and Vulkan wins it consistently on every model measured
   (104 GiB MoE: 22.1 vs 16.9 t/s; and `MODE=gpu` on ROCm does not even complete the load — it spins in

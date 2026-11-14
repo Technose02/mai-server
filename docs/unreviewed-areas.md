@@ -1383,3 +1383,66 @@ Everything here is a known gap, not a suspicion. The measured side is in `../LLA
    further.
 8. **Nothing here was validated by an external reviewer.** The session's own numbers are the evidence;
    the review protocol the project normally uses (a deep review per phase) did not run for D56–D67.
+
+## 32. The review of the 2026-11-14 serving pass (2026-11-14, second session)
+
+§31 said the pass was unreviewed. This is that review: the §8 recipe was re-run, the guard was read
+line by line against §2.1 of the handover, the catalogue was audited file by file, and every
+behaviour claim below was reproduced live on the spare ports. Five defects, all fixed; the rest of
+D56-D67 held up.
+
+**Verified, not taken on trust** (all on this box, `--no-https --port 18443`, backend ports
+11999/11998, nothing bound to 8443/11440/11441): `cargo test --release --workspace --
+--test-threads=1` → 141 + 13 + 37 + 22 (+1 ignored) + 13, every line green; `/chat/` **200**; a real
+completion through the chat route (`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`, model tracked, 000 device
+errors); embeddings **lazy** (port closed at boot → `200` on `/api/v1/embeddings` → `bge-m3` spawned);
+the flagship `…-ud-q4-k-xl-cq8` (ctx 65536) loaded and answered — guard `113 + 6 ≤ MemAvailable 121.2 -
+ok`, 0 `amdgpu_vm_validate` lines, `--load-mode mlock --ctx-size 65536` in `pgrep -a llama-server`;
+and both new refusals fire live (D64 `mmap`+GPU-experts on ROCm, D62 declaration below the weights)
+with **zero** `llama-server` processes spawned, each answering `503`.
+
+**F1 (guard, fixed) — the page-cache drop ran before the refusals, and four times per request.**
+`run_backend_process` dropped the target model's page cache (D58) *before* the D64/D60/D62 checks, so
+every refused start evicted the whole shard set and then refused — measured in the log as
+`dropped the page cache of 4 model file(s) … for 'probemmap'` immediately followed by
+`refusing to start 'probemmap'`, and repeated on each of the retry loop's 4 attempts. On the box state
+D58 exists for (80 GiB of GGUF cache) a typo in an agent name or a reserve that is 1 GiB short costs
+the next legitimate start a full 104 GiB re-read from disk. The drop now sits after the D62 check and
+immediately before the `MemAvailable` gate, which is the order §2.1 always described.
+
+**F2 (catalogue, fixed) — the flagship's ctx-65536 agent was declared as a footprint, not a
+consumption.** `…ud-q4-k-xl-cq8` declared **113** GiB (103 weights + 3.2 KV + 7 compute) although the
+start consumes **107.7** (measured `MemAvailable` 121.2 → 13.5 with it serving, 110 GiB held). At 113
+it needs 119 GiB with `run_rocm.sh`'s reserve 6 and 121 with the default 8 — i.e. a bare box only,
+which is the defect D67 fixed for its sibling. Declared **108**; `docs/PLAN.md` D67 carries the
+measurement. Its sibling (`…-cq8-262k`, 111) was not re-measured and is unchanged.
+
+**F3 (tooling, fixed) — a re-run of `apply_agent_configs.py` would have undone D67.** The `MEASURED`
+table still had `mem=116` for `…-cq8-262k`, so the documented "re-run it after any model file is
+added" would have written 116 back (116 + 8 = 124 GiB: unstartable, refused at 118.6). Corrected to
+111; `--dry-run` now reports **0 changes** over 99 configs, so tool and catalogue agree.
+
+**F4 (tooling + catalogue, fixed) — the gemma-12b measured-KV override never matched.** Its keys are
+`gemma-4-12B`/`-26B`/`-31B` but the directories are lowercase (`gemma-4-12b-it-GGUF`), and the match
+was `k in mp`, so the 12b family fell back to the shape-based KV that D66 documents as ~4× too large
+for this hybrid attention: 12 files declared 60/69 GiB for a model measured at 17.0 GiB. Made the
+match case-insensitive; those 12 files are now 26 (BF16, 22 GiB of weights) and 16 (q8, 12 GiB). The
+`…-26B`/`…-31B` directories already contained the uppercase key, which is why only the 12b was wrong.
+
+**F5 (tooling, fixed) — both scripts pointed at a checkout that no longer exists**
+(`/data0/dev/qwen38_flash_next_examination/mai-server-vibe`), and reported `configs 0 changed 0` as
+if that were a result. The tree is at `/data0/dev/rust/mai-server-vibe` now; the path is resolved
+(`MAI_VIBE_CFG` → the old location → the new one) and an empty catalogue is a hard error.
+
+**A trap the review found the hard way (recorded in the handover §7):** the tree was moved after the
+last release build, and `env!("CARGO_MANIFEST_DIR")` is baked into the binary, so the shipped
+`target/release/gw-server` panicked at startup with a bare `IoError(NotFound)` (`main.rs:770`, the
+agent-catalogue load) instead of finding its configs. A moved checkout must be rebuilt — `cargo build`
+alone will *not* notice, because the fingerprints are unchanged (`touch gw-server/src/main.rs` first).
+
+**Not verified, still open:** the D61 number for this agent (21.87 t/s) was measured standalone;
+through the gateway on ROCm it now measured **15.5-15.7 t/s** (two runs, 74-73 token samples, prefill
+55 on a ~15-token prompt) against 18.12 for the 262144 sibling. Short samples and a different backend
+than D61's arm, so this is a flag, not a defect: before trusting 21.8 t/s for the ctx-65536
+configuration, measure it the way §12.2 does (a long generation, same box state). The catalogue-wide
+declarations are still *derived* (F2/F3 fixed the two agents where it decided whether they start).

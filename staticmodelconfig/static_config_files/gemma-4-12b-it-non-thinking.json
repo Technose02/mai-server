@@ -8,7 +8,7 @@
   "runtime": {
     "ctx-size": 262144,
     "load-mode": "mlock",
-    "memory-gib": 69,
+    "memory-gib": 26,
     "cache-type-k": "q8_0",
     "cache-type-v": "q8_0"
   },

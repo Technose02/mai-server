@@ -15,12 +15,12 @@ agent configs. Everything below is measured on this box unless it says "estimate
 
 | | |
 |---|---|
-| branch | **`branch-for-research-only`**, tip **`db8345b`**, 36 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
-| tests | `cargo test --release --workspace -- --test-threads=1` → **141 + 13 + 37 + 22 (+1 ignored) + 13**, all green |
-| binary | `target/release/gw-server`, built from this tree |
-| configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** (104 + the new agent and its alias) / **591 ids** (`571` from P5.3 + 12 for that agent + its alias) |
+| branch | **`branch-for-research-only`**, tip **`4335d3d`** (then merged into `chat-model-tracking`), 38 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
+| tests | `cargo test --release --workspace -- --test-threads=1` → **141 + 13 + 37 + 22 (+1 ignored) + 13**, all green (re-run by the review session) |
+| binary | `target/release/gw-server`, built from this tree — **rebuild it after a move of the checkout** (§7.11) |
+| configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** / **591 ids**. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
-| box state | nothing running; `MemAvailable` ~119 GiB; **8 GiB of swap still held from the crash residue** (a `swapoff/swapon` or reboot returns it) |
+| box state | nothing running; `MemAvailable` ~121 GiB; **8 GiB of swap still held from the crash residue** (a `swapoff/swapon` or reboot returns it) |
 
 Nothing of the operator's work is uncommitted except `Cargo.lock` (the `libc` dependency added for the
 page-cache drop) — commit it with your first commit if it is still dirty.
@@ -120,7 +120,7 @@ Cost: ~0.5 s reload per embeddings request that follows a chat turn.
 | agent | mode | ctx | t/s | resident | needs `MemAvailable` |
 |---|---|---|---|---|---|
 | `…-ud-q4-k-xl-cq8-262k` | `mlock` | 262144 | **18.12** (18.65/17.58) | 115.9 GiB held, 111 consumed | 117 (reserve 6) |
-| `…-ud-q4-k-xl-cq8` | `mlock` | 65536 | **21.82** | 110 GiB | ~121 (reserve 8) |
+| `…-ud-q4-k-xl-cq8` | `mlock` | 65536 | **21.82** (D61, standalone; **15.5-15.7** through the gateway on ROCm 2026-11-14 — see §4a/F6) | 110 GiB held, **107.7 consumed** | 114 (reserve 6) / 116 (reserve 8) |
 | `…-ud-q4-k-xl-cpu-moe-262k` | `cpu-moe` 16 GiB cache | 262144 | **14.68** | 34 GiB + ~82 GiB cache | ~42 |
 | `…-ud-q4-k-xl-lowram-cq8` | `cpu-moe` 8 GiB cache | 262144 | **9.06** | 25 GiB + cache | ~33 |
 | 27B default (`…-27b-thinking-ud-q4-k-xl-cq8`) | `mlock` + MTP | 262144 | 19.73 (17.45 via gateway) | 30 GiB | ~38 |
@@ -159,6 +159,24 @@ fast configuration — the difference is only device-vs-cache.
    `an_llm_activation_stops_the_embeddings_backend_and_never_restarts_it`,
    `an_embeddings_request_still_starts_the_backend_lazily`.
 
+### 4a. The review that was asked for — done 2026-11-14, findings in `docs/unreviewed-areas.md` §32
+
+The review ran the §8 recipe plus live probes for both refusals and for the flagship agent. Five
+defects, all fixed in the commits that carry this file; the rest of D56–D67 held up.
+
+| | what was wrong | now |
+|---|---|---|
+| **F1** | `run_backend_process` dropped the target's page cache **before** the D64/D60/D62 refusals, so a refused start evicted the whole shard set and paid for it again on each of the 4 retries | drop moved to just before the `MemAvailable` gate (the order §2.1 always described); refusals cost nothing |
+| **F2** | `…-cq8` declared **113** GiB (a footprint, under D67's old semantics), demanding 119–121 GiB available | declared **108** (measured 121.2 → 13.5 = 107.7 consumed) |
+| **F3** | `apply_agent_configs.py`'s `MEASURED` table still said `mem=116`, so a re-run would have undone D67 | 111; `--dry-run` is 0 changes over 99 configs |
+| **F4** | the gemma measured-KV override was keyed `gemma-4-12B` while the directory is `gemma-4-12b-it-GGUF` → 12 files at 60/69 GiB for a model measured at 17.0 | case-insensitive match; files now **16/26** |
+| **F5** | both catalogue scripts pointed at `/data0/dev/qwen38_flash_next_examination/mai-server-vibe` (gone) and reported `configs 0` as success | path resolved via `MAI_VIBE_CFG`/old/new location; an empty catalogue is a hard error |
+
+Still open from the review (**F6**): the ctx-65536 flagship measured **15.5–15.7 t/s** through the
+gateway on ROCm against D61's **21.82** standalone. Two short samples (73–74 tokens), so it is a flag
+and not a defect — but do not quote 21.8 t/s for that configuration without re-measuring it the way
+§12.2 does (long generation, recorded box state).
+
 ---
 
 ## 5. The merge (it is a fast-forward)
@@ -169,7 +187,7 @@ git status                                   # expect: only Cargo.lock dirty →
 cargo test --release --workspace -- --test-threads=1     # 141+13+37+22(+1)+13
 git checkout chat-model-tracking
 git merge --ff-only branch-for-research-only  # chat-model-tracking is an ancestor: no conflicts
-git log --oneline -3                          # tip must be db8345b (+ your commits)
+git log --oneline -3                          # tip must be 4335d3d + the review commits (+ your commits)
 ```
 
 There is **no conflict to resolve**: `chat-model-tracking` contains `8fd6e54` ("added/fixed some static
@@ -178,8 +196,10 @@ model configs"), which is already inside this branch, and those files were re-de
 
 Then continue the project's own progression (P5 is complete — see `docs/PLAN.md` and `AGENTS.md` §5):
 the next planned items are P5.4 (`/model` with no argument answers locally — **not implemented**; a
-command-only `/model X` currently still forwards an empty prompt), P6.1 (SD pool borrow; parked on D40),
-and the parked `slots.count` / S>1 (analysis in `agentic-state/SLOTS_VS_PROFILES.md`).
+command-only `/model X` currently still forwards an empty prompt, reproduced live 2026-11-14: the model
+received a blank prompt and answered "The prompt shows only a blank?"), then §6.1 (the refusal retry),
+then P6.1 (SD pool borrow; parked on D40), and the parked `slots.count` / S>1 (analysis in
+`agentic-state/SLOTS_VS_PROFILES.md`).
 
 ---
 
@@ -230,6 +250,16 @@ and the parked `slots.count` / S>1 (analysis in `agentic-state/SLOTS_VS_PROFILES
 9. **`agentic-state/` is gitignored** — `git add -f` for anything there that must travel with the repo.
 10. **Archive nothing on taste.** Every config in the catalogue fits at least one honest state; the
     numbers (not opinions) decide, and they are all in `audit_agent_configs.py`.
+11. **A moved checkout needs a rebuild, and `cargo build` will not notice.** `env!("CARGO_MANIFEST_DIR")`
+    is baked into the binary, so `target/release/gw-server` from the old location found no agent
+    catalogue and panicked at `main.rs:770` with a bare `IoError(NotFound)` — no message about paths.
+    `touch gw-server/src/main.rs && cargo build --release -p gw-server` (otherwise the fingerprints are
+    unchanged and the build reports "Finished" in 0.1 s without relinking).
+12. **`/model <name>` parses a trailing `-<digits>`/`-small`/`-min`/`-max` as a ctx suffix** (D19/D62),
+    so an agent named `probe-mmap-90` resolves as agent `probe-mmap` — which looks like "no
+    agent-configuration found". Name test agents without a numeric tail.
+13. **A refusal is retried 4x**, and every attempt re-enters `run_backend_process`, so anything the guard
+    does before its refusal check happens four times per client request (§6.1, still open).
 
 ---
 
