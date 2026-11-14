@@ -26,6 +26,18 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
+0. **The 88 GiB Flash-Next agent is *reboot-only* — measured 2026-11-14, after an operator `/model
+   qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
+   on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the
+   model's own 86.6 GiB of page cache, is **106.2 GiB** → 5.8 GiB short. No flag/ctx suffix closes it
+   (weights alone 77 GiB; the `-small` suffix changes the request ctx, not the declared footprint).
+   While a desktop is in use, use `qwen3.8-flash-next-thinking-ud-q4-k-xl-lowram-cq8` — verified on the
+   same busy box: 37 s load, **9.25 t/s** decode / 28.5 t/s prefill. Two rough edges seen in that log and
+   **not fixed** (they need decisions): a guard refusal is reported as `died, restarting (1/4)` ×4 before
+   the request fails (the number is static — one attempt is enough, and the guard's own line should reach
+   the client), and a sole-message `/model X` still forwards an empty prompt instead of getting a local
+   reply (**P5.4/D50 is unimplemented**).
+
 1. **P3.3's deferred arm** — `ngram-simple` on the **104 GiB Q4_K_XL** agent. Still blocked: it is
    `mmap`-only and needs **≥ 112 GiB `MemFree`** (a cold box). This session's `MemFree` was 17–54 GiB
    with the desktop live, so it was not run — no number, no claim. Prediction stands: prose ~21 t/s
