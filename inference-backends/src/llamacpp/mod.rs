@@ -245,9 +245,15 @@ impl RunBackendProcess for LlamaCppBackend {
                 // refusal: no free-memory number predicts that failure (115 GiB free was not enough on
                 // 2026-11-13) and `mlock` is the answer.
                 if is_cold_box_agent(need_gib, total) {
+                    let mode = process_config
+                        .args_handle
+                        .load_mode
+                        .map(|m| m.to_string())
+                        .unwrap_or_else(|| "default".to_owned());
                     warn!(
-                        "memory guard: '{}' declares {need_gib} GiB (> 1/3 of RAM) and starts with {available:.1} GiB available. If its `load-mode` is `mmap` its weights are CPU_Mapped userptr pages: the driver cannot keep them validated under desktop pressure and the device can be lost *at any free-memory level* (measured: 115 GiB free, 2026-11-13; a 22 GiB model with the box nearly empty, incident #4). `load-mode: mlock` puts them in a Vulkan0 device buffer and cannot fail that way; a cpu-moe agent does not upload the experts at all.",
+                        "memory guard: '{}' declares {need_gib} GiB (> 1/3 of RAM) and starts with {available:.1} GiB available, `load-mode: {mode}` — {left:.1} GiB stay available for the desktop. A fully resident model of this size is only comfortable on a quiet box; if the desktop starts to swap, stop another backend or use the cpu-moe (`-lowram`) profile.",
                         process_config.args_handle.alias,
+                        left = available - need_gib as f64,
                     );
                 }
             }

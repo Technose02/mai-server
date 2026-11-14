@@ -605,6 +605,32 @@ unguarded legacy `mmap` configs are unaffected). Exactly **one** shipped agent m
 (page-cache drop) and D59 (`MemAvailable`) stay as they are; they were each correct about their own
 question, and none of them was the protection this shape needed.
 
+**D61 (2026-11-14, the 20 t/s answer) — the 104 GiB agent runs `load-mode: mlock` at ctx 65536, and
+that is a *measured* 21.8 t/s with no device loss.** Four arms on the real model, same box, same
+desktop, `-ngl 99`, `-ot per_layer_token_embd=CPU`, q8_0 KV, 0 `amdgpu_vm_validate` lines in every arm that
+completed:
+
+| arm | start | load | decode (t/s) | resident | verdict |
+|---|---|---|---|---|---|
+| `mmap`, ctx 262144 | MemFree 120.3 | 101 s | 22.29 / 21.94 / 21.52 | 86 GiB | **fast but only from an empty box** — the same shape crashed at MemFree 94.9 (operator, 04:32) and 115 (incident #2) |
+| `mmap+mlock`, ctx 262144 | MemFree 114.6 | 121 s | 22.40 | 86 GiB | runs, but `VmLck` 0.6 GiB / `Unevictable` 0.5 GiB: the pin never took, so it is plain `mmap` with extra steps |
+| `dio`, ctx 262144 | MemFree 121.0 | 80 s | 22.62 / 21.78 / 22.07 | **119 GiB** (`Cached 0.0`) | no page-cache churn at all, but lazy dies without mmap → does not fit a desktop |
+| **`mlock`, ctx 65536** | MemFree 44.7 / **MemAvailable 88.5** | 97 s | **21.87 / 21.68 / 21.82** | 110 GiB | **ships**: loads from a *full* box, no userptr, no churn |
+
+Why `mlock` + 65536 is the one to ship: it is the only arm that loads when the box is already busy
+(`MemAvailable` 88.5 GiB, 68 GiB of it cache — the kernel reclaims instead of fighting the driver), and it
+is the only one with no userptr mapping at all. The cost is context: KV at q8_0 is 12.75 GiB at 262144 and
+3.2 GiB at 65536, and under `mlock` the lazy `ple` table is resident rather than streamed, so 262144 would
+need ~119 GiB — a cold-box-only configuration. 65536 is what a 125 GiB box can hold *and* leave ~12 GiB for
+a desktop; go higher (131072) and it is refused, which is the truth rather than a crash.
+
+The agent `qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8` is therefore `ctx-size: 65536`, `load-mode: mlock`,
+`memory-gib: 110` (measured resident 110-112 GiB; the first attempt declared 82 — an under-declaration that
+only looked fine because the box happened to have room). Verified through the gateway: `/chat/` 200, guard
+`110 + 8 ≤ MemAvailable 119.2 - ok`, a real completion from that model, 0 device errors. D60 still refuses
+the `mmap` shape, which is the one that signed the desktop out three times; the 262144 variant stays
+available as an explicit cold-box configuration (`ALLOW_LARGE_MMAP=1`).
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

@@ -26,22 +26,23 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
-0. **The 88 GiB `mmap` agent is now REFUSED by configuration (D60), and that is the current state.**
-   Last night's sequence, because it will otherwise be re-litigated: D57 (reserve 24→8) and D59 (gate
-   `MemFree`→`MemAvailable`) each fixed a real, measured false refusal — and together they removed the stop
-   that had been there on purpose. The 88 GiB Flash-Next agent started on a live desktop and **signed the
-   operator's session out** (incident #6: 310 `amdgpu_vm_validate()`/`ErrorDeviceLost` lines, `/var/log/syslog`
-   414 GB again). The `WARN` fired and changed nothing: **a warning is not a gate**. What all three failures
-   (#2, #4, #6) share is not memory — 115 GiB `MemFree` failed, a 22 GiB model on a nearly empty box failed —
-   but the *shape*: `mmap` weights without `cpu-moe` are `CPU_Mapped` userptr pages. So `run_backend_process`
-   now refuses `mmap` + no `cpu-moe` + `memory_gib > 60` unless `ALLOW_LARGE_MMAP=1`, and warns below that.
-   Verified: 503 and **zero** processes spawned. D58 (page-cache drop) and D59 (`MemAvailable` gate) stay.
-   A gateway started before this commit must be restarted. Safe ways to run Flash-Next on a desktop:
-   `…-lowram-cq8` (9.25 t/s, verified) or, untested, `load-mode: mlock` on the big agent; the honest cold
-   box is a reboot + `ALLOW_LARGE_MMAP=1`.
-   Still open from the same incidents: a guard refusal retries 4× then fails generically (the number is
-   static — one attempt, and the guard's line should reach the client), and a sole-message `/model X` gets
-   no local reply (P5.4/D50 unimplemented).
+0. **DONE: the 104 GiB agent runs at 21.8 t/s on the live desktop — `load-mode: mlock`, ctx 65536 (D61).**
+   Four arms measured on the real model (all `-ngl 99`, `-ot per_layer_token_embd=CPU`, q8_0 KV, 0 device
+   errors): `mmap` 262144 = 21.5-22.3 t/s but **only from an empty box** (MemFree ~120; the same shape froze
+   the session at MemFree 95 and 115); `mmap+mlock` = 22.4 t/s but `VmLck` 0.6 GiB — the pin never took, so it
+   is mmap with extra steps; `dio` = 22.1 t/s with **Cached 0.0** but lazy dies without mmap → 119 GiB
+   resident; **`mlock` + ctx 65536 = 21.7-21.9 t/s, 110 GiB resident, loads from a *full* box (MemAvailable
+   88.5 with 68 GiB of it cache) and has no userptr mapping at all.** Shipped as
+   `static_config_files/qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8.json` → `ctx-size: 65536`,
+   `load-mode: mlock`, `memory-gib: 110`; verified through the gateway (`/chat/` 200, guard
+   `110 + 8 ≤ 119.2`, a real completion). The trade-off is explicit: 65536 ctx instead of 262144, because
+   under `mlock` the lazy `ple` table is resident — 262144 needs ~119 GiB and is a cold-box configuration,
+   reachable only with `ALLOW_LARGE_MMAP=1` on the mmap variant (D60 refuses that shape by default, and
+   that refusal is what stands between the desktop and a fourth sign-out). Lessons recorded: a guard keyed
+   on memory keeps being surprised (D60 keys it on the configuration); "warm" and "cold" are not about
+   uptime; and `mmap+mlock` is not a working middle ground on this build.
+   Still open: a guard refusal retries 4× then fails generically (the number is static; one attempt, and
+   the guard's line should reach the client), and a sole-message `/model X` gets no local reply (P5.4/D50).
 0b. **The 88 GiB Flash-Next agent measured *reboot-only* — 2026-11-14, before D57, after an operator `/model
    qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
    on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the
