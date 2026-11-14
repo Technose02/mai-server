@@ -18,7 +18,7 @@ agent configs. Everything below is measured on this box unless it says "estimate
 | branch | **`branch-for-research-only`**, tip **`db8345b`**, 36 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
 | tests | `cargo test --release --workspace -- --test-threads=1` → **141 + 13 + 37 + 22 (+1 ignored) + 13**, all green |
 | binary | `target/release/gw-server`, built from this tree |
-| configs | 98 files → 46 distinct process identities → 104 names (unchanged) / 579 ids (`571 + 8` for one agent added this session) |
+| configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** (104 + the new agent and its alias) / **591 ids** (`571` from P5.3 + 12 for that agent + its alias) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
 | box state | nothing running; `MemAvailable` ~119 GiB; **8 GiB of swap still held from the crash residue** (a `swapoff/swapon` or reboot returns it) |
 

@@ -728,7 +728,8 @@ live: boot `11451` closed, `/api/v1/embeddings` 200 → port up, chat 200 → po
 reload per embeddings request that follows a chat turn (bge-m3 is 1.2 GB and stays in the page cache).
 
 **D66 (2026-11-14) — the whole catalogue re-derived from the model files, not from 98 experiments.**
-The rules from D60-D65 were applied mechanically to all 98 configs by
+The rules from D60-D65 were applied mechanically to all 98 configs that existed then (99 after D67's
+`…-cq8-262k`) by
 `audit_agent_configs.py` + `apply_agent_configs.py` (project root), which read each GGUF **header**
 (no model load) and compute the footprint. Result: **96 `mlock`, 2 `cpu-moe`, and no `mmap` +
 GPU-experts agent left** — the shape that loses the device on Vulkan and hangs ROCm is gone from the
