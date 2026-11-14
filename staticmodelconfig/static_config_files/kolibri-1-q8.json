@@ -5,7 +5,8 @@
   },
   "runtime": {
     "ctx-size": 262144,
-    "load-mode": "mmap"
+    "load-mode": "mlock",
+    "memory-gib": 88
   },
   "request-defaults": {
     "temperature": 1.0,

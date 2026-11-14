@@ -157,6 +157,24 @@ impl RunBackendProcess for LlamaCppBackend {
                 );
             }
         }
+        // D64: the ROCm backend hangs at ctx init on `mmap` with the experts on the GPU (KB §7.1).
+        // Refuse it here — a refusal with a reason beats a spin that ends in a timeout, and the same
+        // agent still works on Vulkan or as `cpu-moe`.
+        if rocm_hang_shape(
+            &self.llama_cpp_command,
+            process_config.args_handle.load_mode.as_ref(),
+            process_config.args_handle.cpu_moe,
+        ) {
+            error!(
+                "refusing to start '{}': `load-mode: mmap` with the experts on the GPU hangs the ROCm backend at context init (it spins, /health never answers, and only this gateway's timeout ends it — KB §7.1). Use `load-mode: mlock` (device buffer, verified 19.73 t/s on the 27B), `cpu-moe` for a model too big to pin, or run this agent on the Vulkan backend.",
+                process_config.args_handle.alias,
+            );
+            tokio::spawn(async move {
+                let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+            });
+            return;
+        }
+
         // **D60: the configuration, not a memory number, is what loses the device.** Measured twice
         // (incidents #2 and #4) and again on 2026-11-14 05:5x: an agent with `load-mode: mmap` above the
         // pinnable size, started while a desktop session is live, makes the model's weights
@@ -400,6 +418,22 @@ fn allow_large_mmap() -> bool {
             )
         })
         .unwrap_or(false)
+}
+
+/// The ROCm binary spins at context init when the experts sit on the GPU and the weights are a
+/// userptr mapping (KB §7.1, D52) — a **hang**, not a failure: `/health` never answers, the process
+/// burns a core, and only the gateway's timeout ends it. On Vulkan the same shape is a device loss
+/// instead (D60). So on ROCm the shape is refused rather than attempted (D64).
+///
+/// Detected from the configured binary path because that is what selects the backend for this
+/// process (`./build-rocm/bin/llama-server` vs `./build-vulkan/bin/llama-server`).
+fn is_rocm_backend(command: &str) -> bool {
+    command.contains("build-rocm")
+}
+
+/// `true` when the backend is ROCm and the agent would take the path that hangs there.
+fn rocm_hang_shape(command: &str, load_mode: Option<&LoadMode>, cpu_moe: bool) -> bool {
+    is_rocm_backend(command) && mmap_without_cpu_moe(load_mode, cpu_moe)
 }
 
 /// A **fully resident** agent (`mlock` / `none`) must declare at least the weights it will hold.
@@ -700,5 +734,45 @@ mod slot_save_path_tests {
     #[test]
     fn a_disabled_persistence_passes_nothing() {
         assert!(backend(None).slot_save_path_args().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod backend_shape_tests {
+    use super::{LoadMode, is_rocm_backend, rocm_hang_shape};
+
+    const ROCM: &str = "./build-rocm/bin/llama-server";
+    const VULKAN: &str = "./build-vulkan/bin/llama-server";
+
+    /// D64: the shape that hangs ROCm is `mmap` with the experts on the GPU (KB §7.1 / D52). It is
+    /// refused on that backend and left alone everywhere else — Vulkan has its own rule for the same
+    /// shape (D60, device loss instead of a hang).
+    #[test]
+    fn the_rocm_hang_shape_is_refused_only_on_rocm() {
+        assert!(is_rocm_backend(ROCM));
+        assert!(!is_rocm_backend(VULKAN));
+
+        // mmap + GPU experts: the hang
+        assert!(rocm_hang_shape(ROCM, Some(&LoadMode::Mmap), false));
+        assert!(
+            !rocm_hang_shape(VULKAN, Some(&LoadMode::Mmap), false),
+            "Vulkan is not refused for this shape here (D60 covers it by size)"
+        );
+
+        // cpu-moe on ROCm streams from the file and is the path we ship (14.7 t/s at 262144)
+        assert!(!rocm_hang_shape(ROCM, Some(&LoadMode::Mmap), true));
+        // mlock is a device buffer, verified 19.73 t/s on the 27B
+        assert!(!rocm_hang_shape(ROCM, Some(&LoadMode::Mlock), false));
+        // read-into-buffers and the rest never create a userptr mapping
+        for mode in [
+            LoadMode::None,
+            LoadMode::Dio,
+            LoadMode::Auto,
+            LoadMode::MmapPlusMlock,
+        ] {
+            assert!(!rocm_hang_shape(ROCM, Some(&mode), false), "{mode:?}");
+        }
+        // no load mode at all: llama.cpp decides, and `auto` on this iGPU reads into buffers
+        assert!(!rocm_hang_shape(ROCM, None, false));
     }
 }

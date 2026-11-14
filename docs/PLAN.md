@@ -680,6 +680,27 @@ default 27B (`mlock`) measured **19.73 t/s** on ROCm (vs ~18.2 on Vulkan), load 
 errors, so the switch is not a regression anywhere. D52 is amended accordingly: Vulkan stays the
 full-GPU backend, ROCm owns the `cpu-moe`/large-window profile.
 
+**D64 (2026-11-14) — ROCm becomes the desktop default; the backend switch is guarded at the shape.**
+D63 showed ROCm is the faster *desktop* backend on every agent measured (27B, cpu-moe big, and below) and
+the only one that can serve a 262144 window, so `run_rocm.sh` is the recommended launcher and
+`run_vulkan.sh` stays for the full-GPU 22 t/s profile and the `mmap` agents. The one shape ROCm cannot do —
+`load-mode: mmap` with the experts on the GPU, which **spins at context init** (KB §7.1, D52) — is now
+refused in `run_backend_process` (`rocm_hang_shape`, keyed on the configured binary path) with a message
+naming `mlock`, `cpu-moe` and the Vulkan launcher, so an un-migrated agent fails fast instead of hanging.
+Migration of the 7 `mmap` agents: **`kolibri-1-q8` / `-cq8` → `mlock`, `memory-gib: 88`** (77.4 GiB of
+weights, measured below); `qwen3.8-flash-next-*iq4-xs*` (87.2 GiB) and `gpt-oss-120b-f16` (60.9 GiB) are
+left on `mmap` deliberately — they are cold-box models, and on ROCm they now refuse cleanly instead of
+spinning. Verification on ROCm through the gateway, 0 `amdgpu_vm_validate`/`ErrorDeviceLost`/
+`amdkfd`-failure lines:
+
+| agent | decode (t/s) | prefill | note |
+|---|---|---|---|
+| `qwen3.8-27b-thinking-ud-q4-k-xl-cq8` (default) | 17.45 (17.48/17.42) | 211.0 | via the gateway; 19.73 standalone |
+| `…-swift15-gsq-rco-iq3-cq8` | 20.89 (20.85/20.93) | 186.5 | |
+| `kolibri-1-q8` (now `mlock`) | 29.67 (29.84/29.49) | 338.7 | 77.4 GiB pinned, fits |
+| `gpt-oss-120b-f16` (`mmap`) | — | — | `503`, refusal logged, no hang |
+| `…-ud-q4-k-xl-cpu-moe-262k` | 14.68 | 72.7 | 262144 window, 32.6 GiB resident |
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

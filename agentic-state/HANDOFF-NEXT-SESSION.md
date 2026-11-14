@@ -26,6 +26,18 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
+0b. **ROCm is now the recommended desktop default (D64, 2026-11-14).** `./run_rocm.sh`; `run_vulkan.sh` stays
+   for the full-GPU 22 t/s profile and the `mmap` agents. Verified on ROCm **through the gateway**, 0 kernel
+   device errors: 27B default 17.45 t/s / prefill 211 (19.73 standalone), swift15 20.89 / 186.5, kolibri-1-q8
+   29.67 / 338.7 (77.4 GiB pinned, converted from `mmap` to `mlock` this session with `memory-gib: 88`), the
+   104 GiB `cpu-moe-262k` agent 14.68 / 72.7. The shape ROCm cannot do — `mmap` + GPU experts, which **hangs**
+   at ctx init — is refused in `run_backend_process` (`rocm_hang_shape`, keyed on the binary path) with a
+   message naming `mlock`/`cpu-moe`/`run_vulkan.sh`; `gpt-oss-120b-f16` exercised it: 503, refusal logged, no
+   spin. Left on `mmap` on purpose: `qwen3.8-flash-next-*iq4-xs*` (87.2 GiB) and `gpt-oss-120b-f16` (60.9 GiB)
+   — cold-box models that now refuse cleanly on ROCm. **Not yet verified on ROCm:** the remaining ~85 `mlock`
+   agents (same code path as the four above; verify the ones you use).
+
+
 0. **The 262144 window at ~15 t/s exists — on ROCm's `cpu-moe` path (D63, 2026-11-14).** Measured at
    **ctx 262144 with `q8_0` KV** (the operator's requirement), Verdict per arm, 0 device errors in all:
    Vulkan cpu-moe 8 GiB cache = 9.06 t/s (25.7 GiB); Vulkan 16/32/48 GiB cache = **fails** (`failed to
