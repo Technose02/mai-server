@@ -117,7 +117,10 @@ impl RunBackendProcess for LlamaCppBackend {
             error!("refusing to start a backend: {reason}");
             tokio::spawn(async move {
                 let _ = notifier
-                    .send(LlamaCppProtocol::ProcessRefused(reason))
+                    .send(LlamaCppProtocol::ProcessRefused {
+                        reason,
+                        retryable: false,
+                    })
                     .await;
             });
             return;
@@ -161,7 +164,10 @@ impl RunBackendProcess for LlamaCppBackend {
             error!("refusing to start '{}': {reason}", process_config.args_handle.alias);
             tokio::spawn(async move {
                 let _ = notifier
-                    .send(LlamaCppProtocol::ProcessRefused(reason))
+                    .send(LlamaCppProtocol::ProcessRefused {
+                        reason,
+                        retryable: false,
+                    })
                     .await;
             });
             return;
@@ -203,7 +209,10 @@ impl RunBackendProcess for LlamaCppBackend {
                 );
                 tokio::spawn(async move {
                     let _ = notifier
-                        .send(LlamaCppProtocol::ProcessRefused(reason))
+                        .send(LlamaCppProtocol::ProcessRefused {
+                            reason,
+                            retryable: false,
+                        })
                         .await;
                 });
                 return;
@@ -255,7 +264,10 @@ impl RunBackendProcess for LlamaCppBackend {
                 );
                 tokio::spawn(async move {
                     let _ = notifier
-                        .send(LlamaCppProtocol::ProcessRefused(reason))
+                        .send(LlamaCppProtocol::ProcessRefused {
+                            reason,
+                            retryable: false,
+                        })
                         .await;
                 });
                 return;
@@ -308,7 +320,12 @@ impl RunBackendProcess for LlamaCppBackend {
                     );
                     tokio::spawn(async move {
                         let _ = notifier
-                            .send(LlamaCppProtocol::ProcessRefused(reason))
+                            .send(LlamaCppProtocol::ProcessRefused {
+                                reason,
+                                // D68: a shortfall can resolve by itself — the backend that was just
+                                // stopped is still handing its pages back to `MemAvailable`
+                                retryable: true,
+                            })
                             .await;
                     });
                     return;

@@ -33,9 +33,9 @@ where
     state: Option<ProcessState<ProcessConfig>>,
     optional_cancel_sender: Arc<Mutex<Option<OneShotSender<bool>>>>,
     controller_sender_proto: MpscSender<ProcessProtocol<ProcessConfig>>,
-    /// The last deliberate refusal: the configuration it was for and the backend's reason.
-    /// `None` until something refuses; overwritten by the next refusal.
-    refusal: Option<(ProcessConfig, String)>,
+    /// The last deliberate refusal: the configuration it was for, the backend's reason and whether
+    /// the waiter may retry it (D68). `None` until something refuses; overwritten by the next refusal.
+    refusal: Option<(ProcessConfig, String, bool)>,
 }
 
 impl<Backend, ProcessConfig> ProcessStateManager<Backend, ProcessConfig>
@@ -90,13 +90,13 @@ where
     /// The backend declined to start at all (D68): nothing was spawned and retrying the same
     /// configuration cannot help. Leaves the state `Stopped` — exactly like a death — and records
     /// the refusal so the waiter can stop immediately and tell the client why.
-    pub fn on_process_refused(&mut self, reason: String) {
+    pub fn on_process_refused(&mut self, reason: String, retryable: bool) {
         match self.state.take() {
             Some(ProcessState::<ProcessConfig>::Starting(config)) => {
                 // a refused start is not a running process: the state stays Stopped, exactly like a
                 // death, and the *refusal* is what tells the waiter this is not a crash loop (D68)
                 self.state = Some(ProcessState::<ProcessConfig>::Stopped);
-                self.refusal = Some((config, reason));
+                self.refusal = Some((config, reason, retryable));
             }
             other => {
                 // a refusal can only answer a start; anything else is out of order, and clobbering
@@ -107,11 +107,15 @@ where
         }
     }
 
+    /// Hands the last refusal to the waiter **once** (`take`). A refusal describes one attempt: if it
+    /// stayed readable, the waiter's next poll would see it again after it had already re-issued the
+    /// start — measured 2026-11-14: a transient refusal was retried, the second attempt passed the
+    /// guard and began loading, and the *remembered* refusal then failed the request anyway.
     pub fn on_read_refusal(
         &mut self,
-        back_chan: OneShotSender<Option<(ProcessConfig, String)>>,
+        back_chan: OneShotSender<Option<(ProcessConfig, String, bool)>>,
     ) {
-        let _ = back_chan.send(self.refusal.clone());
+        let _ = back_chan.send(self.refusal.take());
     }
 
     pub fn on_start_process(&mut self, config: ProcessConfig) {

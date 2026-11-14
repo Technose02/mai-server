@@ -64,7 +64,7 @@ impl LlamaCppControllerOutPort for LlamaCppControllerAdapter {
         self.llamacpp_controller.stop().await;
     }
 
-    async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String)> {
+    async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String, bool)> {
         self.llamacpp_controller.read_refusal().await
     }
 }

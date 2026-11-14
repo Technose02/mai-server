@@ -209,9 +209,10 @@ pub trait LlamaCppControllerOutPort: Send + Sync + 'static {
         llamacpp_config: LlamaCppRunConfig,
     ) -> LlamaCppProcessState;
     async fn stop_llamacpp_process(&self);
-    /// The last deliberate refusal `(config, reason)`, or `None` (D68). A refusal is not a crash: the
-    /// waiter must stop on the first one instead of counting deaths.
-    async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String)>;
+    /// The last deliberate refusal `(config, reason, retryable)`, or `None` (D68). A refusal is not a
+    /// crash: a structural one stops the waiter on the first attempt, a transient one (a memory
+    /// shortfall right after a stop) is retried, and its reason is what the client gets if it persists.
+    async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String, bool)>;
 }
 
 #[async_trait]

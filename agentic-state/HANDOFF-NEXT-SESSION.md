@@ -16,7 +16,7 @@ agent configs. Everything below is measured on this box unless it says "estimate
 | | |
 |---|---|
 | branch | **`branch-for-research-only`**, tip **`4335d3d`** (then merged into `chat-model-tracking`), 38 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
-| tests | `cargo test --release --workspace -- --test-threads=1` → **147 + 13 + 41 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests, P5.4's eight and D68's two are in those numbers) |
+| tests | `cargo test --release --workspace -- --test-threads=1` → **149 + 13 + 41 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests, P5.4's eight and D68's four are in those numbers) |
 | binary | `target/release/gw-server`, built from this tree — **rebuild it after a move of the checkout** (§7.11) |
 | configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** / **591 ids**. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
@@ -209,10 +209,13 @@ then P6.1 (SD pool borrow; parked on D40), and the parked `slots.count` / S>1 (a
 ## 6. Open work, in priority order
 
 1. ~~**A guard refusal retries 4× then fails generically**~~ — **done 2026-11-14 (D68)**: a refusal is
-   now `ProcessProtocol::ProcessRefused(String)`, the waiter bails on the first one
-   (`ActivationError::Refused`), and the client gets `503` + `{"error":{"code":"model_refused",
-   "message":<the guard's sentence>}}`. Verified live: one attempt per request instead of four. The
-   known sharp edge is in `docs/unreviewed-areas.md` §34a (the refusal is remembered, not consumed).
+   now `ProcessProtocol::ProcessRefused { reason, retryable }`; a *structural* one (port, D60, D64, D62)
+   stops the waiter at once, a *transient* one (`MemAvailable` short, e.g. the previous backend's pages
+   still on their way back) is retried inside the 4-attempt budget, and either way the client gets
+   `503` + `{"error":{"code":"model_refused","message":<the guard's sentence>}}`. Both classes verified
+   live, including the flagship agent loading through a transient refusal. Two traps are in §34:
+   refusing *everything* permanently breaks a normal model switch, and a refusal must be **taken**, not
+   remembered.
 2. ~~**`/model X` as a sole message gets no local reply** (P5.4/D50)~~ — **done 2026-11-14**: bare
    `/model` answers locally (`chat model · serving · profile · kv`, no load), a command-only `/model X`
    switches and then answers with the state, and both honour `stream`. Verified live on spare ports.

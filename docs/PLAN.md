@@ -811,6 +811,23 @@ missing `ALLOW_LARGE_MMAP`, too little `MemAvailable` — so the answer is actio
 already is. Verified live: two refusing agents, **one** attempt each, zero retry lines, zero page-cache
 drops, `503` + reason in the body, 0 device errors.
 
+**Amended the same day, from the first live run of the flagship:** refusing *everything* was wrong.
+Asked for `…-cq8-262k` while the 27B still ran, the guard read `MemAvailable 92.8` — the just-killed
+27B's ~29 GiB had not been returned to the kernel yet (83 ms after the kill; 29 GiB of mlocked pages
+takes longer than that to unmap) — and the request failed on a box that fitted. So a refusal now
+carries `retryable`: **structural** ones (port taken, D60, D64, D62) stop the waiter at once;
+**transient** ones (`MemAvailable` short) are retried inside the existing 4-attempt budget and the
+reason is what the client gets if they persist. The refusal is also **taken once** by the reader, not
+remembered: the first version left it readable, so the retry's second attempt passed the guard, began
+loading, and the stale refusal failed the request anyway (observed live: the load was cancelled by the
+next request's fallback to the 27B). Re-verified: `/model …-cq8-262k` → one transient refusal logged,
+second attempt `needs 111 GiB + 6 GiB reserve; MemAvailable 121.3 - ok`, **loading**, readout
+naming the 262144 agent, `MemAvailable` 10.3 GiB while serving, decode 15.64 t/s on a 260-token
+sample, 0 device errors, clean teardown. (That 15.64 next to the recorded 18.12/21.82 is a
+measurement-style difference — 260 tokens and a different box state, not a config change: the
+ctx-65536 sibling measured 15.5-15.7 the same day. Do not quote either number without saying how it
+was taken.)
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

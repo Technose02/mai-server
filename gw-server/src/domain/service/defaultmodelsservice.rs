@@ -273,18 +273,34 @@ impl DefaultModelsService {
 
             let state = controller.get_llamacpp_state().await;
 
-            // D68: a **deliberate refusal** is not a crash. The guard (or the port check, or the
-            // shape check) looked at this configuration and declined to start it *at all* — nothing
-            // was spawned, so re-issuing the same start can only produce the same refusal, four
-            // times, and then a generic `503` that hides the reason. Bail on the first one and carry
-            // the reason out to the client.
-            if let Some((refused_config, reason)) = controller.read_refusal().await
+            // D68: a **deliberate refusal** is not a crash. A *structural* one (the shape that loses
+            // the device, a declaration below the weights, a port that is taken) will refuse again
+            // identically, so stop on the first one and carry its reason out to the client. A
+            // *transient* one — `MemAvailable` short right after the previous backend was killed, whose
+            // ~29 GiB are still being handed back to the kernel (measured: 83 ms later the number is
+            // 29 GiB higher) — is retried within the same budget as a crash spiral, and the client gets
+            // the reason if it stays refused.
+            let mut refused_retryably = false;
+            if let Some((refused_config, reason, retryable)) = controller.read_refusal().await
                 && refused_config == wanted
             {
-                error!(
-                    "{label} backend for '{requested_model}' refused to start - not retrying: {reason}"
+                if !retryable {
+                    error!(
+                        "{label} backend for '{requested_model}' refused to start - not retrying: {reason}"
+                    );
+                    return Err(ActivationError::Refused(reason));
+                }
+                consecutive_deaths += 1;
+                if consecutive_deaths >= MAX_CONSECUTIVE_DEATHS {
+                    error!(
+                        "{label} backend for '{requested_model}' refused to start {consecutive_deaths} times in a row - giving up: {reason}"
+                    );
+                    return Err(ActivationError::Refused(reason));
+                }
+                info!(
+                    "{label} backend for '{requested_model}' refused for now ({consecutive_deaths}/{MAX_CONSECUTIVE_DEATHS}), retrying: {reason}"
                 );
-                return Err(ActivationError::Refused(reason));
+                refused_retryably = true;
             }
 
             // readiness is decided by the *process configuration*, never by the alias string:
@@ -311,7 +327,8 @@ impl DefaultModelsService {
                 }
             }
 
-            if issued_start && matches!(&state, LlamaCppProcessState::Stopped) {
+            // the crash-spiral guard: a retryable refusal already counted this attempt above
+            if issued_start && matches!(&state, LlamaCppProcessState::Stopped) && !refused_retryably {
                 consecutive_deaths += 1;
                 if consecutive_deaths >= MAX_CONSECUTIVE_DEATHS {
                     error!(
@@ -1296,8 +1313,8 @@ mod kv_state_tests {
         /// so a test can observe the value *at the moment the switch's start is issued*
         kv: Option<Arc<std::sync::Mutex<KvSlotState>>>,
         last_known_at_start: Arc<std::sync::Mutex<Option<Arc<LlamaCppConfigArgs>>>>,
-        /// the last refusal `(config, reason)` — see `refuse`
-        refusal: Arc<std::sync::Mutex<Option<(LlamaCppRunConfig, String)>>>,
+        /// the last refusal `(config, reason, retryable)` — see `refuse`
+        refusal: Arc<std::sync::Mutex<Option<(LlamaCppRunConfig, String, bool)>>>,
         /// `true` = a start leaves the state `Stopped` (the backend dies on every attempt)
         die: bool,
         /// `true` = a start leaves the state `Starting` (the load never finishes — for the
@@ -1306,9 +1323,12 @@ mod kv_state_tests {
         /// when set, a start leaves the state `Running` *this* configuration (a newer
         /// request re-targeted the slot — for D40's re-target exit)
         force: Option<Arc<LlamaCppConfigArgs>>,
-        /// when set, the backend **refuses** the start with this reason (D68): the state goes
-        /// `Stopped` and the waiter must bail on the first refusal instead of counting deaths
-        refuse: Option<String>,
+        /// when set, the backend **refuses** starts with `(reason, retryable)` (D68): the state goes
+        /// `Stopped` and the waiter either bails at once (structural) or retries within its budget
+        /// (transient)
+        refuse: Option<(String, bool)>,
+        /// how many starts the scripted refusal still applies to (`usize::MAX` = for ever)
+        refusals_left: Arc<std::sync::Mutex<usize>>,
     }
 
     impl TestController {
@@ -1323,6 +1343,7 @@ mod kv_state_tests {
                 kv,
                 last_known_at_start: Arc::new(std::sync::Mutex::new(None)),
                 refusal: Arc::new(std::sync::Mutex::new(None)),
+                refusals_left: Arc::new(std::sync::Mutex::new(0)),
                 die,
                 stuck: false,
                 force: None,
@@ -1330,10 +1351,21 @@ mod kv_state_tests {
             })
         }
 
-        /// the backend refuses to start with `reason` (D68)
+        /// the backend refuses every start with `reason` (D68, structural)
         fn refusing(controller: Arc<Self>, reason: &str) -> Arc<Self> {
             Arc::new(Self {
-                refuse: Some(reason.to_owned()),
+                refuse: Some((reason.to_owned(), false)),
+                refusals_left: Arc::new(std::sync::Mutex::new(usize::MAX)),
+                ..(*controller).clone()
+            })
+        }
+
+        /// the backend refuses the first `times` starts as *transient* (D68) — a memory shortfall
+        /// that resolves by itself — and then serves normally
+        fn refusing_transiently(controller: Arc<Self>, reason: &str, times: usize) -> Arc<Self> {
+            Arc::new(Self {
+                refuse: Some((reason.to_owned(), true)),
+                refusals_left: Arc::new(std::sync::Mutex::new(times)),
                 ..(*controller).clone()
             })
         }
@@ -1366,11 +1398,18 @@ mod kv_state_tests {
             llamacpp_config: LlamaCppRunConfig,
         ) -> LlamaCppProcessState {
             self.starts.fetch_add(1, Ordering::SeqCst);
-            if let Some(reason) = &self.refuse {
-                // D68: nothing was spawned; the refusal is what the waiter reads
-                *self.refusal.lock().unwrap() = Some((llamacpp_config, reason.clone()));
-                *self.state.lock().unwrap() = LlamaCppProcessState::Stopped;
-                return LlamaCppProcessState::Stopped;
+            if let Some((reason, retryable)) = &self.refuse {
+                let mut left = self.refusals_left.lock().unwrap();
+                if *left > 0 {
+                    if *left != usize::MAX {
+                        *left -= 1;
+                    }
+                    // D68: nothing was spawned; the refusal is what the waiter reads
+                    *self.refusal.lock().unwrap() =
+                        Some((llamacpp_config.clone(), reason.clone(), *retryable));
+                    *self.state.lock().unwrap() = LlamaCppProcessState::Stopped;
+                    return LlamaCppProcessState::Stopped;
+                }
             }
             if let Some(kv) = &self.kv {
                 *self.last_known_at_start.lock().unwrap() =
@@ -1391,8 +1430,9 @@ mod kv_state_tests {
         async fn stop_llamacpp_process(&self) {
             *self.state.lock().unwrap() = LlamaCppProcessState::Stopped;
         }
-        async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String)> {
-            self.refusal.lock().unwrap().clone()
+        async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String, bool)> {
+            // mirrors the real controller: a refusal describes one attempt, so it is taken
+            self.refusal.lock().unwrap().take()
         }
     }
 
@@ -4344,6 +4384,81 @@ mod kv_state_tests {
             llm.starts.load(Ordering::SeqCst),
             1,
             "exactly one attempt: a refusal is not a crash loop"
+        );
+    }
+
+    /// D68's other half: a **transient** refusal (the `MemAvailable` shortfall that appears for a
+    /// moment after the previous backend is killed — measured 83 ms with ~29 GiB still on their way
+    /// back to the kernel) is retried instead of failing the request, because the same start succeeds
+    /// a moment later.
+    #[tokio::test]
+    async fn a_transient_refusal_is_retried_and_then_serves() {
+        let cfg = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::refusing_transiently(
+            TestController::new(
+                Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+                Some(kv.clone()),
+                false,
+            ),
+            "MemAvailable is only 92.8 GiB (short by 24.2 GiB)",
+            1,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg)]),
+        });
+        let service = build_service(llm.clone(), emb, loader, kv, None);
+
+        service
+            .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+            .await
+            .expect("a transient refusal must not fail the request");
+        assert_eq!(
+            llm.starts.load(Ordering::SeqCst),
+            2,
+            "one refused attempt, then the successful one"
+        );
+    }
+
+    /// A transient refusal that never resolves still ends in the *reason*, not a bare failure.
+    #[tokio::test]
+    async fn a_transient_refusal_that_never_resolves_reports_its_reason() {
+        let cfg = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let reason = "MemAvailable is only 92.8 GiB (short by 24.2 GiB)";
+        let llm = TestController::refusing_transiently(
+            TestController::new(
+                Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+                Some(kv.clone()),
+                false,
+            ),
+            reason,
+            usize::MAX,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg)]),
+        });
+        let service = build_service(llm.clone(), emb, loader, kv, None);
+
+        let error = service
+            .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+            .await
+            .expect_err("it never becomes servable");
+        assert_eq!(error, ActivationError::Refused(reason.to_owned()));
+        assert_eq!(
+            llm.starts.load(Ordering::SeqCst),
+            4,
+            "the retry budget, and no more"
         );
     }
 

@@ -21,15 +21,26 @@ where
     ProcessStarted,
     ProcessFinished(Option<ExitStatus>),
     /// The backend refused to start the configuration it was given, for this reason. Never a crash:
-    /// nothing was spawned, so retrying the same configuration cannot help.
-    ProcessRefused(String),
+    /// nothing was spawned.
+    ///
+    /// `retryable` separates the two kinds (D68). **Structural** refusals (the shape that loses the
+    /// device, a declaration below the weights, a port that is taken) will refuse again identically, so
+    /// the waiter stops on the first one. **Transient** ones (a `MemAvailable` shortfall) can resolve by
+    /// themselves — measured 2026-11-14: after a backend is killed its ~29 GiB are still being returned
+    /// to `MemAvailable` 83 ms later, so the *next* configuration's guard can be refused for a moment on
+    /// a box that is actually about to fit — and are retried within the existing budget before the
+    /// reason is handed to the client.
+    ProcessRefused {
+        reason: String,
+        retryable: bool,
+    },
 
     // sent by controller
     StartProcess(ProcessConfig),
     StopProcess,
     ReadProcessState(OneShotSender<ProcessState<ProcessConfig>>),
-    /// The last refusal, with the configuration it was for: `(config, reason)`.
-    ReadRefusal(OneShotSender<Option<(ProcessConfig, String)>>),
+    /// The last refusal, with the configuration it was for: `(config, reason, retryable)`.
+    ReadRefusal(OneShotSender<Option<(ProcessConfig, String, bool)>>),
 }
 
 #[derive(Clone, Debug)]

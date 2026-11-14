@@ -44,9 +44,10 @@ where
                     Some(ProcessProtocol::<ProcessConfig>::ProcessFinished(
                         optional_exit_status,
                     )) => state_manager.on_process_finished(optional_exit_status),
-                    Some(ProcessProtocol::<ProcessConfig>::ProcessRefused(reason)) => {
-                        state_manager.on_process_refused(reason)
-                    }
+                    Some(ProcessProtocol::<ProcessConfig>::ProcessRefused {
+                        reason,
+                        retryable,
+                    }) => state_manager.on_process_refused(reason, retryable),
                     Some(ProcessProtocol::<ProcessConfig>::ProcessStarted) => {
                         state_manager.on_process_started()
                     }
@@ -92,11 +93,12 @@ where
         state_receiver.await.unwrap()
     }
 
-    /// The last deliberate refusal `(config, reason)`, or `None` (D68). A refusal is not a crash:
-    /// it means the configuration cannot start at all, so a waiter must stop instead of retrying.
-    pub async fn read_refusal(&self) -> Option<(ProcessConfig, String)> {
+    /// The last deliberate refusal `(config, reason, retryable)`, or `None` (D68). A refusal is not a
+    /// crash: a structural one means the configuration cannot start at all, so a waiter must stop
+    /// instead of retrying, while a transient one (a memory shortfall) may resolve by itself.
+    pub async fn read_refusal(&self) -> Option<(ProcessConfig, String, bool)> {
         let (refusal_sender, refusal_receiver) =
-            oneshot_channel::<Option<(ProcessConfig, String)>>();
+            oneshot_channel::<Option<(ProcessConfig, String, bool)>>();
         self.0
             .send(ProcessProtocol::<ProcessConfig>::ReadRefusal(refusal_sender))
             .await

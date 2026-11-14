@@ -1493,13 +1493,19 @@ HTTP 503  {"error":{"code":"model_refused","message":"it declares 82 GiB …"}}
 service test (`a_refusal_stops_the_wait_after_one_attempt_and_carries_its_reason` — asserts
 `starts == 1`) + 1 integration test (the 503 body, and that an unresolvable name still echoes nothing).
 
-**Not verified / worth knowing.** (a) The refusal is *remembered*, not consumed: it stays in the state
-manager until the next one, so a later request for the **same** configuration (an alias whose memory
-situation has improved, e.g. after stopping another backend) exits the wait on the stale refusal for one
-poll — the operator-visible effect is a fast `503` instead of a start, and the next request after that
-starts normally. Clearing it on a successful `start_llamacpp_process` would be the tighter rule; not done
-because the refusal must survive from the spawn to the waiter's next poll (500 ms) and the clearing
-point could then be reached by a *different* configuration's start. (b) The reasons are the guard's
+**(a) Fixed the same day — a refusal is now *taken* by the reader and split into `retryable` classes.**
+The first version refused everything permanently and *remembered* the refusal, and both halves were wrong,
+found by running the flagship agent: (i) asking for `…-cq8-262k` while the 27B was being killed gave
+`MemAvailable 92.8` 83 ms after the kill — the 27B's ~29 GiB were still being returned to the kernel — so
+a perfectly servable request failed; (ii) after the retry had re-issued the start and the load was under
+way, the *remembered* refusal was read again and failed the request anyway (the log shows the 262k load
+cancelled and the next request falling back to the 27B). Now: structural refusals (port taken, D60, D64,
+D62) stop the waiter at once; transient ones (`MemAvailable` short) are retried inside the 4-attempt
+budget and reported if they persist; `on_read_refusal` uses `take()`. Three tests pin it (one attempt for
+structural, retry-then-serve for transient, 4 attempts + reason for a transient that never resolves), and
+the live re-run of `…-cq8-262k` succeeded through a transient refusal.
+
+**Still worth knowing.** (b) The reasons are the guard's
 sentences and contain GiB numbers and agent names — no paths, no keys — but they are shown to any client
 holding the API key; treat them as operator-facing text, not as a security boundary. (c) Only the
 language-model and embeddings `ensure_*` paths were exercised; the SD borrow (P6.1) does not exist yet.
