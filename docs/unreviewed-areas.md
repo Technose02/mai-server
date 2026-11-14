@@ -1472,3 +1472,34 @@ process-wide "persistence is live" flag (D30), not "this conversation's blob exi
 with no blob for the current model still reports `on`. (c) The API-route fallback now warns when the
 inherited chat model changes the served backend — that warning is what the log shows *after* the
 five-minute load, not a way to avoid it.
+
+## 34. D68 — refusals are reported once, with their reason (landed 2026-11-14)
+
+What changed: `ProcessProtocol::ProcessRefused(String)` (`managed-process`), the state manager's
+`on_process_refused`/`on_read_refusal`, `LlamaCppControllerOutPort::read_refusal`, the waiter's
+first-refusal exit, and `ActivationError::{Refused,Failed}` through the five `ensure_*` methods to the
+router (`503` + `{"error":{"code":"model_refused","message":…}}`).
+
+Verified live on the spare ports with two refusing agents (`/tmp/agents`, operator overlay):
+
+```
+refusing to start 'probemlock': it declares 82 GiB but its weights alone are 103 GiB, …
+languagemodel backend for 'probemlock' refused to start - not retrying: …
+HTTP 503  {"error":{"code":"model_refused","message":"it declares 82 GiB …"}}
+```
+
+**one** refusal line per request (2 for 2 requests) instead of 4, **zero** `died, restarting` lines,
+**zero** page-cache drops before a refusal, 0 `amdgpu_vm_validate` lines, clean teardown. Tests: 1
+service test (`a_refusal_stops_the_wait_after_one_attempt_and_carries_its_reason` — asserts
+`starts == 1`) + 1 integration test (the 503 body, and that an unresolvable name still echoes nothing).
+
+**Not verified / worth knowing.** (a) The refusal is *remembered*, not consumed: it stays in the state
+manager until the next one, so a later request for the **same** configuration (an alias whose memory
+situation has improved, e.g. after stopping another backend) exits the wait on the stale refusal for one
+poll — the operator-visible effect is a fast `503` instead of a start, and the next request after that
+starts normally. Clearing it on a successful `start_llamacpp_process` would be the tighter rule; not done
+because the refusal must survive from the spawn to the waiter's next poll (500 ms) and the clearing
+point could then be reached by a *different* configuration's start. (b) The reasons are the guard's
+sentences and contain GiB numbers and agent names — no paths, no keys — but they are shown to any client
+holding the API key; treat them as operator-facing text, not as a security boundary. (c) Only the
+language-model and embeddings `ensure_*` paths were exercised; the SD borrow (P6.1) does not exist yet.

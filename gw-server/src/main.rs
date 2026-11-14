@@ -1541,8 +1541,8 @@ mod shutdown_hook_tests {
     use super::save_and_stop_backends;
     use async_trait::async_trait;
     use gw_server::domain::ports::{
-        ModelManagerServiceInPort, ModelsServiceInPort, OpenAiRequestForwardPServiceInPort,
-        RequestCancel, StableDiffusionServiceInPort,
+        ActivationError, ModelManagerServiceInPort, ModelsServiceInPort,
+        OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
     };
     use gw_server::domain::profile::Profile;
     use gw_server::model::ApplicationConfig;
@@ -1579,7 +1579,7 @@ mod shutdown_hook_tests {
             _profile: Profile,
             _default_model_alias: &str,
             _cancel: &Arc<dyn RequestCancel>,
-        ) -> Result<(), ()> {
+        ) -> Result<(), ActivationError> {
             unimplemented!()
         }
         async fn ensure_requested_languagemodel_is_served(
@@ -1587,14 +1587,14 @@ mod shutdown_hook_tests {
             _profile: Profile,
             _requested_model_variant: &str,
             _cancel: &Arc<dyn RequestCancel>,
-        ) -> Result<(), ()> {
+        ) -> Result<(), ActivationError> {
             unimplemented!()
         }
         async fn ensure_chat_model_is_served(
             &self,
             command_alias: Option<String>,
             _cancel: &Arc<dyn RequestCancel>,
-        ) -> Result<String, ()> {
+        ) -> Result<String, ActivationError> {
             let alias = command_alias.unwrap_or_else(|| self.get_default_languagemodel_alias());
             self.recorder.record("ensure-chat-model");
             Ok(alias)
@@ -1605,7 +1605,7 @@ mod shutdown_hook_tests {
             _profile: Profile,
             _alias: &str,
             _cancel: &Arc<dyn RequestCancel>,
-        ) -> Result<(), ()> {
+        ) -> Result<(), ActivationError> {
             self.recorder.record("ensure-api-model");
             Ok(())
         }
@@ -1622,7 +1622,7 @@ mod shutdown_hook_tests {
             &self,
             _requested_model_variant: &str,
             _cancel: &Arc<dyn RequestCancel>,
-        ) -> Result<(), ()> {
+        ) -> Result<(), ActivationError> {
             unimplemented!()
         }
         async fn save_current_before_stop(&self) {

@@ -303,7 +303,11 @@ because every variable that used to be set there was a no-op or harmful (see the
   * **`load-mode: mmap` with the experts on the GPU is refused** — above 60 GiB on Vulkan (device loss,
     D60) and at any size on ROCm (it spins at ctx init, D64); `ALLOW_LARGE_MMAP=1` is the cold-box
     override; `mlock` and `cpu-moe` are the safe modes;
-  * a **fully resident** agent may not declare less than its GGUF shard-set size (D62).
+  * a **fully resident** agent may not declare less than its GGUF shard-set size (D62);
+  * a refusal is **not a crash** (D68): it is attempted **once** (no retry loop) and the answer is a
+    `503` whose JSON body carries the reason (`{"error":{"code":"model_refused",…}}`), so a wrong
+    `memory-gib` reads as one sentence instead of a mystery `503`. An unresolvable name stays a bare
+    `503` with nothing echoed (D13).
 * **Embeddings are a lazy, evicted tenant** (D65): no embeddings backend at boot, lazy load on the first
   `/api/v1/embeddings`, and **every LLM activation stops it before the guard runs** — so an embeddings
   backend is never resident while a prompt is processed. A deliberate stop never restarts it. Cost: ~0.5 s
@@ -315,7 +319,8 @@ because every variable that used to be set there was a no-op or harmful (see the
   the later one wins and the earlier one waits for its turn.
 * **No load timeout.** A 93.7 GB model may need minutes. While waiting, the gateway logs
   `waiting for languagemodel backend '…' for 40s (state: Starting)` every 10 s. It gives up only
-  when the name cannot be resolved or the backend died four times in a row for the same target.
+  when the name cannot be resolved, the backend died four times in a row for the same target, or the
+  backend **refused** the configuration once (D68 — that is not a death, and it is not retried).
 * **Measured on this machine** (2026-11, ROCm, 262144 ctx — *before* the D56-D67 pass; current numbers
   in `../LLAMA_STRIX_HALO_KB.md` §12.2):
   * `swift15` IQ3_S: load 3–8 s, decode **18.7 t/s at temp 1.0, 22.2 t/s at temp 0.0**;

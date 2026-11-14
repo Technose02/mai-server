@@ -234,7 +234,7 @@ plain cargo:
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
 cargo test --release --workspace -- --test-threads=1  # EVERY `test result:` line, measured 2026-11-13:
-#   146 lib (gw-server) + 13 bin + 40 integration (chat_ui) + 22 lib (inference-backends, 1 ignored)
+#   147 lib (gw-server) + 13 bin + 41 integration (chat_ui) + 22 lib (inference-backends, 1 ignored)
 #   + 13 lib (staticmodelconfig) + 0 (managed_process) — six suites in four crates
 cargo test -q -p gw-server --lib                      # parallel is green too since 2026-11-13
 ```
@@ -273,9 +273,9 @@ unless the step is about loading a model on purpose.
   **P5.4 landed 2026-11-14** (D50: bare `/model` answers locally with
   `chat model · serving · profile · kv` and loads nothing; a command-only `/model X` switches and then
   answers with the state instead of paying a generation for an empty prompt), after a review pass that
-  re-verified D56-D67 and fixed five defects (`docs/unreviewed-areas.md` §32). **What is actually next:**
-  the guard-refusal report (a refusal still retries 4× and answers a generic `503`), then P6.1 (SD pool
-  borrow, parked on the D40 decision), then the parked `slots.count`/S>1
+  re-verified D56-D67 and fixed five defects (`docs/unreviewed-areas.md` §32). **D68 landed too** (a
+  refusal is attempted once and its reason reaches the client as a `503` body, §34). **What is actually
+  next:** P6.1 (SD pool borrow, parked on the D40 decision), then the parked `slots.count`/S>1
   (`agentic-state/SLOTS_VS_PROFILES.md`). Open engineering items are listed in the handoff §6 (stale page
   cache across models, P3.3's cold-box arm, R5 blob size, the stream-key registry decision, the
   alias-fold proposal).

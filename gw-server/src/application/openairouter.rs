@@ -7,7 +7,7 @@ use crate::{
         },
     },
     domain::{
-        ports::{NeverCancelled, RequestCancel},
+        ports::{ActivationError, NeverCancelled, RequestCancel},
         profile::Profile,
     },
     model::ApplicationConfig,
@@ -586,14 +586,17 @@ async fn post_chat_completions_impl(
                 ));
             }
             let alias = chat_command_alias(&command);
-            let served = application_config
+            let served = match application_config
                 .models_service()
                 .ensure_chat_model_is_served(alias.map(str::to_owned), &cancel)
                 .await
-                .map_err(|_| {
+            {
+                Ok(served) => served,
+                Err(error) => {
                     error!("error serving the chat model");
-                    StatusCode::SERVICE_UNAVAILABLE
-                })?;
+                    return Ok(activation_error_response(error));
+                }
+            };
             if matches!(command, Some(ModelCommand::SetOnly(_))) {
                 // the switch happened; the answer to "do it" is the new state, not a generation
                 return Ok(local_chat_answer(
@@ -633,14 +636,15 @@ async fn post_chat_completions_impl(
                 .models_service()
                 .get_running_languagemodel_alias()
                 .await;
-            application_config
+            if let Err(error) = application_config
                 .models_service()
                 .ensure_api_model_is_served(profile, &requested, &cancel)
                 .await
-                .map_err(|_| {
-                    error!("error serving requested model '{requested}'");
-                    StatusCode::SERVICE_UNAVAILABLE
-                })?;
+            {
+                error!("error serving requested model '{requested}'");
+                // D68: a refusal carries its reason, and that is what makes the `503` actionable
+                return Ok(activation_error_response(error));
+            }
             if client_model.is_none()
                 && before.as_deref().is_some_and(|running| running != requested)
             {
@@ -711,14 +715,14 @@ async fn post_embeddings_impl(
         .unwrap_or(default_model_alias.as_str())
         .to_string();
 
-    application_config
+    if let Err(error) = application_config
         .models_service()
         .ensure_requested_embeddingmodel_is_served(&requested_model, &cancel)
         .await
-        .map_err(|_| {
-            error!("error serving requested embedding model '{requested_model}'");
-            StatusCode::SERVICE_UNAVAILABLE
-        })?;
+    {
+        error!("error serving requested embedding model '{requested_model}'");
+        return Ok(activation_error_response(error));
+    }
 
     let payload = serde_json::to_string(&payload).map_err(|e| {
         error!("error serializing embeddings payload: {e}");
@@ -849,6 +853,26 @@ fn take_chat_model_command(payload: &mut serde_json::Value) -> Option<ModelComma
             Some(ModelCommand::SetAndAsk(alias))
         }
     })
+}
+
+/// A failed activation, as the client should see it (D68). A **refusal** comes with the backend's own
+/// reason — "it declares 82 GiB but its weights alone are 103" is actionable, a bare `503` is not —
+/// while everything else (an unresolvable name, a re-target, a crash loop, a cancellation) stays a
+/// plain `503` with nothing echoed, exactly as D13 requires.
+fn activation_error_response(error: ActivationError) -> Response<Body> {
+    match error {
+        ActivationError::Refused(reason) => {
+            let body = serde_json::json!({
+                "error": {
+                    "message": reason,
+                    "type": "backend_refused",
+                    "code": "model_refused",
+                }
+            });
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+        }
+        ActivationError::Failed => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 /// `chat model: <tracked> · serving: <running alias or "nothing"> · profile: default · kv: <on|off>`

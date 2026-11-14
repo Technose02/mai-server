@@ -13,7 +13,7 @@ use axum::response::Response;
 use futures::StreamExt;
 use gw_server::application;
 use gw_server::domain::ports::{
-    ModelManagerServiceInPort, ModelsServiceInPort, OpenAiClientOutPort,
+    ActivationError, ModelManagerServiceInPort, ModelsServiceInPort, OpenAiClientOutPort,
     OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
 };
 use gw_server::infrastructure::adapter::LocalLlamaCppClientAdapter;
@@ -183,7 +183,7 @@ impl ModelsServiceInPort for MockModelsService {
         profile: gw_server::domain::profile::Profile,
         default_model_alias: &str,
         _cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         self.ensure_any_calls
             .lock()
             .unwrap()
@@ -199,7 +199,7 @@ impl ModelsServiceInPort for MockModelsService {
         profile: gw_server::domain::profile::Profile,
         requested_model_variant: &str,
         _cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         self.ensure_llm_calls
             .lock()
             .unwrap()
@@ -214,7 +214,7 @@ impl ModelsServiceInPort for MockModelsService {
         &self,
         command_alias: Option<String>,
         cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
-    ) -> Result<String, ()> {
+    ) -> Result<String, ActivationError> {
         let tracked = self.current_chat_model().await;
         let alias = command_alias.unwrap_or(tracked);
         self.ensure_requested_languagemodel_is_served(
@@ -232,11 +232,17 @@ impl ModelsServiceInPort for MockModelsService {
         profile: gw_server::domain::profile::Profile,
         alias: &str,
         cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         // mirrors the real service: an unknown alias is a 503, and the tracked chat model is
         // never written by an API route (D45)
         if alias == "does-not-exist" {
-            return Err(());
+            return Err(ActivationError::Failed);
+        }
+        // D68: a deliberate refusal carries the backend's reason to the client
+        if alias == "refused-alias" {
+            return Err(ActivationError::Refused(
+                "it declares 82 GiB but its weights alone are 103 GiB".to_owned(),
+            ));
         }
         self.ensure_requested_languagemodel_is_served(profile, alias, cancel)
             .await
@@ -258,7 +264,7 @@ impl ModelsServiceInPort for MockModelsService {
         &self,
         requested_model_variant: &str,
         _cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         self.ensure_embedding_calls
             .lock()
             .unwrap()
@@ -2078,4 +2084,55 @@ async fn a_local_answer_is_streamed_when_the_client_asked_for_a_stream() {
     assert!(body_text.contains("serving: mock-running-llm"), "got: {body_text}");
     assert!(body_text.contains("[DONE]"), "the stream must be terminated");
     assert!(app.captures().is_empty());
+}
+
+/// D68: a backend that *refuses* a configuration is not a crash. The client gets the reason (a wrong
+/// `memory-gib` is actionable) on a `503`, while an unresolvable name keeps the bare `503` that
+/// echoes nothing (D13).
+#[tokio::test]
+async fn a_refused_model_answers_503_with_the_backends_reason() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({"model": "refused-alias", "messages": [{"role": "user", "content": "hi"}]});
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let answer: serde_json::Value =
+        serde_json::from_str(&body_to_string(&mut response).await).unwrap();
+    assert_eq!(answer["error"]["code"], "model_refused");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("weights alone are 103 GiB"),
+        "the refusal's reason must reach the client: {answer}"
+    );
+
+    // an unresolvable name stays opaque
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({"model": "does-not-exist", "messages": [{"role": "user", "content": "hi"}]});
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        body_to_string(&mut response).await.is_empty(),
+        "an unresolvable model must not get details"
+    );
 }

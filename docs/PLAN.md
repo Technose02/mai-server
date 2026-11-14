@@ -793,6 +793,24 @@ shape-based KV ~4× too large (69/60 GiB for a 17.0 GiB model) because the measu
 `gemma-4-12B` while the directory is `gemma-4-12b-it-GGUF` — case-sensitive, so it never matched;
 now 26/16. Reviewed and verified live 2026-11-14 (see `docs/unreviewed-areas.md` §32).
 
+**D68 (2026-11-14) — a refusal is not a crash: one attempt, and the reason reaches the client.**
+The memory guard's refusals (and the port check, and the two shape checks) reported themselves as
+`ProcessFinished(None)` — indistinguishable from a child that started and died — so `wait_until_served`
+counted them as deaths, re-issued the start `MAX_CONSECUTIVE_DEATHS` (4) times, and the client got a
+generic `503`. Measured before the fix (2026-11-14, spare ports): one `/model <refusing agent>` produced
+**4** `refusing to start` lines, 4 page-cache drops in the pre-F1 ordering, and a body-less `503`; the
+only explanation was in the log. Now `ProcessProtocol::ProcessRefused(String)` is a first-class message
+(`managed-process`), the state manager records `(config, reason)` and leaves the state `Stopped` (a
+refused start is not a running process, and the next request may well be a different configuration), the
+controller exposes `read_refusal()`, and `wait_until_served` bails on the **first** refusal whose config
+equals the wanted one, returning `ActivationError::Refused(reason)`. The router answers `503` with
+`{"error":{"message":<reason>,"type":"backend_refused","code":"model_refused"}}`; every other failure
+(unresolvable name, re-target, crash loop, cancellation) stays `ActivationError::Failed` → the bare
+`503` that echoes nothing (D13). The reasons are the guard's own sentences — a wrong `memory-gib`, a
+missing `ALLOW_LARGE_MMAP`, too little `MemAvailable` — so the answer is actionable where the operator
+already is. Verified live: two refusing agents, **one** attempt each, zero retry lines, zero page-cache
+drops, `503` + reason in the body, 0 device errors.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

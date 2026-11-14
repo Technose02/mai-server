@@ -1,6 +1,7 @@
 use crate::domain::model::{KvCacheManifest, config_key_of, slot_file_name};
 use crate::domain::ports::{
-    LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, RequestCancel,
+    ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort,
+    RequestCancel,
 };
 use crate::domain::profile::Profile;
 use crate::infrastructure::adapter::{KvSlotClient, SlotInfo};
@@ -236,7 +237,7 @@ impl DefaultModelsService {
         label: &str,
         requested_model: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         // a backend that dies this often in a row for the same target is broken, not slow
         const MAX_CONSECUTIVE_DEATHS: u32 = 4;
         const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(10);
@@ -253,7 +254,7 @@ impl DefaultModelsService {
                 warn!(
                     "waiting for {label} backend '{requested_model}' aborted - the client request was cancelled"
                 );
-                return Err(());
+                return Err(ActivationError::Failed);
             }
 
             let wanted = match self
@@ -266,11 +267,25 @@ impl DefaultModelsService {
                 }
                 Err(()) => {
                     error!("could not retrieve a configuration for model '{requested_model}'");
-                    return Err(());
+                    return Err(ActivationError::Failed);
                 }
             };
 
             let state = controller.get_llamacpp_state().await;
+
+            // D68: a **deliberate refusal** is not a crash. The guard (or the port check, or the
+            // shape check) looked at this configuration and declined to start it *at all* — nothing
+            // was spawned, so re-issuing the same start can only produce the same refusal, four
+            // times, and then a generic `503` that hides the reason. Bail on the first one and carry
+            // the reason out to the client.
+            if let Some((refused_config, reason)) = controller.read_refusal().await
+                && refused_config == wanted
+            {
+                error!(
+                    "{label} backend for '{requested_model}' refused to start - not retrying: {reason}"
+                );
+                return Err(ActivationError::Refused(reason));
+            }
 
             // readiness is decided by the *process configuration*, never by the alias string:
             // two names can share one process (thinking variants, bare name vs `-max`, …)
@@ -292,7 +307,7 @@ impl DefaultModelsService {
                         "{label} backend for '{requested_model}' was re-targeted to '{}' while this request was waiting - bailing (latest-wins)",
                         running.args_handle.alias
                     );
-                    return Err(());
+                    return Err(ActivationError::Failed);
                 }
             }
 
@@ -302,7 +317,7 @@ impl DefaultModelsService {
                     error!(
                         "{label} backend for '{requested_model}' died {consecutive_deaths} times in a row - giving up"
                     );
-                    return Err(());
+                    return Err(ActivationError::Failed);
                 }
                 warn!(
                     "{label} backend for '{requested_model}' died, restarting ({consecutive_deaths}/{MAX_CONSECUTIVE_DEATHS})"
@@ -702,7 +717,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         profile: Profile,
         default_model_alias: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         match self
             .llamacpp_languagemodel_controller
             .get_llamacpp_state()
@@ -726,7 +741,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         profile: Profile,
         requested_model: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         // D65: an embeddings backend must never be resident while an LLM request is processed. The
         // stop happens *here*, before the activation lock and therefore before the memory guard in
         // `run_backend_process` reads meminfo — otherwise the ~3 GiB (and its device buffers) would
@@ -746,6 +761,7 @@ impl ModelsServiceInPort for DefaultModelsService {
             .await
             .map_err(|()| {
                 error!("could not retrieve a configuration for model '{requested_model}'");
+                ActivationError::Failed
             })?;
         let config_key = config_key_of(&wanted_cfg);
 
@@ -913,7 +929,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         &self,
         command_alias: Option<String>,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<String, ()> {
+    ) -> Result<String, ActivationError> {
         // Resolve -> activate -> record under one lock. Only the chat route writes the tracked
         // alias, so this lock is exactly what keeps "tracked" and "served" in step (P5.2).
         let _chat = self.chat_lock.lock().await;
@@ -936,7 +952,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         profile: Profile,
         alias: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         if profile.is_default() {
             // cannot happen through a URL (the default profile has no segment); stated here so a
             // future caller does not turn the chat profile into an API target by accident
@@ -959,7 +975,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         &self,
         requested_model: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), ActivationError> {
         self.wait_until_served(
             &self.llamacpp_embeddingmodel_controller,
             "embeddingmodel",
@@ -1280,6 +1296,8 @@ mod kv_state_tests {
         /// so a test can observe the value *at the moment the switch's start is issued*
         kv: Option<Arc<std::sync::Mutex<KvSlotState>>>,
         last_known_at_start: Arc<std::sync::Mutex<Option<Arc<LlamaCppConfigArgs>>>>,
+        /// the last refusal `(config, reason)` — see `refuse`
+        refusal: Arc<std::sync::Mutex<Option<(LlamaCppRunConfig, String)>>>,
         /// `true` = a start leaves the state `Stopped` (the backend dies on every attempt)
         die: bool,
         /// `true` = a start leaves the state `Starting` (the load never finishes — for the
@@ -1288,6 +1306,9 @@ mod kv_state_tests {
         /// when set, a start leaves the state `Running` *this* configuration (a newer
         /// request re-targeted the slot — for D40's re-target exit)
         force: Option<Arc<LlamaCppConfigArgs>>,
+        /// when set, the backend **refuses** the start with this reason (D68): the state goes
+        /// `Stopped` and the waiter must bail on the first refusal instead of counting deaths
+        refuse: Option<String>,
     }
 
     impl TestController {
@@ -1301,9 +1322,19 @@ mod kv_state_tests {
                 starts: Arc::new(AtomicUsize::new(0)),
                 kv,
                 last_known_at_start: Arc::new(std::sync::Mutex::new(None)),
+                refusal: Arc::new(std::sync::Mutex::new(None)),
                 die,
                 stuck: false,
                 force: None,
+                refuse: None,
+            })
+        }
+
+        /// the backend refuses to start with `reason` (D68)
+        fn refusing(controller: Arc<Self>, reason: &str) -> Arc<Self> {
+            Arc::new(Self {
+                refuse: Some(reason.to_owned()),
+                ..(*controller).clone()
             })
         }
 
@@ -1335,6 +1366,12 @@ mod kv_state_tests {
             llamacpp_config: LlamaCppRunConfig,
         ) -> LlamaCppProcessState {
             self.starts.fetch_add(1, Ordering::SeqCst);
+            if let Some(reason) = &self.refuse {
+                // D68: nothing was spawned; the refusal is what the waiter reads
+                *self.refusal.lock().unwrap() = Some((llamacpp_config, reason.clone()));
+                *self.state.lock().unwrap() = LlamaCppProcessState::Stopped;
+                return LlamaCppProcessState::Stopped;
+            }
             if let Some(kv) = &self.kv {
                 *self.last_known_at_start.lock().unwrap() =
                     kv.lock().unwrap().last_known_cfg.clone();
@@ -1353,6 +1390,9 @@ mod kv_state_tests {
         }
         async fn stop_llamacpp_process(&self) {
             *self.state.lock().unwrap() = LlamaCppProcessState::Stopped;
+        }
+        async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String)> {
+            self.refusal.lock().unwrap().clone()
         }
     }
 
@@ -4284,4 +4324,50 @@ mod kv_state_tests {
             "the failed attempt must not overwrite the tracked alias"
         );
     }
+
+    /// D68: a **deliberate refusal** is answered on the first attempt, carrying the backend's reason.
+    /// Before this the guard's refusal arrived as a plain death, so the wait loop re-issued the start
+    /// `MAX_CONSECUTIVE_DEATHS` (4) times and the client got a generic `503` whose only explanation
+    /// was in the log.
+    #[tokio::test]
+    async fn a_refusal_stops_the_wait_after_one_attempt_and_carries_its_reason() {
+        let reason = "it declares 82 GiB but its weights alone are 103 GiB";
+        let (service, llm) = service_whose_backend_refuses(reason);
+
+        let error = service
+            .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+            .await
+            .expect_err("a refusal must not report success");
+
+        assert_eq!(error, ActivationError::Refused(reason.to_owned()));
+        assert_eq!(
+            llm.starts.load(Ordering::SeqCst),
+            1,
+            "exactly one attempt: a refusal is not a crash loop"
+        );
+    }
+
+    /// a service whose LLM backend refuses every start with `reason` (D68)
+    fn service_whose_backend_refuses(reason: &str) -> (DefaultModelsService, Arc<TestController>) {
+        let cfg = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::refusing(
+            TestController::new(
+                Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+                Some(kv.clone()),
+                false,
+            ),
+            reason,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg)]),
+        });
+        (build_service(llm.clone(), emb, loader, kv, None), llm)
+    }
 }
+

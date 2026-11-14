@@ -16,7 +16,7 @@ agent configs. Everything below is measured on this box unless it says "estimate
 | | |
 |---|---|
 | branch | **`branch-for-research-only`**, tip **`4335d3d`** (then merged into `chat-model-tracking`), 38 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
-| tests | `cargo test --release --workspace -- --test-threads=1` → **146 + 13 + 40 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests and P5.4's eight are in those numbers) |
+| tests | `cargo test --release --workspace -- --test-threads=1` → **147 + 13 + 41 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests, P5.4's eight and D68's two are in those numbers) |
 | binary | `target/release/gw-server`, built from this tree — **rebuild it after a move of the checkout** (§7.11) |
 | configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** / **591 ids**. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
@@ -172,6 +172,9 @@ defects, all fixed in the commits that carry this file; the rest of D56–D67 he
 | **F4** | the gemma measured-KV override was keyed `gemma-4-12B` while the directory is `gemma-4-12b-it-GGUF` → 12 files at 60/69 GiB for a model measured at 17.0 | case-insensitive match; files now **16/26** |
 | **F5** | both catalogue scripts pointed at `/data0/dev/qwen38_flash_next_examination/mai-server-vibe` (gone) and reported `configs 0` as success | path resolved via `MAI_VIBE_CFG`/old/new location; an empty catalogue is a hard error |
 
+After the review, two following items landed in the same session: **P5.4** (`/model` readout, local
+replies, `docs/unreviewed-areas.md` §33) and **D68** (refusals reported once with their reason, §34).
+
 Still open from the review (**F6**): the ctx-65536 flagship measured **15.5–15.7 t/s** through the
 gateway on ROCm against D61's **21.82** standalone. Two short samples (73–74 tokens), so it is a flag
 and not a defect — but do not quote 21.8 t/s for that configuration without re-measuring it the way
@@ -205,9 +208,11 @@ then P6.1 (SD pool borrow; parked on D40), and the parked `slots.count` / S>1 (a
 
 ## 6. Open work, in priority order
 
-1. **A guard refusal retries 4× then fails generically** (`died, restarting (1/4)` … then a 503). The
-   number is static, so 3 of those attempts are noise, and the guard's precise line never reaches the
-   client. Same class as the embeddings fix: a deliberate refusal is not a crash stop.
+1. ~~**A guard refusal retries 4× then fails generically**~~ — **done 2026-11-14 (D68)**: a refusal is
+   now `ProcessProtocol::ProcessRefused(String)`, the waiter bails on the first one
+   (`ActivationError::Refused`), and the client gets `503` + `{"error":{"code":"model_refused",
+   "message":<the guard's sentence>}}`. Verified live: one attempt per request instead of four. The
+   known sharp edge is in `docs/unreviewed-areas.md` §34a (the refusal is remembered, not consumed).
 2. ~~**`/model X` as a sole message gets no local reply** (P5.4/D50)~~ — **done 2026-11-14**: bare
    `/model` answers locally (`chat model · serving · profile · kv`, no load), a command-only `/model X`
    switches and then answers with the state, and both honour `stream`. Verified live on spare ports.

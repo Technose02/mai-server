@@ -1,14 +1,17 @@
 //! The state machine behind `BackendController`.
 //!
-//! All transitions are driven by three inputs: a `StartProcess` request, a `StopProcess`
-//! request, and a `ProcessFinished` report from the backend. The interesting rules:
+//! All transitions are driven by four inputs: a `StartProcess` request, a `StopProcess` request, a
+//! `ProcessFinished` report from the backend, and a `ProcessRefused` one. The interesting rules:
 //!
 //! * a start request whose config equals the current (or the queued next) config is a no-op —
 //!   this is what makes "same process, different request" cheap;
 //! * a start request that differs while running queues the new config and cancels the current
 //!   process, so a burst of switches collapses into the last one;
 //! * a backend that dies without a queued successor leaves the state at `Stopped`, which is what
-//!   the gateway's wait loop watches to notice a crash loop.
+//!   the gateway's wait loop watches to notice a crash loop;
+//! * a backend that **refuses** also leaves the state at `Stopped`, but records `(config, reason)`
+//!   so the waiter can tell "this cannot start" from "this keeps dying" (D68) — the state itself
+//!   stays a plain state, because a refusal says nothing about the next request's configuration.
 
 use crate::{ProcessProtocol, ProcessState, RunBackendProcess};
 use std::{
@@ -30,6 +33,9 @@ where
     state: Option<ProcessState<ProcessConfig>>,
     optional_cancel_sender: Arc<Mutex<Option<OneShotSender<bool>>>>,
     controller_sender_proto: MpscSender<ProcessProtocol<ProcessConfig>>,
+    /// The last deliberate refusal: the configuration it was for and the backend's reason.
+    /// `None` until something refuses; overwritten by the next refusal.
+    refusal: Option<(ProcessConfig, String)>,
 }
 
 impl<Backend, ProcessConfig> ProcessStateManager<Backend, ProcessConfig>
@@ -46,6 +52,7 @@ where
             state: Some(ProcessState::<ProcessConfig>::Stopped),
             optional_cancel_sender: Arc::new(Mutex::new(None)),
             controller_sender_proto: controller_sender,
+            refusal: None,
         }
     }
 
@@ -78,6 +85,33 @@ where
         } else {
             panic!("received 'ProcessStarted' but state is not 'Starting'")
         }
+    }
+
+    /// The backend declined to start at all (D68): nothing was spawned and retrying the same
+    /// configuration cannot help. Leaves the state `Stopped` — exactly like a death — and records
+    /// the refusal so the waiter can stop immediately and tell the client why.
+    pub fn on_process_refused(&mut self, reason: String) {
+        match self.state.take() {
+            Some(ProcessState::<ProcessConfig>::Starting(config)) => {
+                // a refused start is not a running process: the state stays Stopped, exactly like a
+                // death, and the *refusal* is what tells the waiter this is not a crash loop (D68)
+                self.state = Some(ProcessState::<ProcessConfig>::Stopped);
+                self.refusal = Some((config, reason));
+            }
+            other => {
+                // a refusal can only answer a start; anything else is out of order, and clobbering
+                // a running/stopping state here would lose a live process
+                self.state = other;
+                error!("received 'ProcessRefused' outside a start ('{reason}')");
+            }
+        }
+    }
+
+    pub fn on_read_refusal(
+        &mut self,
+        back_chan: OneShotSender<Option<(ProcessConfig, String)>>,
+    ) {
+        let _ = back_chan.send(self.refusal.clone());
     }
 
     pub fn on_start_process(&mut self, config: ProcessConfig) {

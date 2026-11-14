@@ -2,7 +2,9 @@
 //!
 //! `ProcessStarted` is sent when the child is actually ready to serve (for llama.cpp: the
 //! `listening on http` line), not when it was spawned. `ProcessFinished` carries the exit status
-//! when the child died on its own.
+//! when the child died on its own; `ProcessRefused` is the *opposite* case — a backend that decided
+//! not to start at all (the memory guard said no, the port is taken) and says why. A refusal is not
+//! a crash: the wait loop must stop retrying and the reason belongs in the client's answer (D68).
 //!
 //! `Stopping(current, Some(next))` is a switch: the current process is being killed and `next`
 //! will be started as soon as it is gone. `Stopping(current, None)` is a plain stop.
@@ -18,11 +20,16 @@ where
     // sent by process
     ProcessStarted,
     ProcessFinished(Option<ExitStatus>),
+    /// The backend refused to start the configuration it was given, for this reason. Never a crash:
+    /// nothing was spawned, so retrying the same configuration cannot help.
+    ProcessRefused(String),
 
     // sent by controller
     StartProcess(ProcessConfig),
     StopProcess,
     ReadProcessState(OneShotSender<ProcessState<ProcessConfig>>),
+    /// The last refusal, with the configuration it was for: `(config, reason)`.
+    ReadRefusal(OneShotSender<Option<(ProcessConfig, String)>>),
 }
 
 #[derive(Clone, Debug)]

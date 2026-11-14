@@ -67,13 +67,13 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         profile: Profile,
         default_model_alias: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()>;
+    ) -> Result<(), ActivationError>;
     async fn ensure_requested_languagemodel_is_served(
         &self,
         profile: Profile,
         requested_model_variant: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()>;
+    ) -> Result<(), ActivationError>;
     /// **CHAT ROUTE** (the bare host: `/chat/…`, `/api/v1/…`). Resolve the chat model — the
     /// `/model <alias>` prefix, else the tracked `chat_model_alias`, else `DEFAULT_CHAT_LLM` — make
     /// it served on the default profile, **record** it, and return the alias actually served so the
@@ -82,7 +82,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         &self,
         command_alias: Option<String>,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<String, ()>;
+    ) -> Result<String, ActivationError>;
 
     /// **API ROUTE** (`/slot-n/api/v1/…`). Serve `alias` on `profile`. Never touches the tracked
     /// chat alias (D45) — an API request must not change what the chat converses with.
@@ -91,7 +91,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         profile: Profile,
         alias: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()>;
+    ) -> Result<(), ActivationError>;
 
     /// The alias the chat route converses with: the tracked one, or `DEFAULT_CHAT_LLM` when
     /// nothing has been tracked yet — and also when the tracked alias no longer resolves (agent
@@ -108,7 +108,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         &self,
         requested_model_variant: &str,
         cancel: &Arc<dyn RequestCancel>,
-    ) -> Result<(), ()>;
+    ) -> Result<(), ActivationError>;
 
     /// Saves the running slot's context before the backends are stopped (design §14, 3.5):
     /// the `/stop` short-circuit calls this *before* stopping both managers, so a manual
@@ -186,6 +186,21 @@ pub trait OpenAiClientOutPort: Send + Sync + 'static {
     async fn forward_ui_request(&self, request: Request) -> Result<Response, StatusCode>;
 }
 
+/// Why an activation attempt failed.
+///
+/// A **refusal** is the important distinction (D68): the backend looked at the configuration and
+/// declined to start it at all — the memory guard said no, the shape is the one that loses the
+/// device, the declaration does not fit the weights, the port is taken. Nothing was spawned, so
+/// retrying cannot help, and the reason is the answer the operator needs. Everything else is a
+/// crash, a name that does not resolve, a re-target or a cancellation — the generic `503`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivationError {
+    /// The backend refused this configuration and said why (the text is meant for the client).
+    Refused(String),
+    /// Anything else — keep the generic answer.
+    Failed,
+}
+
 #[async_trait]
 pub trait LlamaCppControllerOutPort: Send + Sync + 'static {
     async fn get_llamacpp_state(&self) -> LlamaCppProcessState;
@@ -194,6 +209,9 @@ pub trait LlamaCppControllerOutPort: Send + Sync + 'static {
         llamacpp_config: LlamaCppRunConfig,
     ) -> LlamaCppProcessState;
     async fn stop_llamacpp_process(&self);
+    /// The last deliberate refusal `(config, reason)`, or `None` (D68). A refusal is not a crash: the
+    /// waiter must stop on the first one instead of counting deaths.
+    async fn read_refusal(&self) -> Option<(LlamaCppRunConfig, String)>;
 }
 
 #[async_trait]

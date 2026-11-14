@@ -106,15 +106,19 @@ impl RunBackendProcess for LlamaCppBackend {
         process_config.apply_args(&mut cmd);
 
         // A port that is already bound makes llama-server exit with status 1 and (usually) no
-        // output at all - indistinguishable from a crash. Say it plainly instead.
+        // output at all - indistinguishable from a crash. Say it plainly instead — and report it as
+        // a **refusal** (D68), not a crash: retrying the same start cannot help.
         if let Err(error) = std::net::TcpListener::bind((self.host.as_str(), self.port)) {
-            error!(
-                "refusing to start a backend on {}:{} - the port is already in use ({error}); \
-                 another gateway or llama-server is still running",
+            let reason = format!(
+                "the backend port {}:{} is already in use ({error}); another gateway or \
+                 llama-server is still running",
                 self.host, self.port
             );
+            error!("refusing to start a backend: {reason}");
             tokio::spawn(async move {
-                let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                let _ = notifier
+                    .send(LlamaCppProtocol::ProcessRefused(reason))
+                    .await;
             });
             return;
         }
@@ -147,12 +151,18 @@ impl RunBackendProcess for LlamaCppBackend {
             process_config.args_handle.load_mode.as_ref(),
             process_config.args_handle.cpu_moe,
         ) {
-            error!(
-                "refusing to start '{}': `load-mode: mmap` with the experts on the GPU hangs the ROCm backend at context init (it spins, /health never answers, and only this gateway's timeout ends it — KB §7.1). Use `load-mode: mlock` (device buffer, verified 19.73 t/s on the 27B), `cpu-moe` for a model too big to pin, or run this agent on the Vulkan backend.",
+            let reason = format!(
+                "`load-mode: mmap` with the experts on the GPU hangs the ROCm backend at context init \
+                 (it spins, /health never answers, and only the gateway's timeout ends it - KB §7.1). \
+                 Use `load-mode: mlock`, `cpu-moe` for a model too big to pin, or serve '{}' on the \
+                 Vulkan backend.",
                 process_config.args_handle.alias,
             );
+            error!("refusing to start '{}': {reason}", process_config.args_handle.alias);
             tokio::spawn(async move {
-                let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                let _ = notifier
+                    .send(LlamaCppProtocol::ProcessRefused(reason))
+                    .await;
             });
             return;
         }
@@ -178,21 +188,23 @@ impl RunBackendProcess for LlamaCppBackend {
                 need_gib,
             ) && !allow_large_mmap()
             {
-                error!(
-                    "refusing to start '{}': `load-mode: mmap` with {} GiB of weights turned into CPU_Mapped \
-                     userptr pages is what signed the desktop session out on 2026-11-14 05:5x (and froze \
-                     this box twice before). It cannot be made safe by waiting for more free memory: the \
-                     device was lost at 115 GiB MemFree, and a 22 GiB mmap model failed with the box nearly \
-                     empty. Use `load-mode: mlock` (measured: same speed, real Vulkan0 device buffer, safe up \
-                     to ~60 GiB) or `cpu-moe` (the -lowram profile, 9.25 t/s on a live desktop). For a real \
-                     cold box, set ALLOW_LARGE_MMAP=1.",
-                    process_config.args_handle.alias,
+                let reason = format!(
+                    "`load-mode: mmap` with {} GiB of weights on the GPU is refused: those weights become \
+                     CPU_Mapped userptr pages, the shape that lost the desktop session on 2026-11-14 \
+                     05:5x (and froze this box twice before) - no amount of free memory makes it safe. \
+                     Use `load-mode: mlock` or `cpu-moe`; a genuine cold box sets ALLOW_LARGE_MMAP=1.",
                     need_gib
                         .map(|g| g.to_string())
-                        .unwrap_or_else(|| "an undeclared amount".to_owned()),
+                        .unwrap_or_else(|| "an undeclared amount of".to_owned()),
+                );
+                error!(
+                    "refusing to start '{}': {reason}",
+                    process_config.args_handle.alias
                 );
                 tokio::spawn(async move {
-                    let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                    let _ = notifier
+                        .send(LlamaCppProtocol::ProcessRefused(reason))
+                        .await;
                 });
                 return;
             }
@@ -224,9 +236,10 @@ impl RunBackendProcess for LlamaCppBackend {
                 Some(need_gib),
                 floor,
             ) {
-                error!(
-                    "refusing to start '{}': it declares {need_gib} GiB resident but its weights alone are {} GiB, and `load-mode: {}` keeps them all in memory (a fully resident agent cannot stream its lazy table). Fix the declaration or use `mmap`/`cpu-moe` if the box really cannot hold it.",
-                    process_config.args_handle.alias,
+                let reason = format!(
+                    "it declares {need_gib} GiB but its weights alone are {} GiB, and `load-mode: {}` keeps \
+                     them all in memory (a fully resident agent cannot stream its lazy table). Fix the \
+                     declaration, or use `mmap`/`cpu-moe` if the box really cannot hold it.",
                     floor
                         .map(|g| g.to_string())
                         .unwrap_or_else(|| "?".to_owned()),
@@ -236,8 +249,14 @@ impl RunBackendProcess for LlamaCppBackend {
                         .map(|m| m.to_string())
                         .unwrap_or_else(|| "default".to_owned()),
                 );
+                error!(
+                    "refusing to start '{}': {reason}",
+                    process_config.args_handle.alias
+                );
                 tokio::spawn(async move {
-                    let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                    let _ = notifier
+                        .send(LlamaCppProtocol::ProcessRefused(reason))
+                        .await;
                 });
                 return;
             }
@@ -278,12 +297,19 @@ impl RunBackendProcess for LlamaCppBackend {
                     } else {
                         "Free memory or stop another backend."
                     };
+                    let reason = format!(
+                        "it declares {need_gib} GiB + {} GiB reserve, but MemAvailable is only {available:.1} GiB \
+                         (short by {shortfall:.1} GiB; MemFree {free:.1}, MemTotal {total:.0}). {hint}",
+                        self.memfree_reserve_gib,
+                    );
                     error!(
-                        "refusing to start '{}': it declares {need_gib} GiB resident + {} GiB reserve, but MemAvailable is only {available:.1} GiB (short by {shortfall:.1} GiB; MemFree {free:.1}, MemAvailable {available:.1}, MemTotal {total:.0}). {hint}",
-                        process_config.args_handle.alias, self.memfree_reserve_gib,
+                        "refusing to start '{}': {reason}",
+                        process_config.args_handle.alias
                     );
                     tokio::spawn(async move {
-                        let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                        let _ = notifier
+                            .send(LlamaCppProtocol::ProcessRefused(reason))
+                            .await;
                     });
                     return;
                 }
