@@ -26,6 +26,18 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
+0a. **Embeddings are a lazy, evicted tenant now (D65, 2026-11-14).** No embeddings backend at boot
+   (`--eager-embeddings` restores the old behaviour; `--no-default-embedding-startup` is accepted and is
+   now the default), lazy load on the first `/api/v1/embeddings` request, and **every LLM activation stops
+   it before the memory guard reads meminfo** — the order matters, otherwise the freed ~3 GiB never reaches
+   the number the guard checks. The stop is deliberate (`stop_llamacpp_process`), so nothing restarts it;
+   only an embeddings request does. Verified live on ROCm: boot 11451 closed → embeddings 200/port up →
+   chat 200/port down + `stopping the embeddings backend before the LLM request` → `died, restarting` = 0.
+   Cost: ~0.5 s per embeddings request that follows a chat turn. Tests:
+   `an_llm_activation_stops_the_embeddings_backend_and_never_restarts_it`,
+   `an_embeddings_request_still_starts_the_backend_lazily`.
+
+
 0b. **ROCm is now the recommended desktop default (D64, 2026-11-14).** `./run_rocm.sh`; `run_vulkan.sh` stays
    for the full-GPU 22 t/s profile and the `mmap` agents. Verified on ROCm **through the gateway**, 0 kernel
    device errors: 27B default 17.45 t/s / prefill 211 (19.73 standalone), swift15 20.89 / 186.5, kolibri-1-q8

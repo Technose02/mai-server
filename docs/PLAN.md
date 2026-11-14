@@ -711,6 +711,14 @@ spinning. Verification on ROCm through the gateway, 0 `amdgpu_vm_validate`/`Erro
 | `gpt-oss-120b-f16` (`mmap`) | — | — | `503`, refusal logged, no hang |
 | `…-ud-q4-k-xl-cpu-moe-262k` | 14.68 | 72.7 | 262144 window, 32.6 GiB resident |
 
+**D65 — embeddings are a lazy, evicted tenant.** They never start at boot (`--eager-embeddings` restores
+the old behaviour), they load on the first embeddings request, and **every LLM activation stops them
+before the memory guard runs**, so an embeddings backend is never resident while a prompt is processed.
+A deliberate stop never triggers a restart — only a real embeddings request loads them again. Verified
+live: boot `11451` closed, `/api/v1/embeddings` 200 → port up, chat 200 → port down with
+`stopping the embeddings backend before the LLM request`, `died, restarting` = 0. The cost is a ~0.5 s
+reload per embeddings request that follows a chat turn (bge-m3 is 1.2 GB and stays in the page cache).
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

@@ -125,6 +125,31 @@ pub struct DefaultModelsService {
 }
 
 impl DefaultModelsService {
+    /// Stops a running embeddings backend so an LLM request gets the whole pool (D65).
+    ///
+    /// Called from the LLM activation path *before* anything is started, which is the only order that
+    /// matters: the memory guard evaluates `MemAvailable` at spawn time, so an embeddings backend that
+    /// is torn down later would have been paid for twice (once in its own footprint, once in the
+    /// guard's shortfall). `Starting`/`Running` are stopped; `Stopped`/`Stopping` are left alone — a
+    /// stop of a stop is noise, and `Stopping` means someone else already decided.
+    async fn stop_embeddings_for_llm(&self) {
+        let state = self
+            .llamacpp_embeddingmodel_controller
+            .get_llamacpp_state()
+            .await;
+        if matches!(
+            state,
+            LlamaCppProcessState::Running(_) | LlamaCppProcessState::Starting(_)
+        ) {
+            info!(
+                "stopping the embeddings backend before the LLM request - embeddings never share the pool with a prompt"
+            );
+            self.llamacpp_embeddingmodel_controller
+                .stop_llamacpp_process()
+                .await;
+        }
+    }
+
     pub fn create_service(
         llamacpp_languagemodel_controller: Arc<dyn LlamaCppControllerOutPort>,
         llamacpp_embeddingmodel_controller: Arc<dyn LlamaCppControllerOutPort>,
@@ -702,6 +727,14 @@ impl ModelsServiceInPort for DefaultModelsService {
         requested_model: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ()> {
+        // D65: an embeddings backend must never be resident while an LLM request is processed. The
+        // stop happens *here*, before the activation lock and therefore before the memory guard in
+        // `run_backend_process` reads meminfo — otherwise the ~3 GiB (and its device buffers) would
+        // still be counted against the LLM it is being vacated for. Deliberate stop: it is a plain
+        // `stop_llamacpp_process`, so nothing restarts it; only a real embeddings request does, through
+        // `ensure_requested_embeddingmodel_is_served`.
+        self.stop_embeddings_for_llm().await;
+
         // phase 3: the request's profile and the configuration it resolves to drive the
         // KV-cache identity state — `current_profile`, `last_known_cfg` and the per-(profile,
         // config key) dirty flags (design §9, §13). 3.2d: the §9 case table — the matching
@@ -1045,6 +1078,110 @@ mod kv_state_tests {
     use crate::domain::ports::NeverCancelled;
     use inference_backends::{ContextSize, OnOffAutoValue};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// D65: an embeddings backend is never resident while an LLM request is processed.
+    ///
+    /// The stop has to happen *before* the LLM is started, because the memory guard reads meminfo at
+    /// spawn time — an embeddings backend torn down later would still be counted against the model it
+    /// is being vacated for. And it must be a *deliberate* stop: nothing may restart the embeddings
+    /// backend on its own, only a real embeddings request (`ensure_requested_embeddingmodel_is_served`).
+    #[tokio::test]
+    async fn an_llm_activation_stops_the_embeddings_backend_and_never_restarts_it() {
+        let cancel: Arc<dyn RequestCancel> = Arc::new(NeverCancelled);
+        let emb_state = Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+            run_config(&test_args("bge-m3", "/models/bge.gguf", ContextSize::T8192)),
+        )));
+        let emb = TestController::new(emb_state.clone(), None, false);
+        let emb_starts = emb.starts.clone();
+
+        let model = temp_model_file("d65", 4096);
+        let cfg = test_args_with_model("modelA", &model, ContextSize::T262144);
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg),
+            ))),
+            Some(kv.clone()),
+            false,
+        );
+        let loader = Arc::new(TestLoader {
+            configs: HashMap::from([("modelA".to_owned(), cfg.clone())]),
+        });
+        let service = build_persisted_service(
+            llm,
+            emb,
+            loader,
+            kv,
+            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            temp_store_dir("d65"),
+            2048,
+            64,
+            Some(TEST_BUILD.to_owned()),
+        );
+
+        service
+            .ensure_requested_languagemodel_is_served(Profile::default_profile(), "modelA", &cancel)
+            .await
+            .expect("the LLM is already running, so this must succeed");
+
+        assert!(
+            matches!(*emb_state.lock().unwrap(), LlamaCppProcessState::Stopped),
+            "the embeddings backend must be stopped once an LLM request is processed"
+        );
+        assert_eq!(
+            emb_starts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "nothing may start the embeddings backend on its own - only an embeddings request does"
+        );
+
+        // a second LLM request does not resurrect it either
+        service
+            .ensure_requested_languagemodel_is_served(Profile::default_profile(), "modelA", &cancel)
+            .await
+            .expect("still served");
+        assert_eq!(emb_starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// ... and the lazy path still works: a real embeddings request starts it.
+    #[tokio::test]
+    async fn an_embeddings_request_still_starts_the_backend_lazily() {
+        let cancel: Arc<dyn RequestCancel> = Arc::new(NeverCancelled);
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let emb_starts = emb.starts.clone();
+        // the embeddings model must resolve, or there is nothing to start
+        let emb_cfg = test_args("bge-m3", "/models/bge.gguf", ContextSize::T8192);
+        let service = build_persisted_service(
+            TestController::new(
+                Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+                None,
+                false,
+            ),
+            emb,
+            Arc::new(TestLoader {
+                configs: HashMap::from([("bge-m3".to_owned(), emb_cfg)]),
+            }),
+            Arc::new(std::sync::Mutex::new(KvSlotState::default())),
+            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            temp_store_dir("d65lazy"),
+            2048,
+            64,
+            Some(TEST_BUILD.to_owned()),
+        );
+
+        service
+            .ensure_requested_embeddingmodel_is_served("bge-m3", &cancel)
+            .await
+            .ok();
+
+        assert!(
+            emb_starts.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "an embeddings request must load it on demand"
+        );
+    }
 
     /// A [`LlamaCppConfigArgs`] with only the identifying fields set — enough for the state
     /// transitions, which only ever look at `group_key` / `config_key_of`.

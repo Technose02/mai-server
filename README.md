@@ -240,7 +240,8 @@ to that build.
 `--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
-`--no-default-embedding-startup` · `--no-chatui-model-ensure` · `--chat-pwa`
+`--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since D65**) ·
+`--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
 the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d made saving and

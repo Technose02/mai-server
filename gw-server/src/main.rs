@@ -428,7 +428,10 @@ fn log_kv_cache_policy(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) {
 pub struct RunOptions {
     /// skip starting the default embedding-model at boot (a test instance must
     /// not load models on machines without spare RAM)
-    pub skip_default_embedding_startup: bool,
+    /// Start the default embeddings backend at boot instead of lazily (D65). Lazy is the default:
+    /// embeddings load on the first embeddings request and are stopped again when an LLM request
+    /// arrives, so the pool is never shared with a prompt.
+    pub eager_embeddings: bool,
     /// skip the "ensure a language model is served" step when the chat-ui
     /// document is requested (prevents a fixture-test from spawning real
     /// llama-server processes with real model configs)
@@ -759,8 +762,7 @@ async fn create_app(
             &std::env::var_os("MAISERVER_AGENTS_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../staticmodelconfig/agents")
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../staticmodelconfig/agents")
                 }),
         ),
         security_config.clone(),
@@ -807,8 +809,15 @@ async fn create_app(
         kv_startup.current_build.clone(),
     );
 
-    if run_options.skip_default_embedding_startup {
-        info!("skipping default embedding-model startup (--no-default-embedding-startup)");
+    if !run_options.eager_embeddings {
+        // D65: Lazy by default. An embeddings backend costs ~3 GiB (declared) plus its device buffers
+        // and its file pages, and it is idle 99 % of the time - starting it at boot spends that pool
+        // before anyone asked for an embedding, and (with the LLM guard) can make the first big chat
+        // request be refused for memory the user never asked to be used. It now starts on the first
+        // embeddings request and is stopped again as soon as an LLM request arrives.
+        info!(
+            "embeddings are lazy: no embeddings backend is started at boot (--eager-embeddings to restore the old behaviour)"
+        );
     } else {
         // start default embeddings-model
         let default_model = models_service.get_default_embeddingmodel_alias();
@@ -1038,8 +1047,16 @@ async fn main() {
                 backend_config.embeddings_execdir = value;
             }
 
+            if a == "--eager-embeddings" {
+                run_options.eager_embeddings = true;
+            }
+
             if a == "--no-default-embedding-startup" {
-                run_options.skip_default_embedding_startup = true;
+                // Accepted for compatibility with existing launch scripts. Since D65 this is the
+                // default, so the flag only records that somebody asked for it.
+                info!(
+                    "--no-default-embedding-startup is the default since D65 (embeddings are lazy)"
+                );
             }
 
             // ---- KV-cache policy (phase 2.1: parsed, validated, logged; nothing else) ----
