@@ -26,7 +26,20 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
-0. **The guard's reserve is now 8 GiB (D57, operator directive 2026-11-14) — so the 88 GiB agent is no longer *refused*, only *unprotected*.** History, for whoever wonders where 24 came from: the guard shipped with 8, the 2026-11-13 06:35 freeze happened **with that 8 GiB reserve at 115 GiB MemFree**, and 24 (`7e3afc8`) made the shape impossible. With 8 the arithmetic is `88 + 8 = 96`, and the measured best live-desktop `MemFree` is 106.2 (after `./dropfile` on the shards) → it **starts with 10 GiB margin**, i.e. below the level that froze. A `WARN` on the guard's ok-path now says that once per spawn. The running gateway must be **restarted** to pick the new default up. Two operationally important follow-ons: the guard's own advice ("drop the page cache") is not something the gateway can do, so after any `mmap`/`cpu-moe` run `MemFree` is ~12 GiB until a human runs `./dropfile` — a big-agent switch fails until then; and there is still no local reply for a sole-message `/model X` (P5.4/D50 unimplemented).
+0. **The refusal was a missing preflight, not the reserve — fixed in D58 (2026-11-14).** After D57
+   (reserve 8) the switch still failed with `MemFree 36.2 GiB (short by 59.8)` while `MemAvailable` was
+   **118.5 GiB** and `Cached 80.9 GiB`: those were the **GGUF page-cache pages of the models that had just
+   run** (`llama_serve.sh` has always run `./dropfile` as preflight — line 125 — and **the gateway never
+   inherited it**; its own error text tells a human to run it, which the chat path cannot do). Now
+   `inference-backends/src/llamacpp/pagecache.rs` fadvises `DONTNEED` over the model's **whole shard set**
+   (+ mmproj, draft) from `run_backend_process`, **only when the agent's tier is `MemFree`**, right before
+   the meminfo read and only after the previous backend is stopped (the sole safe moment). Verified
+   end-to-end with a probe agent: `dropped the page cache of 2 model file(s) … MemFree 92.4 -> 109.6 GiB`
+   in ~40 ms, turning a refusal (`88+8 = 96 > 92.4`) into a start; on the operator's box `36.1 -> 113.0
+   GiB`. The guard keeps its semantics; only its input becomes honest. **A gateway started before this
+   commit must be restarted.** Still open from the same incident: a guard refusal retries 4× then fails
+   generically (the number is static — one attempt, and the guard's line should reach the client), and a
+   sole-message `/model X` gets no local reply (P5.4/D50 unimplemented).
 0b. **The 88 GiB Flash-Next agent measured *reboot-only* — 2026-11-14, before D57, after an operator `/model
    qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
    on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the
@@ -58,6 +71,7 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 2. Traps that cost hours today (do not re-learn)
 
+* **`Cache` is not a leak, and `MemFree` is not the whole story — but the guard's big-agent tier needs it to be honest.** Any `mmap`/`cpu-moe` run leaves the GGUF in the page cache (80.9 GiB of 124.9 measured), so `MemAvailable` 118.5 with `MemFree` 36.2 is the *normal* state and a big-agent start used to be refused by its own cache. The gateway drops the target's cache itself since D58; `./dropfile` remains the manual tool, and it must never run while an `mmap` model is live (§7.10).
 * **A "green" test claim can be a subset.** The previous handoff's recipe (`… → 139+13+37+13 green`)
   named four suites; the workspace has six and one of them was red at HEAD. Run
   `cargo test --release --workspace -- --test-threads=1` and read **every** `test result:` line.

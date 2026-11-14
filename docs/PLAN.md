@@ -544,6 +544,25 @@ froze on a 22 GiB model with the whole box free); `mlock` removes it and `cpu-mo
 altogether. Anything that must be safe on a live desktop is still `mlock` (≤60 GiB), `cpu-moe`, or a cold
 boot.
 
+**D58 (2026-11-14, the missing preflight) — the gateway drops the target model's page cache itself,
+right before the guard reads `MemFree`.** D57 lowered the reserve to 8 GiB, and the next switch still
+failed: `MemFree 36.2 GiB (short by 59.8)` while `MemAvailable` was **118.5 GiB** with `Cached 80.9 GiB`.
+Nothing was leaking — those were the **GGUF pages of the models that had just run**, and the guard's
+big-agent tier is `MemFree` *by design* (06:35: the loader streams the file through the page cache it
+would have to reclaim). The actual defect: `llama_serve.sh` has run `./dropfile` as preflight since the
+beginning (line 125) and **the gateway never inherited it** — the guard's own error text tells a human to
+run `./dropfile`, and nothing in the chat path can. So: `inference-backends/src/llamacpp/pagecache.rs`
+(`posix_fadvise(POSIX_FADV_DONTNEED)` over the model's **whole shard set**, resolved from
+`-NNNNN-of-MMMMM.gguf`, plus mmproj and draft) is called from `run_backend_process` **only when the
+agent's tier is `MemFree`**, immediately before the meminfo read. Safe only there, which is why it lives
+in the backend and not in a script: the previous backend has been stopped and its port is free (the bind
+check above passed), so no live userptr mapping is backed by those pages — evicting them while an `mmap`
+model runs is the `amdgpu_vm_validate()` failure this project paid for twice. Measured 2026-11-14:
+`dropped the page cache of 2 model file(s) … MemFree 92.4 -> 109.6 GiB` in ~40 ms, turning a refusal
+(`88 + 8 = 96 > 92.4`) into a start; `MemFree 36.1 -> 113.0 GiB` (80.9 GiB of cache) on the operator's
+box. The guard's semantics are unchanged — only its *input* becomes honest. Cost: the load re-reads the
+file from disk, which it does anyway.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

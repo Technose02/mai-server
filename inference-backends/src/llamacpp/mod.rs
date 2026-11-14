@@ -22,6 +22,9 @@ pub use llamacppconfig::{
 };
 
 mod loadmode;
+
+/// Drop a model's page cache before the memory guard reads `MemFree` (D58).
+pub mod pagecache;
 pub use loadmode::LoadMode;
 
 pub type LlamaCppProtocol = ProcessProtocol<LlamaCppRunConfig>;
@@ -118,6 +121,37 @@ impl RunBackendProcess for LlamaCppBackend {
 
         // Memory guard (fail closed) for agents that declare `runtime.memory-gib`: the gateway is the
         // only thing between a 104 GiB model and a box that will thrash for minutes before failing.
+        //
+        // Before reading it: a >1/3-of-RAM agent is gated on `MemFree`, and on this box `MemFree` is
+        // usually small because of *this model's own file pages* left by the previous `mmap`/`cpu-moe`
+        // run (measured 2026-11-14: 80.9 of 124.9 GiB in `Cached`, `MemFree` 36.1, `MemAvailable`
+        // 118.5 — the start was refused by a number that was 90 % its own cache). The scripts have
+        // always dropped it as preflight (`llama_serve.sh`); the gateway did not (D58). It is safe
+        // here and nowhere earlier: the previous backend has been stopped and its port is free (the
+        // bind check above passed), so no live userptr mapping is backed by these pages any more.
+        let total_gib = mem_total_gib();
+        if let (Some(need_gib), Some(total)) = (process_config.args_handle.memory_gib, total_gib) {
+            if gate_for(need_gib, total) == "MemFree" {
+                let free_before = mem_free_gib();
+                let paths = [
+                    Some(process_config.args_handle.model_path.clone()),
+                    process_config.args_handle.mmproj_path.clone(),
+                    process_config.args_handle.model_draft.clone(),
+                ];
+                let paths: Vec<&str> = paths.iter().filter_map(|p| p.as_deref()).collect();
+                let (dropped, failed) = pagecache::drop_page_cache(&paths);
+                info!(
+                    "memory guard: dropped the page cache of {dropped} model file(s) ({failed} skipped) for '{}' — MemFree {} -> {} GiB",
+                    process_config.args_handle.alias,
+                    free_before
+                        .map(|g| format!("{g:.1}"))
+                        .unwrap_or_else(|| "?".to_owned()),
+                    mem_free_gib()
+                        .map(|g| format!("{g:.1}"))
+                        .unwrap_or_else(|| "?".to_owned()),
+                );
+            }
+        }
         info!(
             "memory guard: agent '{}' declares {} GiB, reserve {} GiB",
             process_config.args_handle.alias,
