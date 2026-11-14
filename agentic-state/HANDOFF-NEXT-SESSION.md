@@ -26,21 +26,22 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
-0. **The guard was gating on the wrong number — D58 + D59 (2026-11-14).** Three refusals in a row on one
-   agent, all with correct arithmetic on the wrong input: `MemFree` 36.2 vs `MemAvailable` 118.5 (the box's
-   own GGUF page cache, 80.9 GiB), then 83.4/114.5, then 94.9/118.7 — that last one **short by 1.1 GiB**
-   while 24 GiB was reclaimable. Fixes: **D58** the gateway drops the target model's page cache
-   (`posix_fadvise DONTNEED`, whole shard set + mmproj + draft) right before the guard reads meminfo, only
-   for agents over ⅓ of RAM, only after the previous backend is stopped (the sole safe moment —
-   `llama_serve.sh` always did this as preflight, the gateway never inherited it); **D59** the `MemFree`
-   tier is gone as a *gate*: every agent is gated on `need + reserve ≤ MemAvailable`, and being over ⅓ of
-   RAM now only decides "drop the cache first" and "warn that `mmap` is the hazard". Verified: `needs 88
-   GiB + 8 GiB reserve; MemAvailable 117.5 GiB - ok` with the drop freeing `MemFree 93.6 -> 110.9`; on the
-   operator's box `MemFree 36.1 -> 113.0`. **A gateway started before this commit must be restarted.**
-   Nothing here makes `mmap` safe — `load-mode: mlock` is the only structural fix for the 88 GiB agent, and
-   the WARN says so on every start. Still open from the same incident: a guard refusal retries 4× then
-   fails generically (the number is static; one attempt, and the guard's line should reach the client), and
-   a sole-message `/model X` gets no local reply (P5.4/D50 unimplemented).
+0. **The 88 GiB `mmap` agent is now REFUSED by configuration (D60), and that is the current state.**
+   Last night's sequence, because it will otherwise be re-litigated: D57 (reserve 24→8) and D59 (gate
+   `MemFree`→`MemAvailable`) each fixed a real, measured false refusal — and together they removed the stop
+   that had been there on purpose. The 88 GiB Flash-Next agent started on a live desktop and **signed the
+   operator's session out** (incident #6: 310 `amdgpu_vm_validate()`/`ErrorDeviceLost` lines, `/var/log/syslog`
+   414 GB again). The `WARN` fired and changed nothing: **a warning is not a gate**. What all three failures
+   (#2, #4, #6) share is not memory — 115 GiB `MemFree` failed, a 22 GiB model on a nearly empty box failed —
+   but the *shape*: `mmap` weights without `cpu-moe` are `CPU_Mapped` userptr pages. So `run_backend_process`
+   now refuses `mmap` + no `cpu-moe` + `memory_gib > 60` unless `ALLOW_LARGE_MMAP=1`, and warns below that.
+   Verified: 503 and **zero** processes spawned. D58 (page-cache drop) and D59 (`MemAvailable` gate) stay.
+   A gateway started before this commit must be restarted. Safe ways to run Flash-Next on a desktop:
+   `…-lowram-cq8` (9.25 t/s, verified) or, untested, `load-mode: mlock` on the big agent; the honest cold
+   box is a reboot + `ALLOW_LARGE_MMAP=1`.
+   Still open from the same incidents: a guard refusal retries 4× then fails generically (the number is
+   static — one attempt, and the guard's line should reach the client), and a sole-message `/model X` gets
+   no local reply (P5.4/D50 unimplemented).
 0b. **The 88 GiB Flash-Next agent measured *reboot-only* — 2026-11-14, before D57, after an operator `/model
    qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
    on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the

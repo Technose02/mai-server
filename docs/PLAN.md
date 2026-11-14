@@ -587,6 +587,24 @@ MemAvailable 117.5 GiB - ok`. **What this does not do is make `mmap` safe** — 
 `load-mode: mlock` is the only structural fix for a big agent, which is why the warning says so and why
 D55's mlock rule stands.
 
+**D60 (2026-11-14 05:5x, the third device loss) — the stop is back, keyed on the configuration instead of
+on memory: `load-mode: mmap` without `cpu-moe` above the pinnable size is refused unless
+`ALLOW_LARGE_MMAP=1`.** D57 (reserve 8) and D59 (`MemAvailable`) together let the 88 GiB Flash-Next agent
+start on a live desktop, and it **signed the operator's session out** — the same `amdgpu_vm_validate()` /
+`ErrorDeviceLost` signature as incidents #2 and #4 (310 kernel error lines), with the WARN in the log
+exactly as designed and exactly as useless: *a warning is not a gate*. What the three failures share is not
+a memory level (115 GiB `MemFree` failed, 106 GiB failed, a 22 GiB model on a nearly empty box failed) but
+the **shape**: `mmap` weights become `CPU_Mapped` userptr pages, and the driver cannot keep them validated
+while a desktop shares the GPU. So the gate is now structural: in `run_backend_process`, before anything
+else, `mmap_without_cpu_moe(load_mode, cpu_moe)` is refused when `memory_gib > MMAP_PINNABLE_GIB (60)` and
+`ALLOW_LARGE_MMAP` is unset — the message names the date, the alternatives (`mlock`, `cpu-moe`) and the
+cold-box escape hatch; at any size it warns instead of refusing (no footprint → no judgement, so the seven
+unguarded legacy `mmap` configs are unaffected). Exactly **one** shipped agent matches: the 88 GiB
+`qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8`. Verified: `GET /chat/` with that agent as the default returns
+**503** and **zero** `llama-server` processes spawn — the refusal now costs nothing. D57 (reserve 8), D58
+(page-cache drop) and D59 (`MemAvailable`) stay as they are; they were each correct about their own
+question, and none of them was the protection this shape needed.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

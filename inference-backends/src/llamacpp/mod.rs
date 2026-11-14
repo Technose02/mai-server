@@ -157,6 +157,53 @@ impl RunBackendProcess for LlamaCppBackend {
                 );
             }
         }
+        // **D60: the configuration, not a memory number, is what loses the device.** Measured twice
+        // (incidents #2 and #4) and again on 2026-11-14 05:5x: an agent with `load-mode: mmap` above the
+        // pinnable size, started while a desktop session is live, makes the model's weights
+        // `CPU_Mapped` **userptr** pages. The driver cannot keep those ranges validated under desktop
+        // pressure and the device is lost — the sign-out is the desktop dying, not the model. No memory
+        // threshold predicts it (115 GiB free was not enough; a 22 GiB model with the box nearly empty
+        // was not enough either), so the previous designs — a `MemFree` tier, then D59's `MemAvailable`
+        // gate plus a warning — could not work. What can: refuse the shape. `mlock` below ~60 GiB and
+        // `cpu-moe` at any size are the safe configurations; a genuinely cold box says so once with
+        // `ALLOW_LARGE_MMAP=1`.
+        if mmap_without_cpu_moe(
+            process_config.args_handle.load_mode.as_ref(),
+            process_config.args_handle.cpu_moe,
+        ) {
+            let need_gib = process_config.args_handle.memory_gib;
+            if needs_large_mmap_opt_in(
+                process_config.args_handle.load_mode.as_ref(),
+                process_config.args_handle.cpu_moe,
+                need_gib,
+            ) && !allow_large_mmap()
+            {
+                error!(
+                    "refusing to start '{}': `load-mode: mmap` with {} GiB of weights turned into CPU_Mapped \
+                     userptr pages is what signed the desktop session out on 2026-11-14 05:5x (and froze \
+                     this box twice before). It cannot be made safe by waiting for more free memory: the \
+                     device was lost at 115 GiB MemFree, and a 22 GiB mmap model failed with the box nearly \
+                     empty. Use `load-mode: mlock` (measured: same speed, real Vulkan0 device buffer, safe up \
+                     to ~60 GiB) or `cpu-moe` (the -lowram profile, 9.25 t/s on a live desktop). For a real \
+                     cold box, set ALLOW_LARGE_MMAP=1.",
+                    process_config.args_handle.alias,
+                    need_gib
+                        .map(|g| g.to_string())
+                        .unwrap_or_else(|| "an undeclared amount".to_owned()),
+                );
+                tokio::spawn(async move {
+                    let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                });
+                return;
+            }
+            warn!(
+                "memory guard: '{}' is starting with `load-mode: mmap` and no `cpu-moe`, so its weights are \
+                 CPU_Mapped userptr pages. That is the shape that lost the device twice on 2026-11-13/14 — \
+                 including a 22 GiB model with the box nearly empty — so prefer `mlock` unless the box is \
+                 genuinely cold.",
+                process_config.args_handle.alias,
+            );
+        }
         info!(
             "memory guard: agent '{}' declares {} GiB, reserve {} GiB",
             process_config.args_handle.alias,
@@ -278,19 +325,49 @@ impl RunBackendProcess for LlamaCppBackend {
 /// memory (GTT) is carved out of *physically free* pages, and the amdgpu allocator does not reclaim
 /// the model's page cache to satisfy it. Measured on this box: a 32 GiB device allocation failed
 /// while `MemAvailable` reported 105 GB and only 6.8 GB were actually free.
-/// The reserve a **>1/3-of-RAM** agent was measured to need: a desktop session plus the embeddings
-/// backend. 24 was set by `7e3afc8` after the 2026-11-13 06:35 freeze and the operator lowered the
-/// *default* to 8 (D57); it survives here as the measured scale of what that reserve has to cover.
-const DESKTOP_RESERVE_GIB: u32 = 24;
-
 /// Above a third of RAM an agent is a *cold-box* agent: it needs its own page cache gone and, if it is
 /// `mmap`, its userptr ranges to stay valid — which is not a function of free memory (incident #4 froze
 /// a 22 GiB `mmap` model with the box nearly empty). Since D59 this decides (a) whether to drop the
 /// target's page cache and (b) whether to warn — never whether to start. The start is gated on
-/// `MemAvailable`, like every other agent, because `MemFree` on this box is dominated by reclaimable
-/// cache and does not predict the failure it was once used as a proxy for.
+/// `MemAvailable`, like every other agent.
 fn is_cold_box_agent(need_gib: u32, mem_total_gib: f64) -> bool {
     need_gib as f64 > mem_total_gib / 3.0
+}
+
+/// The size above which `mmap` must be an explicit decision (D55's "fits pinned" line): below it,
+/// `mlock` is the correct configuration and `mmap` is a hazard with no benefit; above it, `mmap` is
+/// legitimate **only** on a cold box.
+const MMAP_PINNABLE_GIB: u32 = 60;
+
+/// `load-mode: mmap` without `cpu-moe`: the weights become `CPU_Mapped` userptr file pages, which the
+/// amdgpu driver cannot keep validated while a desktop shares the GPU. These two predicates are what
+/// the backend refuses on (D60); `cpu-moe` is exempt because there the CPU reads the file and nothing
+/// is made device-accessible, and `mlock`/`MmapPlusMlock`/`None`/`Dio` never create userptr weights.
+fn mmap_without_cpu_moe(load_mode: Option<&LoadMode>, cpu_moe: bool) -> bool {
+    matches!(load_mode, Some(LoadMode::Mmap)) && !cpu_moe
+}
+
+/// `mmap` + no `cpu-moe` + a declared footprint above the pinnable line = a cold-box configuration.
+/// Only an explicit `ALLOW_LARGE_MMAP=1` lets it start, because no memory reading can tell whether a
+/// desktop is about to lose its session.
+fn needs_large_mmap_opt_in(
+    load_mode: Option<&LoadMode>,
+    cpu_moe: bool,
+    memory_gib: Option<u32>,
+) -> bool {
+    mmap_without_cpu_moe(load_mode, cpu_moe)
+        && memory_gib.is_some_and(|gib| gib > MMAP_PINNABLE_GIB)
+}
+
+fn allow_large_mmap() -> bool {
+    std::env::var("ALLOW_LARGE_MMAP")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn shortfall(headroom_gib: f64, need_gib: u32, reserve_gib: u32) -> Option<f64> {
@@ -330,7 +407,9 @@ fn read_meminfo_gib(field: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod memory_guard_tests {
-    use super::{is_cold_box_agent, shortfall};
+    use super::{
+        LoadMode, is_cold_box_agent, mmap_without_cpu_moe, needs_large_mmap_opt_in, shortfall,
+    };
 
     const RAM: f64 = 125.0; // MemTotal of this box, GiB
 
@@ -371,6 +450,57 @@ mod memory_guard_tests {
         assert_eq!(shortfall(118.7, 88, 8), None, "04:32 on the operator's box");
         // a box that really cannot hold it is still refused
         assert!(shortfall(60.0, 88, 8).is_some());
+    }
+
+    /// D60 (2026-11-14 05:5x, the third device loss): the shape that actually fails is `load-mode:
+    /// mmap` **without** `cpu-moe`, at a size that cannot be pinned. It is now refused unless
+    /// `ALLOW_LARGE_MMAP=1`, and warned about at any size. `mlock`, `cpu-moe` and the other load modes
+    /// are untouched, and an agent with no declared footprint is never refused (there is no size to
+    /// judge) — which is why exactly one shipped agent is affected: the 88 GiB `…-q4-k-xl-cq8` that
+    /// signed the operator's session out.
+    #[test]
+    fn a_large_mmap_agent_without_cpu_moe_needs_an_explicit_opt_in() {
+        // the agent that froze the box three times
+        assert!(mmap_without_cpu_moe(Some(&LoadMode::Mmap), false));
+        assert!(needs_large_mmap_opt_in(
+            Some(&LoadMode::Mmap),
+            false,
+            Some(88)
+        ));
+        // safe configurations are untouched
+        assert!(!needs_large_mmap_opt_in(
+            Some(&LoadMode::Mlock),
+            false,
+            Some(88)
+        ));
+        assert!(!needs_large_mmap_opt_in(
+            Some(&LoadMode::Mmap),
+            true,
+            Some(88)
+        ));
+        assert!(
+            !mmap_without_cpu_moe(Some(&LoadMode::Mmap), true),
+            "cpu-moe reads the file on the CPU"
+        );
+        // small mmap: warned, not refused (mlock would be better, and incident #4 was 22 GiB)
+        assert!(mmap_without_cpu_moe(Some(&LoadMode::Mmap), false));
+        assert!(!needs_large_mmap_opt_in(
+            Some(&LoadMode::Mmap),
+            false,
+            Some(22)
+        ));
+        // no declared footprint: nothing to judge, never refused
+        assert!(!needs_large_mmap_opt_in(Some(&LoadMode::Mmap), false, None));
+        // other load modes never create userptr weights
+        for mode in [
+            LoadMode::Mlock,
+            LoadMode::MmapPlusMlock,
+            LoadMode::None,
+            LoadMode::Dio,
+            LoadMode::Auto,
+        ] {
+            assert!(!mmap_without_cpu_moe(Some(&mode), false), "{mode:?}");
+        }
     }
 
     #[test]
