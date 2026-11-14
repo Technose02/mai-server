@@ -215,6 +215,32 @@ impl RunBackendProcess for LlamaCppBackend {
             self.memfree_reserve_gib,
         );
         if let Some(need_gib) = process_config.args_handle.memory_gib {
+            // D62: a fully resident agent cannot hold more than its declaration. Checked before the
+            // memory gate, because a wrong declaration makes every later number meaningless.
+            let floor = resident_floor_gib(&process_config.args_handle.model_path);
+            if footprint_below_weights(
+                process_config.args_handle.load_mode.as_ref(),
+                process_config.args_handle.cpu_moe,
+                Some(need_gib),
+                floor,
+            ) {
+                error!(
+                    "refusing to start '{}': it declares {need_gib} GiB resident but its weights alone are {} GiB, and `load-mode: {}` keeps them all in memory (a fully resident agent cannot stream its lazy table). Fix the declaration or use `mmap`/`cpu-moe` if the box really cannot hold it.",
+                    process_config.args_handle.alias,
+                    floor
+                        .map(|g| g.to_string())
+                        .unwrap_or_else(|| "?".to_owned()),
+                    process_config
+                        .args_handle
+                        .load_mode
+                        .map(|m| m.to_string())
+                        .unwrap_or_else(|| "default".to_owned()),
+                );
+                tokio::spawn(async move {
+                    let _ = notifier.send(LlamaCppProtocol::ProcessFinished(None)).await;
+                });
+                return;
+            }
             let (free, available, total) = (mem_free_gib(), mem_available_gib(), mem_total_gib());
             if let (Some(free), Some(available), Some(total)) = (free, available, total) {
                 // `need + reserve` must be *allocatable*, which is what MemAvailable means (the kernel
@@ -376,6 +402,45 @@ fn allow_large_mmap() -> bool {
         .unwrap_or(false)
 }
 
+/// A **fully resident** agent (`mlock` / `none`) must declare at least the weights it will hold.
+///
+/// In those modes the whole shard set is read into memory — the lazy table cannot stay file-backed
+/// (lazy needs `mmap`), which is measured: the 104 GiB model at `mlock`/ctx 65536 holds 110 GiB, not
+/// the 82 it holds under `mmap`. So **the GGUF's own size is a hard lower bound** on the footprint,
+/// and a declaration below it is not optimistic but wrong. This is the check that would have caught
+/// `memory-gib: 82` for a 104 GiB model (2026-11-14, D62): an under-declaration whose only symptom
+/// was that the box happened to have room that day.
+///
+/// `mmap`/`dio`/`mmap+mlock`/`cpu-moe` are exempt: the file stays (partly) file-backed by design, so
+/// the file size is an over-estimate there and would refuse working configurations.
+fn resident_floor_gib(model_path: &str) -> Option<u32> {
+    let shards = pagecache::shard_set(std::path::Path::new(model_path));
+    if shards.is_empty() {
+        return None;
+    }
+    let bytes: u64 = shards
+        .iter()
+        .filter_map(|shard| std::fs::metadata(shard).ok())
+        .map(|meta| meta.len())
+        .sum();
+    (bytes > 0).then(|| (bytes / (1024 * 1024 * 1024)) as u32)
+}
+
+/// `true` when the declared footprint cannot even hold the weights — the declaration is wrong, not
+/// tight — and worth refusing before anything is allocated. Only meaningful for fully resident modes.
+fn footprint_below_weights(
+    load_mode: Option<&LoadMode>,
+    cpu_moe: bool,
+    memory_gib: Option<u32>,
+    floor_gib: Option<u32>,
+) -> bool {
+    let fully_resident = matches!(load_mode, Some(LoadMode::Mlock) | Some(LoadMode::None));
+    match (fully_resident && !cpu_moe, memory_gib, floor_gib) {
+        (true, Some(declared), Some(floor)) => declared < floor,
+        _ => false,
+    }
+}
+
 fn shortfall(headroom_gib: f64, need_gib: u32, reserve_gib: u32) -> Option<f64> {
     let required = need_gib as f64 + reserve_gib as f64;
     (headroom_gib < required).then(|| required - headroom_gib)
@@ -414,7 +479,8 @@ fn read_meminfo_gib(field: &str) -> Option<f64> {
 #[cfg(test)]
 mod memory_guard_tests {
     use super::{
-        LoadMode, is_cold_box_agent, mmap_without_cpu_moe, needs_large_mmap_opt_in, shortfall,
+        LoadMode, footprint_below_weights, is_cold_box_agent, mmap_without_cpu_moe,
+        needs_large_mmap_opt_in, resident_floor_gib, shortfall,
     };
 
     const RAM: f64 = 125.0; // MemTotal of this box, GiB
@@ -507,6 +573,71 @@ mod memory_guard_tests {
         ] {
             assert!(!mmap_without_cpu_moe(Some(&mode), false), "{mode:?}");
         }
+    }
+
+    /// D62: a fully resident agent must declare at least its weights, because `mlock`/`none` keep the
+    /// lazy table in memory too. The floor comes from the GGUF shard set itself (shard 1 of a split
+    /// file is ~10 MB, so the whole set is summed), which is why a wrong declaration is caught rather
+    /// than trusted: `memory-gib: 82` for a 104 GiB model was exactly this mistake on 2026-11-14.
+    #[test]
+    fn a_fully_resident_agent_must_declare_its_weights() {
+        for mode in [LoadMode::Mlock, LoadMode::None] {
+            assert!(
+                footprint_below_weights(Some(&mode), false, Some(82), Some(103)),
+                "{mode:?}: 82 GiB declared for 103 GiB of weights"
+            );
+            assert!(
+                !footprint_below_weights(Some(&mode), false, Some(110), Some(103)),
+                "{mode:?}: 110 GiB is a valid declaration for 103 GiB"
+            );
+        }
+        // the file-backed modes are exempt: there the file size is an over-estimate
+        for mode in [
+            LoadMode::Mmap,
+            LoadMode::MmapPlusMlock,
+            LoadMode::Dio,
+            LoadMode::Auto,
+        ] {
+            assert!(
+                !footprint_below_weights(Some(&mode), false, Some(30), Some(103)),
+                "{mode:?} may stream, so a smaller declaration is not automatically wrong"
+            );
+        }
+        // cpu-moe streams the experts from the file, whatever the load mode says
+        assert!(!footprint_below_weights(
+            Some(&LoadMode::Mlock),
+            true,
+            Some(30),
+            Some(103)
+        ));
+        // no declaration or no file on disk: nothing to judge, never a refusal
+        assert!(!footprint_below_weights(
+            Some(&LoadMode::Mlock),
+            false,
+            None,
+            Some(103)
+        ));
+        assert!(!footprint_below_weights(
+            Some(&LoadMode::Mlock),
+            false,
+            Some(82),
+            None
+        ));
+    }
+
+    /// The floor is the *sum* of the shard set, not the file the config names.
+    #[test]
+    fn the_resident_floor_sums_the_whole_shard_set() {
+        let dir = std::env::temp_dir().join(format!("mai-floor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mib = 1024 * 1024;
+        for (n, size) in [(1, 600 * mib), (2, 600 * mib)] {
+            let file = std::fs::File::create(dir.join(format!("F-{n:05}-of-00002.gguf"))).unwrap();
+            file.set_len(size).unwrap();
+        }
+        let floor = resident_floor_gib(dir.join("F-00001-of-00002.gguf").to_str().unwrap());
+        assert_eq!(floor, Some(1), "1.2 GiB across two shards rounds to 1 GiB");
+        assert_eq!(resident_floor_gib("/nonexistent/m.gguf"), None);
     }
 
     #[test]

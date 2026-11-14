@@ -26,6 +26,18 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
+0. **Max ctx and alias safety (D62, 2026-11-14).** The shipped 104 GiB agent is `ctx-size: 65536`;
+   **an alias can only shrink it** — `LoadedAgent::ctx_for()` clamps to the configured maximum, verified
+   live by requesting `…-cq8-262144`: the running process had `--ctx-size 65536`, `/chat/` 200, 0 device
+   errors. Aliases cannot touch `load-mode`/`memory-gib`/`cpu-moe`, so the crash shape (#2/#4/#6) is
+   unreachable through them by construction. New: a **fully resident** agent (`mlock`/`none`, not
+   `cpu-moe`) whose `memory-gib` is below the GGUF shard-set size is refused — that is the hole that let
+   `memory-gib: 82` sit under a 104 GiB model. Arithmetic ceiling for this box today: resident ≈ 108.8 GiB
+   baseline + 51 KiB/token, guard needs `resident + 8 ≤ MemAvailable 120.6` → **~76k tokens**; 262144
+   needs ~119 GiB and is cold-box-only (mmap variant + ALLOW_LARGE_MMAP=1). Freeing the 6.7 GiB of swap
+   (crash residue) is the cheapest way to raise that ceiling.
+
+
 0. **DONE: the 104 GiB agent runs at 21.8 t/s on the live desktop — `load-mode: mlock`, ctx 65536 (D61).**
    Four arms measured on the real model (all `-ngl 99`, `-ot per_layer_token_embd=CPU`, q8_0 KV, 0 device
    errors): `mmap` 262144 = 21.5-22.3 t/s but **only from an empty box** (MemFree ~120; the same shape froze

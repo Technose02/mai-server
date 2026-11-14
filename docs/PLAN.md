@@ -631,6 +631,30 @@ only looked fine because the box happened to have room). Verified through the ga
 the `mmap` shape, which is the one that signed the desktop out three times; the 262144 variant stays
 available as an explicit cold-box configuration (`ALLOW_LARGE_MMAP=1`).
 
+**D62 (2026-11-14) — a ctx alias can only shrink the window, and a declared footprint below the weights
+is refused.** Two invariants, because they are the two ways back to an unstable box:
+
+1. **Aliases.** The alias suffix is the *only* transport for the context size (`…-min`, `…-max`,
+   `…-<digits>`, `…-small`), and `LoadedAgent::ctx_for()` clamps it to the agent's configured
+   `ctx-size` (test `alias_ctx_is_clamped_to_the_configured_maximum`). Verified live 2026-11-14 by asking
+   for `qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-262144` on an agent configured at 65536: the process
+   that ran had `--ctx-size 65536`, `/chat/` answered 200, 0 device errors. An alias cannot change
+   `load-mode`, `memory-gib`, `cpu-moe` or `cache-type-*` — those are per-agent — so **the crash shape of
+   incidents #2/#4/#6 is unreachable through aliasing by construction**, and the only thing an alias can
+   do is ask for a window the configuration already allows.
+2. **Declarations.** New check in `run_backend_process`: for a **fully resident** agent (`mlock` / `none`,
+   not `cpu-moe`) the GGUF's whole shard set is read into memory (the lazy table cannot stay file-backed —
+   measured: 110 GiB at `mlock`/65536 vs 82 GiB at `mmap`), so the file size is a hard lower bound. If
+   `memory-gib` is below it the start is refused with the two numbers. That is the mistake made earlier the
+   same night (`memory-gib: 82` for a 104 GiB model), whose only symptom was that the box happened to have
+   room; `mmap`/`dio`/`mmap+mlock`/`cpu-moe` are exempt because there the file size is an over-estimate.
+
+**Max window on this box, measured rather than guessed:** 65536 is the shipped configured maximum for the
+104 GiB agent; the arithmetic ceiling under `mlock` is ~76k tokens today (resident ≈ baseline 108.8 GiB +
+51 KiB/token, and the guard needs `resident + 8 ≤ MemAvailable 120.6`), and raising it further needs free
+RAM that this box does not have while 6.7 GiB of swap (crash residue, 2026-11-13/14) is still held. 262144
+is a cold-box configuration: ~119 GiB resident, i.e. the `mmap` variant behind `ALLOW_LARGE_MMAP=1`.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
