@@ -570,22 +570,37 @@ async fn post_chat_completions_impl(
     // the slot profile on an API route — `ensure_*` resolves it from the variant.
     let served_model = match route {
         ChatRoute::Chat => {
-            let command = extract_model_override_from_last_user_text_in_chat_completions_request(
-                &mut payload,
-            );
-            if let (Some(claimed), None) = (&client_model, &command) {
+            let command = take_chat_model_command(&mut payload);
+            if let (Some(claimed), None) = (&client_model, chat_command_alias(&command)) {
                 warn!(
                     "chat route ignores payload model '{claimed}' - the chat model is tracked; use `/model <alias>` or a /slot-n route to choose a model"
                 );
             }
+            // P5.4/D50: a **command-only** message is answered here, and `/model` with no argument
+            // reads the state out — neither is forwarded as a prompt. `/model` alone must not cost a
+            // model load (that is the whole point of a read handle, D47).
+            if matches!(command, Some(ModelCommand::Readout)) {
+                return Ok(local_chat_answer(
+                    &payload,
+                    &chat_state_readout(&application_config).await,
+                ));
+            }
+            let alias = chat_command_alias(&command);
             let served = application_config
                 .models_service()
-                .ensure_chat_model_is_served(command, &cancel)
+                .ensure_chat_model_is_served(alias.map(str::to_owned), &cancel)
                 .await
                 .map_err(|_| {
                     error!("error serving the chat model");
                     StatusCode::SERVICE_UNAVAILABLE
                 })?;
+            if matches!(command, Some(ModelCommand::SetOnly(_))) {
+                // the switch happened; the answer to "do it" is the new state, not a generation
+                return Ok(local_chat_answer(
+                    &payload,
+                    &chat_state_readout(&application_config).await,
+                ));
+            }
             // llama.cpp must see the truth, not what the client guessed
             if let Some(object) = payload.as_object_mut() {
                 object.insert(
@@ -611,6 +626,13 @@ async fn post_chat_completions_impl(
                     chat_model
                 }
             };
+            // P5.4/R5: an API request that names no model is *allowed* to inherit the chat model, but
+            // when that inheritance also reloads a 90 GB model it is the expensive surprise nobody
+            // asked for — say so at warn, naming both, so the log explains the five-minute pause.
+            let before = application_config
+                .models_service()
+                .get_running_languagemodel_alias()
+                .await;
             application_config
                 .models_service()
                 .ensure_api_model_is_served(profile, &requested, &cancel)
@@ -619,6 +641,15 @@ async fn post_chat_completions_impl(
                     error!("error serving requested model '{requested}'");
                     StatusCode::SERVICE_UNAVAILABLE
                 })?;
+            if client_model.is_none()
+                && before.as_deref().is_some_and(|running| running != requested)
+            {
+                warn!(
+                    "a model-less /{}/api/v1 request inherited the chat model '{requested}' and switched the backend from '{}' - address the model explicitly to avoid that load",
+                    profile.url_name(),
+                    before.unwrap_or_else(|| "nothing".to_owned()),
+                );
+            }
             if let Some(object) = payload.as_object_mut() {
                 object.insert(
                     "model".to_owned(),
@@ -738,10 +769,10 @@ async fn api_fallback_impl(
         .await
 }
 
-fn process_last_user_prompt_in_chat_completions(
+fn process_last_user_prompt_in_chat_completions<T>(
     payload: &mut serde_json::Value,
-    proc: impl Fn(&mut String) -> Option<String>,
-) -> Option<String> {
+    proc: impl Fn(&mut String) -> Option<T>,
+) -> Option<T> {
     let messages = payload.get_mut("messages")?.as_array_mut()?;
 
     // last plain-text user message; multimodal content arrays are left alone
@@ -764,30 +795,137 @@ fn process_last_user_prompt_in_chat_completions(
     Some(detected)
 }
 
-fn extract_model_override_from_last_user_text_in_chat_completions_request(
-    payload: &mut serde_json::Value,
-) -> Option<String> {
-    process_last_user_prompt_in_chat_completions(payload, |text| {
-        const MODEL_COMMAND_PREFIX: &str = "/model ";
-        let detected = text.strip_prefix(MODEL_COMMAND_PREFIX).and_then(|rest| {
-            rest.split_whitespace().next().map(|s| {
-                info!("detected /model command in user-text - will set requested model to '{s}'");
-                String::from(s)
-            })
-        });
-        if let Some(detected_model) = &detected {
-            *text = text
-                .strip_prefix(MODEL_COMMAND_PREFIX)
-                .unwrap()
-                .strip_prefix(detected_model)
-                .unwrap()
-                .trim_start()
-                .to_owned();
-            info!("removed extracted model-command from user-prompt.");
-            info!("cleaned user-prompt: '{text}'");
+/// The chat-route `/model` command, classified by what is left of the message (P5.4, D50).
+#[derive(Debug, PartialEq, Eq)]
+enum ModelCommand {
+    /// Bare `/model`: no argument, nothing to switch — answer with the state readout.
+    Readout,
+    /// `/model <alias>` as the whole message: switch, then answer with the readout instead of
+    /// forwarding an empty prompt (today that empty prompt still costs a generation).
+    SetOnly(String),
+    /// `/model <alias>` followed by a real prompt: switch and forward the rest, as before.
+    SetAndAsk(String),
+}
+
+/// The alias a [`ModelCommand`] carries, if any.
+fn chat_command_alias(command: &Option<ModelCommand>) -> Option<&str> {
+    match command {
+        Some(ModelCommand::SetOnly(alias)) | Some(ModelCommand::SetAndAsk(alias)) => {
+            Some(alias.as_str())
         }
-        detected
+        Some(ModelCommand::Readout) | None => None,
+    }
+}
+
+/// Read the `/model` command (if any) out of the last user message and strip it from the prompt.
+fn take_chat_model_command(payload: &mut serde_json::Value) -> Option<ModelCommand> {
+    process_last_user_prompt_in_chat_completions(payload, |text| {
+        const MODEL_COMMAND: &str = "/model";
+        // the command is the *first word*: `/modelx` and `/models/…` are ordinary prompts
+        let after = text.trim_start().strip_prefix(MODEL_COMMAND)?;
+        if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let alias = after.split_whitespace().next().map(str::to_owned);
+        let Some(alias) = alias else {
+            // `/model` with no argument (D50): a read handle, not a prompt
+            info!("detected bare /model command in user-text - will report the chat state");
+            *text = String::new();
+            return Some(ModelCommand::Readout);
+        };
+        info!("detected /model command in user-text - will set requested model to '{alias}'");
+        let remaining = after
+            .trim_start()
+            .strip_prefix(alias.as_str())
+            .unwrap_or_default()
+            .trim_start()
+            .to_owned();
+        *text = remaining.clone();
+        info!("removed extracted model-command from user-prompt.");
+        info!("cleaned user-prompt: '{remaining}'");
+        if remaining.is_empty() {
+            Some(ModelCommand::SetOnly(alias))
+        } else {
+            Some(ModelCommand::SetAndAsk(alias))
+        }
     })
+}
+
+/// `chat model: <tracked> · serving: <running alias or "nothing"> · profile: default · kv: <on|off>`
+///
+/// This is the read side of the withdrawn admin API (D47) where the operator actually is (D50): it
+/// must never load a model — `get_running_languagemodel_alias` reads the managed process' state.
+async fn chat_state_readout(application_config: &Arc<dyn ApplicationConfig>) -> String {
+    let chat_model = application_config.models_service().current_chat_model().await;
+    let serving = application_config
+        .models_service()
+        .get_running_languagemodel_alias()
+        .await
+        .unwrap_or_else(|| "nothing".to_owned());
+    let kv = if application_config
+        .models_service()
+        .is_kv_persistence_enabled()
+    {
+        "on"
+    } else {
+        "off"
+    };
+    format!("chat model: {chat_model} · serving: {serving} · profile: default · kv: {kv}")
+}
+
+/// Answer a chat-route command locally, in the shape the client asked for: SSE when the request was
+/// streaming (the chat UI always streams), a plain completion otherwise. No model is called, so this
+/// costs nothing and works while nothing is loaded.
+fn local_chat_answer(payload: &serde_json::Value, text: &str) -> Response<Body> {
+    use axum::response::sse::{Event, Sse};
+    use std::convert::Infallible;
+
+    let model = payload
+        .get("model")
+        .and_then(|model| model.as_str())
+        .unwrap_or("none")
+        .to_owned();
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+
+    if payload
+        .get("stream")
+        .and_then(|stream| stream.as_bool())
+        .unwrap_or(false)
+    {
+        let chunk = serde_json::json!({
+            "id": "local-answer",
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }],
+        });
+        let stream = stream::iter(vec![
+            Ok::<_, Infallible>(Event::default().data(chunk.to_string())),
+            Ok::<_, Infallible>(Event::default().data("[DONE]")),
+        ]);
+        return Sse::new(stream).into_response();
+    }
+
+    let answer = serde_json::json!({
+        "id": "local-answer",
+        "object": "chat.completion",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": text},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    });
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 fn check_user_prompt_for_stop_llamacpp(payload: &mut serde_json::Value) -> bool {
@@ -796,6 +934,8 @@ fn check_user_prompt_for_stop_llamacpp(payload: &mut serde_json::Value) -> bool 
         // Exact match only. The former `strip_prefix` arm stopped both backends on any
         // message merely *beginning* with "/stop" ("/stop that", "/stopwatch …") - a chat
         // keystroke destroying the whole slot's KV (KV-LOSS-FINDINGS C4).
+        // The text is deliberately left alone: a detected `/stop` is short-circuited and never
+        // forwarded, so stripping it would only change what the log shows.
         if text.trim() == STOP_COMMAND {
             Some(String::new())
         } else {
@@ -908,5 +1048,105 @@ mod route_pattern_tests {
                 "unexpected status for {uri}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod model_command_tests {
+    use super::{ModelCommand, take_chat_model_command};
+
+    fn chat_payload(last_user_text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "messages": [
+                { "role": "user", "content": last_user_text }
+            ]
+        })
+    }
+
+    fn text_of(payload: &serde_json::Value) -> String {
+        payload["messages"][0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// P5.4/D50: `/model` with no argument is a **read** handle — it must never become a prompt
+    /// (the model would answer the word "/model" and, until P5.4, charge a whole generation for it).
+    #[test]
+    fn a_bare_model_command_is_a_readout_and_leaves_no_prompt() {
+        for text in ["/model", "/model ", "  /model  "] {
+            let mut payload = chat_payload(text);
+            assert_eq!(
+                take_chat_model_command(&mut payload),
+                Some(ModelCommand::Readout),
+                "text: {text:?}"
+            );
+            assert_eq!(text_of(&payload), "", "text: {text:?}");
+        }
+    }
+
+    /// A command-only switch is answered locally: no empty prompt is forwarded (D50).
+    #[test]
+    fn a_model_command_with_only_an_alias_is_a_switch_only() {
+        let mut payload = chat_payload("/model qwen3.8-27b-thinking-ud-q4-k-xl-cq8");
+        assert_eq!(
+            take_chat_model_command(&mut payload),
+            Some(ModelCommand::SetOnly(
+                "qwen3.8-27b-thinking-ud-q4-k-xl-cq8".to_owned()
+            ))
+        );
+        assert_eq!(text_of(&payload), "");
+    }
+
+    /// `/model X` followed by a real question keeps its text and is forwarded (unchanged).
+    #[test]
+    fn a_model_command_with_a_prompt_forwards_the_rest() {
+        let mut payload = chat_payload("/model other-alias  switch please\nand then answer");
+        assert_eq!(
+            take_chat_model_command(&mut payload),
+            Some(ModelCommand::SetAndAsk("other-alias".to_owned()))
+        );
+        assert_eq!(text_of(&payload), "switch please\nand then answer");
+    }
+
+    /// Only the *first word* is the command: `/modelx`, `/models/…`, `/model_x` and a `/model`
+    /// deeper in the sentence are ordinary prompts. A false positive here would silently change
+    /// the model (or, worse, report a readout instead of answering the user).
+    #[test]
+    fn words_that_merely_start_with_the_command_are_prompts() {
+        for text in [
+            "/modelx",
+            "/models/load",
+            "/model_x",
+            "please /model other-alias",
+            "what does /model do?",
+        ] {
+            let mut payload = chat_payload(text);
+            assert_eq!(take_chat_model_command(&mut payload), None, "text: {text:?}");
+            assert_eq!(text_of(&payload), text, "text: {text:?}");
+        }
+    }
+
+    /// The command is taken from the **last** user message only (the same rule `/stop` follows),
+    /// and a multimodal content array is left alone — a documented limitation, not a fix.
+    #[test]
+    fn only_the_last_plain_text_user_message_is_scanned() {
+        let mut payload = serde_json::json!({
+            "messages": [
+                { "role": "user", "content": "/model old-alias" },
+                { "role": "assistant", "content": "ok" },
+                { "role": "user", "content": "a real question" }
+            ]
+        });
+        assert_eq!(take_chat_model_command(&mut payload), None);
+        assert_eq!(payload["messages"][0]["content"], "/model old-alias");
+
+        let mut multimodal = serde_json::json!({
+            "messages": [{
+                "role": "user",
+                "content": [{"type": "text", "text": "/model other-alias"}]
+            }]
+        });
+        assert_eq!(take_chat_model_command(&mut multimodal), None);
     }
 }

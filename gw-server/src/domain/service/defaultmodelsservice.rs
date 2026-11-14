@@ -951,6 +951,10 @@ impl ModelsServiceInPort for DefaultModelsService {
         self.resolve_chat_model().await
     }
 
+    fn is_kv_persistence_enabled(&self) -> bool {
+        self.kv_persistence_enabled
+    }
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model: &str,

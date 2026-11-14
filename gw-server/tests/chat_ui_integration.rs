@@ -250,6 +250,10 @@ impl ModelsServiceInPort for MockModelsService {
             .unwrap_or_else(|| self.get_default_languagemodel_alias())
     }
 
+    fn is_kv_persistence_enabled(&self) -> bool {
+        true
+    }
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,
@@ -1967,4 +1971,111 @@ async fn a_model_command_on_an_api_route_neither_switches_nor_rewrites() {
         forwarded.contains("/model other-alias"),
         "the user text must reach llama.cpp unmodified: {forwarded}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P5.4 / D50 — `/model` is a chat command, not a prompt
+// ---------------------------------------------------------------------------
+
+/// A **bare** `/model` is the read handle that replaces the withdrawn admin API (D47): it reports
+/// the tracked model, what is actually loaded, the profile and the KV state — and it must not load
+/// anything, forward anything, or touch the backend at all.
+#[tokio::test]
+async fn a_bare_model_command_answers_locally_and_loads_nothing() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({"messages": [{"role": "user", "content": "/model"}]});
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/chat/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer: serde_json::Value =
+        serde_json::from_str(&body_to_string(&mut response).await).unwrap();
+    let content = answer["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        content,
+        "chat model: mock-default-llm · serving: mock-running-llm · profile: default · kv: on"
+    );
+    // no generation: nothing reached the backend, and no model was "ensured"
+    assert!(app.captures().is_empty(), "a readout must not reach llama.cpp");
+    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
+}
+
+/// `/model <alias>` as the **whole** message switches (that is the command's job) and then answers
+/// with the new state instead of forwarding an empty prompt — D50's second half.
+#[tokio::test]
+async fn a_model_command_with_no_prompt_switches_then_answers_locally() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({"messages": [{"role": "user", "content": "/model agent-b"}]});
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer: serde_json::Value =
+        serde_json::from_str(&body_to_string(&mut response).await).unwrap();
+    let content = answer["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(content.starts_with("chat model: agent-b ·"), "got: {content}");
+    // the switch did happen, but no completion was forwarded
+    assert_eq!(
+        app.ensure_llm_calls.lock().unwrap().as_slice(),
+        ["agent-b".to_string()]
+    );
+    assert!(app.captures().is_empty(), "no generation for a command");
+}
+
+/// The chat UI always streams, so the local answer has to arrive as the SSE shape it expects.
+#[tokio::test]
+async fn a_local_answer_is_streamed_when_the_client_asked_for_a_stream() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({
+        "stream": true,
+        "messages": [{"role": "user", "content": "/model"}]
+    });
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/chat/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.starts_with("text/event-stream")),
+        Some(true),
+        "a streaming request must get SSE, not JSON"
+    );
+    let body_text = body_to_string(&mut response).await;
+    assert!(body_text.contains("chat.completion.chunk"), "got: {body_text}");
+    assert!(body_text.contains("serving: mock-running-llm"), "got: {body_text}");
+    assert!(body_text.contains("[DONE]"), "the stream must be terminated");
+    assert!(app.captures().is_empty());
 }

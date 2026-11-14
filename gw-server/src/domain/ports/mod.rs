@@ -99,6 +99,11 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
     /// chat request to `503`.
     async fn current_chat_model(&self) -> String;
 
+    /// Is KV save/restore live in this process? `false` when the store directory is unusable or held
+    /// by another instance (D30), or when persistence was turned off — the `/model` readout reports it
+    /// (P5.4, D50), so the operator can tell a restart-forgot-my-context from a persistence problem.
+    fn is_kv_persistence_enabled(&self) -> bool;
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,

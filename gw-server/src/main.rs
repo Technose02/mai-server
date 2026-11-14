@@ -1614,6 +1614,10 @@ mod shutdown_hook_tests {
             self.get_default_languagemodel_alias()
         }
 
+        fn is_kv_persistence_enabled(&self) -> bool {
+            false
+        }
+
         async fn ensure_requested_embeddingmodel_is_served(
             &self,
             _requested_model_variant: &str,

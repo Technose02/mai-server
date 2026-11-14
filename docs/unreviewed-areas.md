@@ -1393,7 +1393,8 @@ D56-D67 held up.
 
 **Verified, not taken on trust** (all on this box, `--no-https --port 18443`, backend ports
 11999/11998, nothing bound to 8443/11440/11441): `cargo test --release --workspace --
---test-threads=1` → 141 + 13 + 37 + 22 (+1 ignored) + 13, every line green; `/chat/` **200**; a real
+--test-threads=1` → 141 + 13 + 37 + 22 (+1 ignored) + 13 at the time (now 146 + 13 + 40 + 22 + 13, see
+§33), every line green; `/chat/` **200**; a real
 completion through the chat route (`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`, model tracked, 000 device
 errors); embeddings **lazy** (port closed at boot → `200` on `/api/v1/embeddings` → `bge-m3` spawned);
 the flagship `…-ud-q4-k-xl-cq8` (ctx 65536) loaded and answered — guard `113 + 6 ≤ MemAvailable 121.2 -
@@ -1446,3 +1447,28 @@ through the gateway on ROCm it now measured **15.5-15.7 t/s** (two runs, 74-73 t
 than D61's arm, so this is a flag, not a defect: before trusting 21.8 t/s for the ctx-65536
 configuration, measure it the way §12.2 does (a long generation, same box state). The catalogue-wide
 declarations are still *derived* (F2/F3 fixed the two agents where it decided whether they start).
+
+## 33. P5.4 — `/model` is a command, not a prompt (landed 2026-11-14)
+
+D50's two halves are live. Verified live on the spare ports with the rebuilt binary:
+
+* **bare `/model`** (the read handle D47 left behind) answers `chat model: <tracked> · serving:
+  <loaded alias or "nothing"> · profile: default · kv: <on|off>` **without loading anything** — the
+  process count does not move, and the SSE shape (the chat UI always streams) carries the same text.
+* **`/model <alias>` as the whole message** switches and then answers with the new state; `usage` is
+  all zeros, so no generation was paid for an empty prompt (the defect this step exists for — the
+  review session reproduced it live on 2026-11-14: the model received a blank prompt and answered
+  "The prompt shows only a blank?").
+* `/model <alias> <question>` still forwards `<question>`; `/models are listed where?` is still an
+  ordinary prompt (the command is the **first word** only).
+
+Tests: 5 unit (`model_command_tests`) + 3 integration (`chat_ui_integration.rs`) — 146 lib / 40
+integration in the workspace run.
+
+**Known limitations, documented rather than fixed.** (a) `/model` inside a **multimodal** content
+array is not detected (`process_last_user_prompt_in_chat_completions` reads string content only) —
+a multimodal chat that sends `/model X` will forward it as text. (b) The readout's `kv:` field is the
+process-wide "persistence is live" flag (D30), not "this conversation's blob exists"; a healthy store
+with no blob for the current model still reports `on`. (c) The API-route fallback now warns when the
+inherited chat model changes the served backend — that warning is what the log shows *after* the
+five-minute load, not a way to avoid it.

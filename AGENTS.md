@@ -234,7 +234,7 @@ plain cargo:
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
 cargo test --release --workspace -- --test-threads=1  # EVERY `test result:` line, measured 2026-11-13:
-#   139 lib (gw-server) + 13 bin + 37 integration (chat_ui) + 14 lib (inference-backends, 1 ignored)
+#   146 lib (gw-server) + 13 bin + 40 integration (chat_ui) + 22 lib (inference-backends, 1 ignored)
 #   + 13 lib (staticmodelconfig) + 0 (managed_process) — six suites in four crates
 cargo test -q -p gw-server --lib                      # parallel is green too since 2026-11-13
 ```
@@ -270,12 +270,15 @@ unless the step is about loading a model on purpose.
   embeddings (D65), the page-cache preflight (D58), and a re-derivation of all 98 agent configs from their
   GGUF headers (D66: 96 `mlock`, 2 `cpu-moe`, no `mmap`+GPU-experts left). **The working guide for whoever
   continues is `agentic-state/HANDOFF-NEXT-SESSION.md`** — read it before this file's §5 history.
-  **What is actually next:** P5.4 (`/model` with no argument answers locally — decided as D50, **not
-  implemented**; a command-only `/model X` still forwards an empty prompt), P6.1 (SD pool borrow, parked on
-  the D40 decision), then the parked `slots.count`/S>1 (`agentic-state/SLOTS_VS_PROFILES.md`). Open
-  engineering items are listed in the handoff §6 (a guard refusal still retries 4×, stale page cache
-  across models, P3.3's cold-box arm, R5 blob size, the stream-key registry decision, the alias-fold
-  proposal).
+  **P5.4 landed 2026-11-14** (D50: bare `/model` answers locally with
+  `chat model · serving · profile · kv` and loads nothing; a command-only `/model X` switches and then
+  answers with the state instead of paying a generation for an empty prompt), after a review pass that
+  re-verified D56-D67 and fixed five defects (`docs/unreviewed-areas.md` §32). **What is actually next:**
+  the guard-refusal report (a refusal still retries 4× and answers a generic `503`), then P6.1 (SD pool
+  borrow, parked on the D40 decision), then the parked `slots.count`/S>1
+  (`agentic-state/SLOTS_VS_PROFILES.md`). Open engineering items are listed in the handoff §6 (stale page
+  cache across models, P3.3's cold-box arm, R5 blob size, the stream-key registry decision, the
+  alias-fold proposal).
 * **Node is 24.22.2 since 2026-11-09*** **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

@@ -16,7 +16,7 @@ agent configs. Everything below is measured on this box unless it says "estimate
 | | |
 |---|---|
 | branch | **`branch-for-research-only`**, tip **`4335d3d`** (then merged into `chat-model-tracking`), 38 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
-| tests | `cargo test --release --workspace -- --test-threads=1` → **141 + 13 + 37 + 22 (+1 ignored) + 13**, all green (re-run by the review session) |
+| tests | `cargo test --release --workspace -- --test-threads=1` → **146 + 13 + 40 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests and P5.4's eight are in those numbers) |
 | binary | `target/release/gw-server`, built from this tree — **rebuild it after a move of the checkout** (§7.11) |
 | configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** / **591 ids**. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
@@ -208,8 +208,9 @@ then P6.1 (SD pool borrow; parked on D40), and the parked `slots.count` / S>1 (a
 1. **A guard refusal retries 4× then fails generically** (`died, restarting (1/4)` … then a 503). The
    number is static, so 3 of those attempts are noise, and the guard's precise line never reaches the
    client. Same class as the embeddings fix: a deliberate refusal is not a crash stop.
-2. **`/model X` as a sole message gets no local reply** (P5.4/D50 unimplemented) — the operator sees an
-   empty prompt forwarded and, on failure, nothing.
+2. ~~**`/model X` as a sole message gets no local reply** (P5.4/D50)~~ — **done 2026-11-14**: bare
+   `/model` answers locally (`chat model · serving · profile · kv`, no load), a command-only `/model X`
+   switches and then answers with the state, and both honour `stream`. Verified live on spare ports.
 3. **Stale page cache across models**: `cpu-moe`/`mmap` runs leave their GGUF pages behind (measured: 78
    GiB reclaimed by one `./dropfile`). D58 drops only the *target* model's pages. A sweep over the whole
    catalogue before a big start is ~10 lines and was offered but not built.
