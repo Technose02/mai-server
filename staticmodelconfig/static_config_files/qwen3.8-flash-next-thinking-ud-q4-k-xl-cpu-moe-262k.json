@@ -11,11 +11,11 @@
     "cache-type-v": "q8_0",
     "cache-ram": 2048,
     "cpu-moe": true,
-    "moe-cache-mib": 8192,
+    "moe-cache-mib": 16384,
     "tensor-overrides": [
       "per_layer_token_embd=CPU"
     ],
-    "memory-gib": 25
+    "memory-gib": 34
   },
   "request-defaults": {
     "temperature": 1.0,
