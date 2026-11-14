@@ -563,6 +563,30 @@ model runs is the `amdgpu_vm_validate()` failure this project paid for twice. Me
 box. The guard's semantics are unchanged — only its *input* becomes honest. Cost: the load re-reads the
 file from disk, which it does anyway.
 
+**D59 (2026-11-14, the gate was measuring the wrong thing) — every agent is gated on `MemAvailable`;
+the `MemFree` tier is gone.** D58 made the input honest and the start *still* failed: `MemFree 94.9`
+against `88 + 8 = 96`, **short by 1.1 GiB**, while `MemAvailable` was 118.7 (`Cached` 22.3, `Buffers` 1.9,
+`SReclaimable` 0.7, genuine use 5.2). Three refusals in one night on an agent that fits comfortably —
+36.2 free/118.5 available, then 83.4/114.5, then 94.9/118.7 — all of them correct arithmetic on the wrong
+number. What killed the tier:
+
+* `MemFree` on this box is dominated by **reclaimable** cache (20-80 GiB of GGUF pages after any run), so
+the gate refused configurations for holding the box's own cache. That is the same defect as incident #3
+(`bge-m3` refused at `MemAvailable` 117.8), which the two-tier gate was invented to fix — for small
+agents only. It should have been fixed for all of them.
+* it never predicted the failure it was a proxy for. The 06:35 device loss happened at `MemFree`
+**115 GiB**; incident #4 froze a **22 GiB** model with the box nearly empty. Capacity is not the variable
+— the `mmap` **userptr** path is.
+* the competition it guessed at is now handled directly: D58 drops the target model's page cache before
+the spawn, so the loader no longer fights a page cache that holds its own file.
+
+So: `need + reserve ≤ MemAvailable` for every agent (`MemAvailable` is the kernel's own promise that it
+can hand that much out), the page-cache drop and an `mmap`-is-dangerous `WARN` still fire for any agent
+over ⅓ of RAM, and `shortfall()` is unchanged. Measured after the change: `needs 88 GiB + 8 GiB reserve;
+MemAvailable 117.5 GiB - ok`. **What this does not do is make `mmap` safe** — nothing in the guard can;
+`load-mode: mlock` is the only structural fix for a big agent, which is why the warning says so and why
+D55's mlock rule stands.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

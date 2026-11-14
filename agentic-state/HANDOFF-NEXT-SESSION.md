@@ -26,20 +26,21 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
-0. **The refusal was a missing preflight, not the reserve — fixed in D58 (2026-11-14).** After D57
-   (reserve 8) the switch still failed with `MemFree 36.2 GiB (short by 59.8)` while `MemAvailable` was
-   **118.5 GiB** and `Cached 80.9 GiB`: those were the **GGUF page-cache pages of the models that had just
-   run** (`llama_serve.sh` has always run `./dropfile` as preflight — line 125 — and **the gateway never
-   inherited it**; its own error text tells a human to run it, which the chat path cannot do). Now
-   `inference-backends/src/llamacpp/pagecache.rs` fadvises `DONTNEED` over the model's **whole shard set**
-   (+ mmproj, draft) from `run_backend_process`, **only when the agent's tier is `MemFree`**, right before
-   the meminfo read and only after the previous backend is stopped (the sole safe moment). Verified
-   end-to-end with a probe agent: `dropped the page cache of 2 model file(s) … MemFree 92.4 -> 109.6 GiB`
-   in ~40 ms, turning a refusal (`88+8 = 96 > 92.4`) into a start; on the operator's box `36.1 -> 113.0
-   GiB`. The guard keeps its semantics; only its input becomes honest. **A gateway started before this
-   commit must be restarted.** Still open from the same incident: a guard refusal retries 4× then fails
-   generically (the number is static — one attempt, and the guard's line should reach the client), and a
-   sole-message `/model X` gets no local reply (P5.4/D50 unimplemented).
+0. **The guard was gating on the wrong number — D58 + D59 (2026-11-14).** Three refusals in a row on one
+   agent, all with correct arithmetic on the wrong input: `MemFree` 36.2 vs `MemAvailable` 118.5 (the box's
+   own GGUF page cache, 80.9 GiB), then 83.4/114.5, then 94.9/118.7 — that last one **short by 1.1 GiB**
+   while 24 GiB was reclaimable. Fixes: **D58** the gateway drops the target model's page cache
+   (`posix_fadvise DONTNEED`, whole shard set + mmproj + draft) right before the guard reads meminfo, only
+   for agents over ⅓ of RAM, only after the previous backend is stopped (the sole safe moment —
+   `llama_serve.sh` always did this as preflight, the gateway never inherited it); **D59** the `MemFree`
+   tier is gone as a *gate*: every agent is gated on `need + reserve ≤ MemAvailable`, and being over ⅓ of
+   RAM now only decides "drop the cache first" and "warn that `mmap` is the hazard". Verified: `needs 88
+   GiB + 8 GiB reserve; MemAvailable 117.5 GiB - ok` with the drop freeing `MemFree 93.6 -> 110.9`; on the
+   operator's box `MemFree 36.1 -> 113.0`. **A gateway started before this commit must be restarted.**
+   Nothing here makes `mmap` safe — `load-mode: mlock` is the only structural fix for the 88 GiB agent, and
+   the WARN says so on every start. Still open from the same incident: a guard refusal retries 4× then
+   fails generically (the number is static; one attempt, and the guard's line should reach the client), and
+   a sole-message `/model X` gets no local reply (P5.4/D50 unimplemented).
 0b. **The 88 GiB Flash-Next agent measured *reboot-only* — 2026-11-14, before D57, after an operator `/model
    qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
    on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the
