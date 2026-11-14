@@ -9,6 +9,12 @@
 # that was left on `mmap` (the IQ4_XS family, gpt-oss) fails fast with a message instead of hanging
 # — run those from run_vulkan.sh.
 #
+# Reserve 6 GiB (not the 8 GiB default): the fully-resident 104 GiB agent
+# (qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-262k, 16-18 t/s at ctx 262144) consumes ~111 GiB of
+# MemAvailable, so on a 125 GiB box it needs 117 GiB and the default 8 GiB reserve pushed it to 119 --
+# above what a normal desktop state provides. Measured with 6: starts, 18.12 t/s, leaves ~9 GiB
+# available, 0 device errors. Lower it, not the declaration: the declaration is the measurement.
+#
 # One log file per run (KV-LOSS-FINDINGS R1).
 mkdir -p logs
 LOGFILE="logs/gateway-rocm-$(date -u +%Y%m%dT%H%M%SZ).log"
@@ -22,4 +28,5 @@ MAISERVER_LOG=info \
 cargo run --release -p gw-server -- \
   --api-key $MAI_SERVER_APIKEY \
   --log-request-info \
+  --memfree-reserve-gib 6 \
   --rocm 2>&1 | tee -a "$LOGFILE"

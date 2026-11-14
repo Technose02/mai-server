@@ -753,6 +753,19 @@ hold 52 files that differ *only* in `request-defaults`, which is precisely what 
 Folding them would cut the catalogue to ~46 files with the same 104 names. Not done here because it
 changes file ownership/notification per alias and deserves its own verified pass.
 
+**D67 (2026-11-14) — `memory-gib` is the MemAvailable a start *consumes*, not the footprint it holds.**
+The fully-resident 104 GiB agent (`…-ud-q4-k-xl-cq8-262k`) was shipped declaring 116 GiB — the measured
+*non-reclaimable* result — and with the default 8 GiB reserve that demanded 124 GiB, which no realistic
+state of this box provides: it was refused at `MemAvailable` 118.6 ("short by 5.4 GiB") and would have
+been refused after a reboot too. The guard compares against `MemAvailable`, so the number it needs is
+what the *start consumes*: measured 119.7 before / 9.0 after = **110.7 GiB**, because `mlock`'s read
+reuses the file's own reclaimable cache instead of allocating all of it. Declared 111 now, and
+`run_rocm.sh` passes `--memfree-reserve-gib 6` (117 GiB needed): verified through the gateway —
+`needs 111 GiB + 6 GiB reserve; MemAvailable 118.5 - ok`, chat 200 in 66 s, **18.12 t/s** (18.65/17.58),
+prefill 176, ~9 GiB available afterwards, 0 device errors. Same correction applies to every declaration
+in D66's pass: they are available-side numbers, which is why they are all comfortably below the held
+footprints.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
