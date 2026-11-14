@@ -26,6 +26,21 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
+0. **The 262144 window at ~15 t/s exists — on ROCm's `cpu-moe` path (D63, 2026-11-14).** Measured at
+   **ctx 262144 with `q8_0` KV** (the operator's requirement), Verdict per arm, 0 device errors in all:
+   Vulkan cpu-moe 8 GiB cache = 9.06 t/s (25.7 GiB); Vulkan 16/32/48 GiB cache = **fails** (`failed to
+   allocate Vulkan0 buffer` — TTM wants physically free pages, the expert page cache holds them);
+   **ROCm cpu-moe 16 GiB = 14.68 t/s, prefill 72.7, 32.6 GiB**; 32 GiB = 15.32 t/s, prefill 49.5, 48.1 GiB;
+   48 GiB = 13.24 t/s, prefill 12.8, 65.2 GiB. Shipped agent
+   `qwen3.8-flash-next-thinking-ud-q4-k-xl-cpu-moe-262k` (16 GiB cache, `memory-gib: 34`), verified through
+   the gateway with `--rocm` (`/chat/` 200, real completion, argv `--ctx-size 262144 --moe-cache-mib 16384`,
+   34.7 GiB resident). **The backend is process-level**, so `--rocm` applies to everything — and the default
+   27B (`mlock`) measured **19.73 t/s** there (vs ~18.2 Vulkan), load 14 s, prefill 131, 0 errors, so the
+   switch is not a regression. The trade of this profile is prefill (72.7 vs 196 on the full-GPU config) —
+   that is the MoE cache's known cost (§4.3), not a bug. Vulkan stays best for the 22 t/s full-GPU config
+   (which needs an empty box) and for mlock at 65536.
+
+
 0. **Max ctx and alias safety (D62, 2026-11-14).** The shipped 104 GiB agent is `ctx-size: 65536`;
    **an alias can only shrink it** — `LoadedAgent::ctx_for()` clamps to the configured maximum, verified
    live by requesting `…-cq8-262144`: the running process had `--ctx-size 65536`, `/chat/` 200, 0 device

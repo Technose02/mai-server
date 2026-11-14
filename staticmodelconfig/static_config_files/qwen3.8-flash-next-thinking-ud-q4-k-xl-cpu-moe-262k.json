@@ -1,0 +1,46 @@
+{
+  "agent": "qwen3.8-flash-next-thinking-ud-q4-k-xl-cpu-moe-262k",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf"
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "load-mode": "mmap",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "cache-ram": 2048,
+    "cpu-moe": true,
+    "moe-cache-mib": 16384,
+    "tensor-overrides": [
+      "per_layer_token_embd=CPU"
+    ],
+    "memory-gib": 34
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 20,
+    "top-p": 0.95,
+    "min-p": 0.0,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0
+  },
+  "capabilities": [
+    "completion",
+    "multimodal"
+  ],
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "qwen3.8-flash-next-no-thinking-ud-q4-k-xl-cpu-moe-262k",
+      "request-defaults": {
+        "temperature": 0.7,
+        "top-k": 20,
+        "top-p": 0.8,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 1.5
+      }
+    }
+  ]
+}

@@ -655,6 +655,31 @@ is refused.** Two invariants, because they are the two ways back to an unstable 
 RAM that this box does not have while 6.7 GiB of swap (crash residue, 2026-11-13/14) is still held. 262144
 is a cold-box configuration: ~119 GiB resident, i.e. the `mmap` variant behind `ALLOW_LARGE_MMAP=1`.
 
+**D63 (2026-11-14) — the `cpu-moe` path is re-opened on ROCm: that is how you get the 262144 window at
+~15 t/s.** D52 dropped ROCm because `MODE=gpu` (`mmap`, experts on the GPU) spins at context init; it
+never said the *streaming* path was bad, and it is the only one that fits a 262144 window on a live
+desktop. Measured on this box, 2026-11-14, Q4_K_XL, **ctx 262144, `q8_0` KV**, `cpu-moe`, `-lm mmap`,
+`-ot per_layer_token_embd=CPU`, all arms with **0** `amdgpu_vm_validate`/`ErrorDeviceLost` lines:
+
+| backend | MoE cache | decode (t/s) | prefill | resident |
+|---|---|---|---|---|
+| Vulkan | 8192 | 9.06 (9.01/9.11) | 36.0 | 25.7 GiB |
+| Vulkan | 16384 … 49152 | **fails**: `failed to allocate Vulkan0 buffer` (TTM needs physically free pages; the expert page cache holds them) | — | — |
+| **ROCm** | **16384** | **14.68** (15.78/13.57) | **72.7** | **32.6 GiB** |
+| ROCm | 32768 | 15.32 (14.44/16.20) | 49.5 | 48.1 GiB |
+| ROCm | 49152 | 13.24 (10.99/15.49) | 12.8 | 65.2 GiB |
+
+So the window is *free* in this mode (KV is 12.75 GiB of a ~34 GiB footprint) and the decode/prefill trade
+is the MoE cache size: 16 GiB is the operating point (14.7 t/s, 72.7 prefill, 32.6 GiB); 32 GiB buys
++0.6 t/s of decode and costs a third of the prefill. Shipped as
+`qwen3.8-flash-next-thinking-ud-q4-k-xl-cpu-moe-262k` (16 GiB cache, `memory-gib: 34`), verified through
+the gateway with `--rocm`: `/chat/` 200, guard `34 + 8 ≤ 118`, real completion, spawned argv
+`--ctx-size 262144 --load-mode mmap --moe-cache-mib 16384`, 34.7 GiB resident, 0 device errors.
+Consequence for the backend switch: it is **process-level**, so `--rocm` applies to every agent — and the
+default 27B (`mlock`) measured **19.73 t/s** on ROCm (vs ~18.2 on Vulkan), load 14 s, prefill 131, 0
+errors, so the switch is not a regression anywhere. D52 is amended accordingly: Vulkan stays the
+full-GPU backend, ROCm owns the `cpu-moe`/large-window profile.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
