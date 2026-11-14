@@ -981,9 +981,21 @@ async fn main() {
         // env (or built-in defaults) first, CLI flags below win; see `KvCacheConfig` for what
         // phase 2.1 does with it (parse + report only)
         let mut kv_cache = KvCacheConfig::default();
-        // memory guard headroom (see `RunOptions::memfree_reserve_gib`): 24 GiB covers a desktop
-        // session plus the embeddings backend; 8 GiB was measured too small (device lost, 2026-11-13)
-        let mut memfree_reserve_gib: u32 = 24;
+        // memory guard headroom (see `RunOptions::memfree_reserve_gib`).
+        //
+        // History, because the number looks arbitrary: the guard shipped with **8**, and on 2026-11-13
+        // 06:35 a start passed at 115 GiB MemFree with that 8 GiB reserve and the Vulkan device was lost
+        // during the 76 GiB upload (`amdgpu_vm_validate() failed` / `vk::Queue::submit:
+        // ErrorDeviceLost`) — a hard freeze. `7e3afc8` then set 24 GiB (desktop + `bge-m3`) so that
+        // "88 GiB mmap agent + live desktop" could not pass at all; that is what made the big agents
+        // cold-box-only (88 + 24 = 112 > any live-desktop MemFree).
+        //
+        // **Operator directive 2026-11-14: 24 -> 8** (D57), to be able to switch to the 104 GiB
+        // Flash-Next agent without rebooting. Read the consequence: 88 + 8 = 96 GiB, i.e. it passes on
+        // the measured best live-desktop state (106.2 GiB), which is *below* the 115 GiB at which the
+        // same shape froze. The guard no longer protects that case; the log says so, once, at WARN
+        // (`llamacpp/mod.rs`) — and the safe desktop path remains the `-lowram` (cpu-moe) profile.
+        let mut memfree_reserve_gib: u32 = 8;
 
         while let Some(a) = args.next() {
             if port.is_none() && (a == "--port" || a == "-p") {

@@ -528,6 +528,22 @@ route) and `/{profile}/api/v1/chat/completions` both go through it, and no other
 backend's completion endpoint. `reasoning`/`reasoning_budget` stay in both, because llama.cpp accepts
 them only as process flags. Net: **equal key ⇔ equal argv (modulo `--alias`/`--api-key`)**.
 
+**D57 (2026-11-14, operator directive) — the guard's reserve goes back to 8 GiB.** The operator asked
+for it after a `/model qwen3.8-flash-next-…-cq8-small` switch was refused at `MemFree` 83.4 GiB (88 + 24 =
+112 needed). The number's history, stated plainly so nobody re-derives it: the guard shipped with 8, and on
+2026-11-13 06:35 an 88 GiB `mmap` agent **passed at 115 GiB `MemFree` with that 8 GiB reserve** and lost
+the Vulkan device during its 76 GiB upload (freeze, reboot); `7e3afc8` raised the reserve to 24 to make
+that shape impossible, which is what made the big agents cold-box-only. So 24 was a policy gate, not a
+headroom estimate — the operator's reading is fair, and the directive is now: **8**.
+Consequence, measured: `88 + 8 = 96` GiB, so the 88 GiB agent starts from a live-desktop `MemFree` of
+106.2 GiB (the maximum this box produces after `./dropfile` on the shards) — **below the 115 GiB at which
+the same shape froze**. The guard therefore no longer protects that case, and a `WARN` on the ok-path says
+so once per spawn (`DESKTOP_RESERVE_GIB = 24` survives only as that warn threshold). Recorded, not
+endorsed: the physical hazard is the `mmap` **userptr** path, which no reserve value can fix (incident #4
+froze on a 22 GiB model with the whole box free); `mlock` removes it and `cpu-moe` avoids the upload
+altogether. Anything that must be safe on a live desktop is still `mlock` (≤60 GiB), `cpu-moe`, or a cold
+boot.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

@@ -14,7 +14,7 @@ use tokio::{
     process::Command,
     spawn,
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 mod llamacppconfig;
 pub use llamacppconfig::{
@@ -153,6 +153,18 @@ impl RunBackendProcess for LlamaCppBackend {
                     "memory guard: '{}' needs {need_gib} GiB + {} GiB reserve; {gate} {headroom:.1} GiB - ok",
                     process_config.args_handle.alias, self.memfree_reserve_gib
                 );
+                // A cold-box agent (>1/3 of RAM) that only passes because the reserve is small is
+                // exactly the shape that lost the device on 2026-11-13: it passed at 115 GiB MemFree
+                // with an 8 GiB reserve and the 76 GiB upload killed the session. Say it once, so a
+                // later freeze has its explanation in this log instead of in a post-mortem.
+                if gate == "MemFree" && self.memfree_reserve_gib < DESKTOP_RESERVE_GIB {
+                    warn!(
+                        "memory guard: '{}' declares {need_gib} GiB (> 1/3 of RAM) and passes only with a {} GiB reserve, which is below the {} GiB measured safe for a desktop + embeddings session. An mmap upload this size loses the Vulkan device when the loader competes with the page cache (measured: device lost at 115 GiB MemFree with an 8 GiB reserve, 2026-11-13). A `load-mode: mlock` agent cannot lose validation; a cpu-moe (`-lowram`) agent does not upload the experts at all.",
+                        process_config.args_handle.alias,
+                        self.memfree_reserve_gib,
+                        DESKTOP_RESERVE_GIB
+                    );
+                }
             }
         }
         if let (Some(available_gib), Some(free_gib)) = (mem_available_gib(), mem_free_gib()) {
@@ -228,6 +240,12 @@ impl RunBackendProcess for LlamaCppBackend {
 /// memory (GTT) is carved out of *physically free* pages, and the amdgpu allocator does not reclaim
 /// the model's page cache to satisfy it. Measured on this box: a 32 GiB device allocation failed
 /// while `MemAvailable` reported 105 GB and only 6.8 GB were actually free.
+/// The reserve a **>1/3-of-RAM** agent was measured to need: a desktop session plus the embeddings
+/// backend. 24 was set by `7e3afc8` after the 2026-11-13 06:35 freeze (an 88 GiB `mmap` agent passed
+/// at 115 GiB MemFree with an 8 GiB reserve and lost the device during its upload). It is no longer the
+/// default — the operator lowered it to 8 (D57) — so it survives only as the warn threshold above.
+const DESKTOP_RESERVE_GIB: u32 = 24;
+
 fn gate_for(need_gib: u32, mem_total_gib: f64) -> &'static str {
     if need_gib as f64 > mem_total_gib / 3.0 { "MemFree" } else { "MemAvailable" }
 }

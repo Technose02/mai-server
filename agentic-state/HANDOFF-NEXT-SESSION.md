@@ -26,13 +26,15 @@ nothing left running, ports 8443/11440-11443 free.
 
 ## 1. What is open, in order
 
-0. **The 88 GiB Flash-Next agent is *reboot-only* — measured 2026-11-14, after an operator `/model
+0. **The guard's reserve is now 8 GiB (D57, operator directive 2026-11-14) — so the 88 GiB agent is no longer *refused*, only *unprotected*.** History, for whoever wonders where 24 came from: the guard shipped with 8, the 2026-11-13 06:35 freeze happened **with that 8 GiB reserve at 115 GiB MemFree**, and 24 (`7e3afc8`) made the shape impossible. With 8 the arithmetic is `88 + 8 = 96`, and the measured best live-desktop `MemFree` is 106.2 (after `./dropfile` on the shards) → it **starts with 10 GiB margin**, i.e. below the level that froze. A `WARN` on the guard's ok-path now says that once per spawn. The running gateway must be **restarted** to pick the new default up. Two operationally important follow-ons: the guard's own advice ("drop the page cache") is not something the gateway can do, so after any `mmap`/`cpu-moe` run `MemFree` is ~12 GiB until a human runs `./dropfile` — a big-agent switch fails until then; and there is still no local reply for a sole-message `/model X` (P5.4/D50 unimplemented).
+0b. **The 88 GiB Flash-Next agent measured *reboot-only* — 2026-11-14, before D57, after an operator `/model
    qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
    on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the
    model's own 86.6 GiB of page cache, is **106.2 GiB** → 5.8 GiB short. No flag/ctx suffix closes it
    (weights alone 77 GiB; the `-small` suffix changes the request ctx, not the declared footprint).
    While a desktop is in use, use `qwen3.8-flash-next-thinking-ud-q4-k-xl-lowram-cq8` — verified on the
-   same busy box: 37 s load, **9.25 t/s** decode / 28.5 t/s prefill. Two rough edges seen in that log and
+   same busy box: 37 s load, **9.25 t/s** decode / 28.5 t/s prefill (the operator is running that agent
+   as `…-lowram-cq8-max` at the time of writing). Two rough edges seen in that log and
    **not fixed** (they need decisions): a guard refusal is reported as `died, restarting (1/4)` ×4 before
    the request fails (the number is static — one attempt is enough, and the guard's own line should reach
    the client), and a sole-message `/model X` still forwards an empty prompt instead of getting a local
