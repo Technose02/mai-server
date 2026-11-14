@@ -671,7 +671,17 @@ desktop. Measured on this box, 2026-11-14, Q4_K_XL, **ctx 262144, `q8_0` KV**, `
 
 So the window is *free* in this mode (KV is 12.75 GiB of a ~34 GiB footprint) and the decode/prefill trade
 is the MoE cache size: 16 GiB is the operating point (14.7 t/s, 72.7 prefill, 32.6 GiB); 32 GiB buys
-+0.6 t/s of decode and costs a third of the prefill. Shipped as
++0.6 t/s of decode and costs a third of the prefill.
+
+**Read those GiB correctly, and say it this way (correction, 2026-11-14, operator report "~120 GB"):**
+they are the **unreclaimable** part (`124.9 − MemAvailable`), *not* the RAM the machine gives up. Measured
+on the shipped 16 GiB-cache agent with a realistic 5.4k-token prompt: `MemFree` 10.5, **`Cached` 81.7**,
+`MemAvailable` 91.5, process `VmRSS` **71.5 → 76.6** GiB, decode 14.00 → 12.43 t/s. The expert bytes sit in
+the page cache and are **mapped into the process**, so `ps` and desktop monitors report ~115 GB used. That is
+the design of `cpu-moe` (the CPU reads the file) and it is not the dangerous class — clean file pages,
+reclaimed on demand, 0 device errors — but **the box is effectively full while the model runs**, and no
+configuration of this 104 GiB model decodes above ~9 t/s with much less: the ~72 GiB of experts must be in
+RAM (device or cache) or every token hits the disk (`decode = E / active_GiB`, KB §3). Shipped as
 `qwen3.8-flash-next-thinking-ud-q4-k-xl-cpu-moe-262k` (16 GiB cache, `memory-gib: 34`), verified through
 the gateway with `--rocm`: `/chat/` 200, guard `34 + 8 ≤ 118`, real completion, spawned argv
 `--ctx-size 262144 --load-mode mmap --moe-cache-mib 16384`, 34.7 GiB resident, 0 device errors.
