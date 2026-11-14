@@ -315,6 +315,27 @@ mod memory_guard_tests {
         assert_eq!(shortfall(60.0, 82, 24), Some(46.0));
         assert_eq!(shortfall(0.0, 28, 24), Some(52.0));
     }
+
+    /// D57 (operator directive 2026-11-14): the shipped reserve went back to 8 GiB, so the 88 GiB
+    /// agent passes from the best `MemFree` a **live desktop** produces — 106.2 GiB, measured on
+    /// 2026-11-14 after `./dropfile` reclaimed the model's own page cache — with ~10 GiB of margin,
+    /// and is still refused at the 83.4 GiB the operator actually saw. The `115.2 / 24` rows above
+    /// are why 24 existed: at 8 GiB the same shape passed at 115 GiB and lost the device (`7e3afc8`).
+    #[test]
+    fn the_smaller_reserve_lets_a_cold_box_agent_pass_on_a_desktop() {
+        assert_eq!(shortfall(106.2, 88, 8), None, "starts, ~10 GiB margin");
+        assert_eq!(
+            shortfall(115.2, 88, 8),
+            None,
+            "the value at the 06:35 freeze"
+        );
+        assert!(shortfall(83.4, 88, 8).is_some(), "what the operator saw");
+        let refused_by_24 = shortfall(106.2, 88, 24).expect("the old default still refuses it");
+        assert!(
+            (refused_by_24 - 5.8).abs() < 1e-6,
+            "24 GiB is short by 5.8 GiB at 106.2, got {refused_by_24}"
+        );
+    }
 }
 
 #[cfg(test)]
