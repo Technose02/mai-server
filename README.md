@@ -217,15 +217,24 @@ that cannot be resolved is answered with `503`.
 ## Running
 
 ```bash
-# production-ish: TLS, domain certificate, Vulkan backend, keys from .env
-./run_vulkan.sh          # or ./run_rocm.sh
+# DESKTOP DEFAULT since D64 — ROCm, reserve 6 GiB, lazy embeddings
+./run_rocm.sh            # 27B 19.7 t/s, cpu-moe 262144 14.7 t/s, everything mlock
 
-# local: plain HTTP on 11434, no TLS
-./run_local_vulkan.sh    # or ./run_local_rocm.sh
+# full-GPU profile + the legacy `mmap` agents (cold box: 21-22 t/s, needs an empty machine)
+./run_vulkan.sh          # note: `mmap` + GPU experts is refused there above 60 GiB unless
+                         #       ALLOW_LARGE_MMAP=1 — that shape lost the device three times
 
 # direct
-cargo run --release -p gw-server -- --api-key <key> --vulkan
+cargo run --release -p gw-server -- --api-key <key> --rocm
 ```
+
+**Why two launchers.** The accelerator is a startup flag, so it applies to every agent in the process.
+ROCm owns the desktop profiles (`mlock`, `cpu-moe`) and is measurably faster there (27B 19.73 vs ~18.2
+t/s); Vulkan owns the full-GPU profile, which reaches 21.5-22.4 t/s but only from an essentially empty
+box, and it is the only backend that can run the remaining `mmap` agents. The ROCm launcher passes
+`--memfree-reserve-gib 6` — the fully-resident 104 GiB agent (`…-cq8-262k`, 18 t/s at ctx 262144)
+consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
+See `../LLAMA_STRIX_HALO_KB.md` §12.2 for every measured number.
 
 The `run_*.sh` scripts write one log file per run to `logs/gateway-<timestamp>.log` (last 5 kept)
 and set `LLAMA_SERVER_SLOTS_DEBUG=1` / `LLAMA_SERVER_SLOTS_N_DIFF=40`, so every KV prefix mismatch
@@ -240,7 +249,9 @@ to that build.
 `--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
-`--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since D65**) ·
+`--memfree-reserve-gib <N>` (guard headroom above an agent's declared footprint, default 8; 6 in
+`run_rocm.sh`) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
+D65** — it loads on the first embeddings request and is stopped again when an LLM request arrives) ·
 `--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
@@ -278,13 +289,32 @@ because every variable that used to be set there was a no-op or harmful (see the
 
 ## Operational behaviour worth knowing
 
+* **The memory guard is fail-closed and it decides by configuration first** (D58-D67):
+  * an agent declares `runtime.memory-gib` = **the `MemAvailable` its start consumes** (not the footprint
+    it ends up holding — for a fully resident model those differ by ~5 GiB, D67);
+  * the start is refused with a `503` when `memory-gib + reserve > MemAvailable`; `MemFree` is reported
+    but never used as the gate (it is dominated by reclaimable cache on this box and refused three
+    correct starts, D59);
+  * before the check, for agents over ⅓ of RAM, the gateway **drops that model's page cache**
+    (`posix_fadvise DONTNEED`, whole shard set + projector; D58);
+  * **`load-mode: mmap` with the experts on the GPU is refused** — above 60 GiB on Vulkan (device loss,
+    D60) and at any size on ROCm (it spins at ctx init, D64); `ALLOW_LARGE_MMAP=1` is the cold-box
+    override; `mlock` and `cpu-moe` are the safe modes;
+  * a **fully resident** agent may not declare less than its GGUF shard-set size (D62).
+* **Embeddings are a lazy, evicted tenant** (D65): no embeddings backend at boot, lazy load on the first
+  `/api/v1/embeddings`, and **every LLM activation stops it before the guard runs** — so an embeddings
+  backend is never resident while a prompt is processed. A deliberate stop never restarts it. Cost: ~0.5 s
+  reload per embeddings request that follows a chat turn.
+* **A ctx alias can only shrink the window** (D62): `…-max`, `…-min`, `…-<digits>` are clamped to the
+  agent's configured `ctx-size`, so no alias can ask for a context the configuration does not allow.
 * **One language model at a time.** Asking for another agent or model stops the current
   process and starts the next. Two concurrent requests for different models cannot both win;
   the later one wins and the earlier one waits for its turn.
 * **No load timeout.** A 93.7 GB model may need minutes. While waiting, the gateway logs
   `waiting for languagemodel backend '…' for 40s (state: Starting)` every 10 s. It gives up only
   when the name cannot be resolved or the backend died four times in a row for the same target.
-* **Measured on this machine** (ROCm, 262144 ctx):
+* **Measured on this machine** (2026-11, ROCm, 262144 ctx — *before* the D56-D67 pass; current numbers
+  in `../LLAMA_STRIX_HALO_KB.md` §12.2):
   * `swift15` IQ3_S: load 3–8 s, decode **18.7 t/s at temp 1.0, 22.2 t/s at temp 0.0**;
   * `flash-next` IQ4_XS (93.7 GB): load ~60 s, decode ≈ 21 t/s, GTT ≈ 67 GiB;
   * switching `swift15 → flash-next`, including the answer: 74 s.

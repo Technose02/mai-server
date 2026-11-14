@@ -1350,3 +1350,36 @@ behaviour.
   server would" — see `docs/PLAN.md` §3.1 and `docs/kv-cache-profiles.md` §21.)*
 * `ensure_any` not overriding a starting backend.
 * No wall-clock timeout on model loading.
+
+---
+
+## 31. What the 2026-11-14 serving pass did **not** verify (read before trusting a number)
+
+Everything here is a known gap, not a suspicion. The measured side is in `../LLAMA_STRIX_HALO_KB.md`
+§12.2 and `docs/PLAN.md` D56–D67.
+
+1. **Only four agents were exercised on ROCm after the backend switch** (27B, swift15, kolibri,
+   `cpu-moe-262k`). The other ~85 `mlock` agents use the same code path and the same device-buffer
+   mechanism, but they were not loaded. Verify the ones in daily use before assuming.
+2. **The catalogue's footprints are *derived*, not measured, for everything except four anchors**
+   (104 GiB MoE, 27B, and three gemma models). The derivation is validated to ~6 % against llama.cpp's
+   own `KV self size` lines, and D62's floor check catches an *under*-declaration for fully resident
+   agents — but an over-declaration only shows up as an unnecessary refusal.
+3. **gemma4 footprints come from three loads** (12b 17.0 GiB, 26b-A4B 25.9, 31b 55.7 at ctx 262144/q8_0).
+   Its GGUF header is unreadable for some quants (`gguf-py` returns 0 tensors) and its hybrid attention
+   makes the shape-based KV over-count ~4×. Other gemma variants are scaled from those anchors, not
+   measured individually.
+4. **The 104 GiB agent at ctx 262144 has two speed numbers**: 16.06 t/s (one arm) and 18.12 t/s (the
+   verified one). Same config; the difference is box state. Treat ±1.5 t/s as the noise floor for
+   `cpu-moe`/`mlock` on a live desktop.
+5. **`--memfree-reserve-gib 6` was chosen to make one agent fit**; it lowers the guard's desktop headroom
+   for *every* agent in that process. Nobody has measured what a 6 GiB reserve does to a heavy desktop
+   (browser + IDE + a 116 GiB model) over hours — only that a single request run is stable.
+6. **The embeddings eviction (D65) is verified for one warm path** (one embeddings request, then one chat
+   request). A RAG loop that interleaves them pays a ~0.5 s reload per turn; that cost is estimated, not
+   measured under load.
+7. **`mmap+mlock` is not a working middle ground on this build** (`VmLck` 0.6 GiB: the pin never takes),
+   and `dio` cannot keep the lazy table lazy (119 GiB). Both are documented as dead ends, not tested
+   further.
+8. **Nothing here was validated by an external reviewer.** The session's own numbers are the evidence;
+   the review protocol the project normally uses (a deep review per phase) did not run for D56–D67.

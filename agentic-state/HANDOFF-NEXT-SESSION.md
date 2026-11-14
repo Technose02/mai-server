@@ -1,171 +1,263 @@
-# HANDOFF — state at the end of the 2026-11-13 (evening, second) session
+# HANDOVER — read this before touching `mai-server`
 
-Read this first, then the knowledge document (`LLAMA_STRIX_HALO_KB.md`, in the parent directory) — this
-file is *state*, that one is *knowledge*. Nothing here supersedes the KB; where they disagree, the KB's
-measurements win and this file should be corrected.
+Written 2026-11-14 at the end of a long session that started as "run the 104 GiB model faster" and ended
+up changing the memory guard, the load modes, the backend policy, the embeddings lifecycle and all 98
+agent configs. Everything below is measured on this box unless it says "estimated".
 
-## 0. What this session did (all committed)
+**Read in this order:** §0 (what you are holding) → §1 (what changed and why) → §2 (the rules, as code)
+→ §3 (the shipped configurations) → §4 (what to review) → §5 (the merge) → §6 (open work) → §7 (traps)
+→ §8 (verify in two minutes). The knowledge behind it is in `../LLAMA_STRIX_HALO_KB.md`
+(§3 the decode law, §12.2 every measured configuration, §20 the incident log).
 
-| area | state |
+---
+
+## 0. What you are holding
+
+| | |
 |---|---|
-| **P3.4** | **done** — `--cache-ram` is an **on/off switch, not a graded knob**: ≥ 2048 restores the whole previous prompt (345 of 349 tokens, 1.1 % re-prefilled), `0` restores nothing (100 %). 8192/4096/2048 indistinguishable → keep 4096 machine-wide, 2048 for the big agent. `--no-cache-idle-slots` does **nothing** with `--parallel 1` (S>1 flag → parked with `slots.count`). `--cache-reuse` is **dead on every shipped agent twice over** (multimodal, and a non-shiftable memory), logged at `W`. Details: `agentic-state/P3.4-CACHE-RAM-FINDINGS.md` |
-| **workspace was red at session start** | **fixed** — `staticmodelconfig::…::legacy_and_nested_forms_serve_identically` failed deterministically at HEAD (the handoff's own 139+13+37+13 recipe hides it: it names four suites and the failure is in a fifth). Cause: P1.5's serde defaults (`jinja`, `flash-attn`, `batch`, `ubatch`, `cache-reuse`) existed only on the nested `RuntimeParams`, so a legacy flat file and an equivalent nested file produced **different `RuntimeParams`** → different `group_key` and different argv. Fix: the legacy reader (`modelconfiguration.rs`) now borrows the same `pub(crate)` default functions |
-| **`kv_state_tests` flake** | **root-caused and fixed** — `temp_model_file()`'s `if !exists() { write }` on a path every test shares: siblings truncated the same file while another test's manifest check read `len`+`mtime`. Reproduced **4/6** parallel runs, **0/10** after making it a locked once-per-process creation. No more `--test-threads=1` requirement |
-| **group-key canonicity (the OPEN C6 line)** | **closed (D56)** — the key is now the canonical form of the argv: `cache_ram: null` ≡ `4096` and `fit: null`+`ngl` ≡ `--fit off` hash equal; and the seven sampling flags (`--temp --top-k --top-p --min-p --repeat-penalty --presence-penalty --seed`) are **removed from the spawn line** (per-request by design, injected at the single `apply_request_defaults` call site which every completion route goes through). Net: **equal key ⇔ equal argv** (modulo `--alias`/`--api-key`) |
-| **the three reverted operator files** | **re-applied against the code, not guessed** — `docs/preview-v2/host-policy.json` (`mlock`, 2048/512, `reserve-gib` 24, `cache-ram-mib` 4096), `docs/preview-v2/agents/{coder,research}.json` (`spec-type` a **string** — the array form never deserialised; the `kv` block is not a schema field and is now a `_kv_comment`; shard `-00004`; no invented `memory-gib`), `docs/kv-persistence-and-agents.md` (same corrections + why `load-mode` is `mlock`). What the lost text actually said is unknown — `docs/preview-v2/README.md` says exactly that and lists what was re-applied and why |
-| **P3.5** | **recommend retiring** (recorded in PLAN, not executed): the backend matrix is D52, and cross-backend restore is forbidden by `allow-cross-backend: false` **by design** — testing it cannot change a decision |
+| branch | **`branch-for-research-only`**, tip **`db8345b`**, 36 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
+| tests | `cargo test --release --workspace -- --test-threads=1` → **141 + 13 + 37 + 22 (+1 ignored) + 13**, all green |
+| binary | `target/release/gw-server`, built from this tree |
+| configs | 98 files → 46 distinct process identities → 104 names (unchanged) / 579 ids (`571 + 8` for one agent added this session) |
+| backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
+| box state | nothing running; `MemAvailable` ~119 GiB; **8 GiB of swap still held from the crash residue** (a `swapoff/swapon` or reboot returns it) |
 
-**Verification actually run this session** (all after the changes): `cargo test --release --workspace --
---test-threads=1` → **139 + 13 + 37 + 14 (+1 ignored) + 13** green, and `gw-server --lib` **10/10**
-green in *parallel*; gateway on spare ports (`--no-https --port 18443`, backends 11450/11451) →
-`GET /chat/` **200** (⚠ **only with `--compressed`** — a plain `curl` gets **415**; that is a
-pre-existing header quirk, not a failure), `POST /api/v1/chat/completions` → a real completion from
-`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`; spawned argv grep: `--temp` **0 occurrences** (D56 took effect),
-`--cache-ram 4096` present; `journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate` → **0**;
-nothing left running, ports 8443/11440-11443 free.
+Nothing of the operator's work is uncommitted except `Cargo.lock` (the `libc` dependency added for the
+page-cache drop) — commit it with your first commit if it is still dirty.
 
-## 1. What is open, in order
+---
 
-0a. **Embeddings are a lazy, evicted tenant now (D65, 2026-11-14).** No embeddings backend at boot
-   (`--eager-embeddings` restores the old behaviour; `--no-default-embedding-startup` is accepted and is
-   now the default), lazy load on the first `/api/v1/embeddings` request, and **every LLM activation stops
-   it before the memory guard reads meminfo** — the order matters, otherwise the freed ~3 GiB never reaches
-   the number the guard checks. The stop is deliberate (`stop_llamacpp_process`), so nothing restarts it;
-   only an embeddings request does. Verified live on ROCm: boot 11451 closed → embeddings 200/port up →
-   chat 200/port down + `stopping the embeddings backend before the LLM request` → `died, restarting` = 0.
-   Cost: ~0.5 s per embeddings request that follows a chat turn. Tests:
+## 1. What changed, and why (one row per decision)
+
+The full text of each is in `docs/PLAN.md` §2 (D56–D67). The reason each exists is a measurement:
+
+| id | change | the measurement that forced it |
+|---|---|---|
+| **D56** | `group_key()` is the canonical form of the argv: `cache_ram`/`fit` canonicalised, the seven sampling flags **removed from the spawn line** (they are per-request and the gateway injects them at the one `apply_request_defaults` site) | two configs with identical argv sat in different groups; the seven flags were baked into the first spawner's process while the key ignored them |
+| **D57** | guard reserve 24 → **8 GiB** (operator directive) | 24 refused a correct start; history: the 06:35 freeze happened *with* 8 GiB, and 24 was chosen afterwards to make that shape impossible |
+| **D58** | the gateway **drops the target model's page cache** (`posix_fadvise DONTNEED`, whole shard set + mmproj + draft) right before the guard reads meminfo, only for agents over ⅓ of RAM, only after the previous backend is stopped | `MemFree` 36.2 GiB next to `MemAvailable` 118.5: 80.9 GiB of the box's own GGUF cache made a correct start look impossible. `llama_serve.sh` always did this as preflight; the gateway never inherited it |
+| **D59** | every agent is **gated on `MemAvailable`**; the `MemFree` tier is gone as a gate (being over ⅓ RAM now only decides "drop the cache first" + "warn") | three correct starts refused in one night (36.2, 83.4, 94.9 GiB free), the last **by 1.1 GiB** while 24 GiB was reclaimable; and the `MemFree` tier never predicted the failure it proxied (device lost at 115 GiB free) |
+| **D60** | Vulkan: `load-mode: mmap` **without `cpu-moe`** above 60 GiB is **refused** (`ALLOW_LARGE_MMAP=1` is the cold-box override) | the shape that signed the desktop out three times |
+| **D61** | first answer to "run it on a desktop": `mlock` at ctx 65536 → 21.8 t/s, 110 GiB | 21.87/21.68/21.82 t/s measured; the 65536 cut was later shown unnecessary (see D63/D67) |
+| **D62** | (a) **aliases can only shrink** the window (`ctx_for()` clamps to the configured `ctx-size`); (b) a **fully resident** agent declaring **less than its GGUF shard-set size** is refused | the hole that let this session ship `memory-gib: 82` under a 104 GiB model |
+| **D63** | **ROCm `cpu-moe` is the 262144-window path**: 16 GiB cache → 14.68 t/s / 32.6 GiB; 32 GiB → 15.32; 48 GiB → 13.24 (Vulkan cannot do it: `failed to allocate Vulkan0 buffer` above an 8 GiB cache) | measured four-arm table, KB §12.2 |
+| **D64** | **ROCm is the desktop default**; the shape ROCm *hangs* on (`mmap` + GPU experts) is refused with a message naming `mlock`/`cpu-moe`/`run_vulkan.sh` | ROCm 27B (`mlock`) 19.73 t/s vs ~18.2 Vulkan; swift15 20.89; kolibri 29.67 |
+| **D65** | **embeddings are a lazy, evicted tenant**: no embeddings backend at boot (`--eager-embeddings` restores the old behaviour), lazy load on the first `/api/v1/embeddings`, and **every LLM activation stops them before the memory guard runs** | the operator's requirement; verified live (port closed → open → closed, `died, restarting` = 0) |
+| **D66** | **all 98 configs re-derived from the model files** (`audit_agent_configs.py` + `apply_agent_configs.py`): 96 `mlock`, 2 `cpu-moe`, **zero `mmap` + GPU-experts**; no name or id lost | KV from tensor shapes (validated against llama.cpp's own log lines), not from `block_count` |
+| **D67** | **`memory-gib` is the `MemAvailable` a start *consumes***, not the footprint it holds: 111 not 116 for the 104 GiB agent; `run_rocm.sh` passes `--memfree-reserve-gib 6` | the agent declaring 116 could **never** start (124 needed, even a fresh boot gives ~121); measured consumption 110.7 (119.7 → 9.0) |
+
+Also in this session, unrelated to serving: **D56 fixed a deterministically failing test** that the
+previous handoff's "green" recipe had missed (`staticmodelconfig`'s legacy/nested equivalence — the
+legacy reader did not apply P1.5's serde defaults, so a legacy file and an equivalent nested file
+produced different `group_key`s), and the **pre-existing `kv_state_tests` parallel flake** was root-caused
+and fixed (`temp_model_file()` created a path every test shares with a check-then-write; siblings
+truncated it under another test's manifest check — 4/6 parallel runs red before, 0/10 after).
+
+---
+
+## 2. The rules as they are now implemented
+
+### 2.1 Memory guard (`inference-backends/src/llamacpp/mod.rs`, `run_backend_process`)
+
+Order matters and is load-bearing — each step was added to fix an observed failure:
+
+1. **port bind check** (a bound port means an orphan; say so instead of a mystery exit 1);
+2. **D64** `rocm_hang_shape(cmd, load_mode, cpu_moe)` → refuse when the backend is ROCm and the agent is
+   `mmap` without `cpu-moe` (it spins at ctx init);
+3. **D60** `mmap` without `cpu-moe` above 60 GiB → refuse unless `ALLOW_LARGE_MMAP=1` (Vulkan device loss);
+   below that size: warn only;
+4. **D62** `footprint_below_weights(...)` → for `mlock`/`none` agents, a declaration below the GGUF
+   shard-set size is refused (the weights cannot be streamed in those modes);
+5. **D58** drop the target's model page cache (only for agents over ⅓ of RAM);
+6. **D59** gate: `memory_gib + reserve ≤ MemAvailable` (reserve from `--memfree-reserve-gib`, default 8;
+   `run_rocm.sh` passes 6 so the 104 GiB agent fits).
+
+`memory_gib` semantics (D67): **the `MemAvailable` the start consumes**. Measured anchors: 104 GiB MoE
+`mlock` 262144 = 111 (holds 115.9); 27B = 30; `cpu-moe` 16 GiB cache = 34; `cpu-moe` 8 GiB = 25.
+
+### 2.2 Load modes — which shape is allowed where
+
+| mode | weights live in | safe on a live desktop? | use for |
+|---|---|---|---|
+| `mlock` | anonymous memory / `Vulkan0` device buffer | **yes** (measured repeatedly) | anything that fits resident (≤ ~114 GiB) |
+| `cpu-moe` (+`mmap`) | experts read by the CPU from the page cache | **yes** (no userptr bulk) | MoE too big to pin; the 262144 window |
+| `mmap` (GPU experts) | `CPU_Mapped` userptr pages | **no** — device loss (Vulkan) / hang (ROCm) | nothing except a genuine cold box with `ALLOW_LARGE_MMAP=1` |
+| `dio` | direct I/O, no page cache | yes, but lazy dies → +33 GiB resident | not shipped |
+| `mmap+mlock` | mmap + pin | looks like the middle ground, **is not** | `VmLck` 0.6 GiB measured: the pin never takes on this build |
+
+### 2.3 Backend policy
+
+- **ROCm (`./run_rocm.sh`) = desktop default.** Verified: 27B `mlock` 19.73 t/s (17.45 through the
+  gateway), swift15 20.89, kolibri 29.67, `cpu-moe` 262144 14.68–15.32.
+- **Vulkan (`./run_vulkan.sh`) = full-GPU profile and the `mmap` agents.** Vulkan reaches 21.5–22.4 t/s
+  for the 104 GiB model but only from an essentially empty box, and 22 t/s at ctx 65536 with `mlock`.
+- The switch is **process-wide** (`--rocm` / `--vulkan`), so an agent's config cannot choose it. Both
+  launchers exist for that reason; `run_rocm.sh` carries `--memfree-reserve-gib 6`.
+
+### 2.4 Embeddings (D65)
+
+Lazy by default; the first `/api/v1/embeddings` starts `bge-m3`; **every LLM activation stops it first**
+(`stop_embeddings_for_llm()`, called at the top of `ensure_requested_languagemodel_is_served`, before the
+activation lock so the memory is free when the guard reads meminfo); a deliberate stop never restarts it.
+Cost: ~0.5 s reload per embeddings request that follows a chat turn.
+
+### 2.5 Catalogue tooling (project root, parent repo)
+
+- `audit_agent_configs.py` — header-only audit (no model load, cached): weights per shard set, projector,
+  **KV from tensor shapes** (`blk.N.attn_k/v` width = `shape[1]`; only layers that own a cache count —
+  `block_count` over-estimates hybrid archs 4–8×), compute = `max(3, 7 % of weights)`.
+- `apply_agent_configs.py` — applies the rules and rewrites **only `runtime`**. `MEASURED` table protects
+  hand-measured agents from being recomputed. Reads the operator's original ctx from `/tmp/cfg_before`
+  so a re-run can *raise* a window it lowered. **Re-run it after any model file is added/updated.**
+- Both validated against llama.cpp's own log lines: `qwen4exp` 262144/q8_0 = 3.19 GiB (log 3264 MiB),
+  `qwen35` 27B = 9.03 (log 8704); gemma4 from three real loads (17.0 / 25.9 / 55.7 GiB) because its
+  header is unreadable for some quants and its hybrid attention defeats the shape-based KV.
+
+---
+
+## 3. The shipped configurations for the 104 GiB model (all measured)
+
+| agent | mode | ctx | t/s | resident | needs `MemAvailable` |
+|---|---|---|---|---|---|
+| `…-ud-q4-k-xl-cq8-262k` | `mlock` | 262144 | **18.12** (18.65/17.58) | 115.9 GiB held, 111 consumed | 117 (reserve 6) |
+| `…-ud-q4-k-xl-cq8` | `mlock` | 65536 | **21.82** | 110 GiB | ~121 (reserve 8) |
+| `…-ud-q4-k-xl-cpu-moe-262k` | `cpu-moe` 16 GiB cache | 262144 | **14.68** | 34 GiB + ~82 GiB cache | ~42 |
+| `…-ud-q4-k-xl-lowram-cq8` | `cpu-moe` 8 GiB cache | 262144 | **9.06** | 25 GiB + cache | ~33 |
+| 27B default (`…-27b-thinking-ud-q4-k-xl-cq8`) | `mlock` + MTP | 262144 | 19.73 (17.45 via gateway) | 30 GiB | ~38 |
+
+Prefill, from the same runs: 236.8 (mlock 262k), 176 (mlock 65536), 72.7 (`cpu-moe` 16 GiB), 49.5 (32 GiB),
+211 (27B). **The `cpu-moe` cache is a decode/prefill trade**: bigger cache = faster decode, much slower
+prefill, more RAM.
+
+**Read the GiB correctly** (this cost an operator round-trip): `cpu-moe`'s "34 GiB" is *unreclaimable
+memory*; the expert bytes sit in the **page cache** (~82 GiB, reclaimable) and are mapped into the
+process, so `ps`/desktop monitors report ~115 GB used. Total occupancy of this model is ~115 GiB in every
+fast configuration — the difference is only device-vs-cache.
+
+---
+
+## 4. What you must review (in this order)
+
+1. **The guard rewrite** (`inference-backends/src/llamacpp/mod.rs`, ~120 lines around the spawn): four
+   refusals stacked (D64, D60, D62, page-cache drop) plus the `MemAvailable` gate. Check the ordering
+   still matches §2.1 and that each refusal returns via `ProcessFinished(None)`.
+2. **`memory-gib` semantics changed** (D67): every declaration in the catalogue is now an
+   *available-consumed* number, not a footprint. If you tighten or loosen the reserve, re-verify the two
+   biggest agents (`…-cq8-262k` 111, `kolibri-1-q8` 108) — `run_rocm.sh`'s `--memfree-reserve-gib 6` is
+   what makes the first one start.
+3. **The catalogue diff** (`git diff 341a8c5..HEAD -- staticmodelconfig/`): 98 files, only `runtime`
+   fields. Confirm no name/alias/request-default/capability changed (they did not) and that
+   `qwen3.8-flash-next-thinking-ud-q4-k-xl-cpu-moe-262k` kept `moe-cache-mib: 16384` (it is hand-measured).
+4. **The two new refusal paths are behaviour changes**: `mmap` + GPU experts now fails fast on both
+   backends. If any workflow depended on it (a cold-box batch run), it needs `ALLOW_LARGE_MMAP=1` **and**
+   the Vulkan launcher.
+5. **`docs/unreviewed-areas.md` §31** (written for you): what is *not* verified.
+6. **The tests added**: `equivalent_spawns_are_one_group`, `per_request_fields_do_not_reach_the_process_argv`,
+   `a_large_mmap_agent_without_cpu_moe_needs_an_explicit_opt_in`,
+   `a_fully_resident_agent_must_declare_its_weights`, `the_resident_floor_sums_the_whole_shard_set`,
+   `the_rocm_hang_shape_is_refused_only_on_rocm`,
    `an_llm_activation_stops_the_embeddings_backend_and_never_restarts_it`,
    `an_embeddings_request_still_starts_the_backend_lazily`.
 
+---
 
-0b. **ROCm is now the recommended desktop default (D64, 2026-11-14).** `./run_rocm.sh`; `run_vulkan.sh` stays
-   for the full-GPU 22 t/s profile and the `mmap` agents. Verified on ROCm **through the gateway**, 0 kernel
-   device errors: 27B default 17.45 t/s / prefill 211 (19.73 standalone), swift15 20.89 / 186.5, kolibri-1-q8
-   29.67 / 338.7 (77.4 GiB pinned, converted from `mmap` to `mlock` this session with `memory-gib: 88`), the
-   104 GiB `cpu-moe-262k` agent 14.68 / 72.7. The shape ROCm cannot do — `mmap` + GPU experts, which **hangs**
-   at ctx init — is refused in `run_backend_process` (`rocm_hang_shape`, keyed on the binary path) with a
-   message naming `mlock`/`cpu-moe`/`run_vulkan.sh`; `gpt-oss-120b-f16` exercised it: 503, refusal logged, no
-   spin. Left on `mmap` on purpose: `qwen3.8-flash-next-*iq4-xs*` (87.2 GiB) and `gpt-oss-120b-f16` (60.9 GiB)
-   — cold-box models that now refuse cleanly on ROCm. **Not yet verified on ROCm:** the remaining ~85 `mlock`
-   agents (same code path as the four above; verify the ones you use).
-
-
-0. **The 262144 window at ~15 t/s exists — on ROCm's `cpu-moe` path (D63, 2026-11-14).** Measured at
-   **ctx 262144 with `q8_0` KV** (the operator's requirement), Verdict per arm, 0 device errors in all:
-   Vulkan cpu-moe 8 GiB cache = 9.06 t/s (25.7 GiB); Vulkan 16/32/48 GiB cache = **fails** (`failed to
-   allocate Vulkan0 buffer` — TTM wants physically free pages, the expert page cache holds them);
-   **ROCm cpu-moe 16 GiB = 14.68 t/s, prefill 72.7, 32.6 GiB**; 32 GiB = 15.32 t/s, prefill 49.5, 48.1 GiB;
-   48 GiB = 13.24 t/s, prefill 12.8, 65.2 GiB. Shipped agent
-   `qwen3.8-flash-next-thinking-ud-q4-k-xl-cpu-moe-262k` (16 GiB cache, `memory-gib: 34`), verified through
-   the gateway with `--rocm` (`/chat/` 200, real completion, argv `--ctx-size 262144 --moe-cache-mib 16384`,
-   34.7 GiB **unreclaimable**). **Say "unreclaimable", not "RAM used":** with a realistic 5.4k-token prompt
-   the same agent reports `Cached` 81.7 GiB, `MemAvailable` 91.5, process `VmRSS` 76.6 GiB and decode
-   14.00 → 12.43 t/s, i.e. **~115 GB of the 125 GB box is occupied** (the experts live in the page cache and
-   are mapped into the process). That is `cpu-moe`'s design, it is reclaimable, and it is not the crash
-   class — but there is no fast configuration of this model that uses much less (KB §3: decode is weight
-   traffic; the 72 GiB of experts must be in RAM or on disk at single-digit t/s). **The backend is process-level**, so `--rocm` applies to everything — and the default
-   27B (`mlock`) measured **19.73 t/s** there (vs ~18.2 Vulkan), load 14 s, prefill 131, 0 errors, so the
-   switch is not a regression. The trade of this profile is prefill (72.7 vs 196 on the full-GPU config) —
-   that is the MoE cache's known cost (§4.3), not a bug. Vulkan stays best for the 22 t/s full-GPU config
-   (which needs an empty box) and for mlock at 65536.
-
-
-0. **Max ctx and alias safety (D62, 2026-11-14).** The shipped 104 GiB agent is `ctx-size: 65536`;
-   **an alias can only shrink it** — `LoadedAgent::ctx_for()` clamps to the configured maximum, verified
-   live by requesting `…-cq8-262144`: the running process had `--ctx-size 65536`, `/chat/` 200, 0 device
-   errors. Aliases cannot touch `load-mode`/`memory-gib`/`cpu-moe`, so the crash shape (#2/#4/#6) is
-   unreachable through them by construction. New: a **fully resident** agent (`mlock`/`none`, not
-   `cpu-moe`) whose `memory-gib` is below the GGUF shard-set size is refused — that is the hole that let
-   `memory-gib: 82` sit under a 104 GiB model. Arithmetic ceiling for this box today: resident ≈ 108.8 GiB
-   baseline + 51 KiB/token, guard needs `resident + 8 ≤ MemAvailable 120.6` → **~76k tokens**; 262144
-   needs ~119 GiB and is cold-box-only (mmap variant + ALLOW_LARGE_MMAP=1). Freeing the 6.7 GiB of swap
-   (crash residue) is the cheapest way to raise that ceiling.
-
-
-0. **DONE: the 104 GiB agent runs at 21.8 t/s on the live desktop — `load-mode: mlock`, ctx 65536 (D61).**
-   Four arms measured on the real model (all `-ngl 99`, `-ot per_layer_token_embd=CPU`, q8_0 KV, 0 device
-   errors): `mmap` 262144 = 21.5-22.3 t/s but **only from an empty box** (MemFree ~120; the same shape froze
-   the session at MemFree 95 and 115); `mmap+mlock` = 22.4 t/s but `VmLck` 0.6 GiB — the pin never took, so it
-   is mmap with extra steps; `dio` = 22.1 t/s with **Cached 0.0** but lazy dies without mmap → 119 GiB
-   resident; **`mlock` + ctx 65536 = 21.7-21.9 t/s, 110 GiB resident, loads from a *full* box (MemAvailable
-   88.5 with 68 GiB of it cache) and has no userptr mapping at all.** Shipped as
-   `static_config_files/qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8.json` → `ctx-size: 65536`,
-   `load-mode: mlock`, `memory-gib: 110`; verified through the gateway (`/chat/` 200, guard
-   `110 + 8 ≤ 119.2`, a real completion). The trade-off is explicit: 65536 ctx instead of 262144, because
-   under `mlock` the lazy `ple` table is resident — 262144 needs ~119 GiB and is a cold-box configuration,
-   reachable only with `ALLOW_LARGE_MMAP=1` on the mmap variant (D60 refuses that shape by default, and
-   that refusal is what stands between the desktop and a fourth sign-out). Lessons recorded: a guard keyed
-   on memory keeps being surprised (D60 keys it on the configuration); "warm" and "cold" are not about
-   uptime; and `mmap+mlock` is not a working middle ground on this build.
-   Still open: a guard refusal retries 4× then fails generically (the number is static; one attempt, and
-   the guard's line should reach the client), and a sole-message `/model X` gets no local reply (P5.4/D50).
-0b. **The 88 GiB Flash-Next agent measured *reboot-only* — 2026-11-14, before D57, after an operator `/model
-   qwen3.8-flash-next-thinking-ud-q4-k-xl-cq8-small` was refused.** The guard needs `88 + 24 = 112` GiB
-   on the `MemFree` tier; the best a **live desktop** produces, with `./dropfile` having reclaimed the
-   model's own 86.6 GiB of page cache, is **106.2 GiB** → 5.8 GiB short. No flag/ctx suffix closes it
-   (weights alone 77 GiB; the `-small` suffix changes the request ctx, not the declared footprint).
-   While a desktop is in use, use `qwen3.8-flash-next-thinking-ud-q4-k-xl-lowram-cq8` — verified on the
-   same busy box: 37 s load, **9.25 t/s** decode / 28.5 t/s prefill (the operator is running that agent
-   as `…-lowram-cq8-max` at the time of writing). Two rough edges seen in that log and
-   **not fixed** (they need decisions): a guard refusal is reported as `died, restarting (1/4)` ×4 before
-   the request fails (the number is static — one attempt is enough, and the guard's own line should reach
-   the client), and a sole-message `/model X` still forwards an empty prompt instead of getting a local
-   reply (**P5.4/D50 is unimplemented**).
-
-1. **P3.3's deferred arm** — `ngram-simple` on the **104 GiB Q4_K_XL** agent. Still blocked: it is
-   `mmap`-only and needs **≥ 112 GiB `MemFree`** (a cold box). This session's `MemFree` was 17–54 GiB
-   with the desktop live, so it was not run — no number, no claim. Prediction stands: prose ~21 t/s
-   unchanged, structured 45–60 t/s. It is still the biggest remaining decode lever.
-2. **R5 / PLAN §8-5** — real blob size per agent with SWA checkpoints. Not measurable on the 27B
-   (`n_swa == 0`). Recipe now written down: `--slot-save-path DIR` + `POST /slots/0?action=save`,
-   `ls -l`, then the same with `--ctx-checkpoints 0`, on a kolibri-class agent.
-3. **Stream-key isolation registry** — still OPEN, still **needs an operator decision before code**
-   (AGENTS.md §5). The question to ask is now precise: *is the isolation key the slot, the profile, or
-   the `X-Conversation-Id`?* Every shape changes a client-visible contract (D40/D44/D45).
-4. **P6.1** (SD pool borrow) — parked by the operator, fixes a live data-loss bug, waits on D40.
-5. **`slots.count` / S>1** — parked. Analysis: `agentic-state/SLOTS_VS_PROFILES.md`. P3.4 adds one fact
-   for it: `--cache-idle-slots` only becomes meaningful once S>1 exists.
-6. Operator-only leftovers: `/` had ~43 GB free and `/var/log/syslog` was still un-truncated
-   (`sudo truncate -s 0 /var/log/syslog`) — check `df` before any build.
-
-## 2. Traps that cost hours today (do not re-learn)
-
-* **`Cache` is not a leak, and `MemFree` is not the whole story — but the guard's big-agent tier needs it to be honest.** Any `mmap`/`cpu-moe` run leaves the GGUF in the page cache (80.9 GiB of 124.9 measured), so `MemAvailable` 118.5 with `MemFree` 36.2 is the *normal* state and a big-agent start used to be refused by its own cache. The gateway drops the target's cache itself since D58; `./dropfile` remains the manual tool, and it must never run while an `mmap` model is live (§7.10).
-* **A "green" test claim can be a subset.** The previous handoff's recipe (`… → 139+13+37+13 green`)
-  named four suites; the workspace has six and one of them was red at HEAD. Run
-  `cargo test --release --workspace -- --test-threads=1` and read **every** `test result:` line.
-* **`--load-mode mmap` is a correctness hazard on Vulkan**, not a preference: `CPU_Mapped` **userptr**
-  file pages cannot be kept validated under desktop memory pressure → `amdgpu_vm_validate() failed` /
-  `vk::Queue::submit: ErrorDeviceLost` → **freeze, session lost** (twice). `mlock` = a `Vulkan0`
-  **device** buffer: same speed, stable. Diagnostic: `grep 'model buffer size' <log>`.
-* **`--cache-reuse` is not the prefix-saving mechanism** — it is disabled with any projector and on a
-  non-shiftable memory (KB §12.3c). Do not attribute a skipped prefill to it; check `predict_per_second`'s
-  `cache_n` and the `cache_reuse … will be disabled` line.
-* **Do not price anything with `MemFree` in a multi-arm run.** It drifted 17 → 54 GiB at constant
-  settings (KB §12.3c). Only a pair read in both orders says anything.
-* **Size a model by its whole shard set** (shard 1 is ~10 MB), **never default to a >½-RAM model**, and
-  the memory guard is two-tier (`MemAvailable` ≤ ⅓ RAM, `MemFree` above, reserve 24 GiB).
-* **`agentic-state/` is gitignored by design** — `git add -f` for anything there that must be versioned.
-* **The operator's editor has these files open**; a write can be lost to its next save. Assert your
-  anchor, then grep your change back (a *missed anchor* looks exactly like a lost write).
-* **Shells here are `dash`, not `bash`**: `source .env` fails silently and leaves `$MAI_SERVER_APIKEY`
-  empty, which looks like "the gateway will not start". Use `bash -c 'set -a; . ./.env; set +a; …'`.
-* **Start a long run under `nohup … &` and poll the log**; a `ctx_execute` call that waits in the
-  foreground is killed at its timeout and takes the run with it.
-
-## 3. How to verify the current state in two minutes
+## 5. The merge (it is a fast-forward)
 
 ```bash
-cd <mai-server checkout>
-cargo test --release --workspace -- --test-threads=1     # 139 + 13 + 37 + 14(+1 ign) + 13, ALL green
-cargo test --release -p gw-server --lib                  # parallel, must also be green (flake is fixed)
-bash -c 'set -a; . ./.env; set +a
-  LLAMACPP_LLM_PORT=11450 LLAMACPP_EMBEDDINGS_PORT=11451 ./target/release/gw-server \
-    --no-https --port 18443 --vulkan --api-key "$MAI_SERVER_APIKEY" &'   # spare ports only
-curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18443/chat/   # 200 (415 without --compressed)
-curl -s -H "Authorization: Bearer $MAI_SERVER_APIKEY" -H 'Content-Type: application/json' \
-     -d '{"messages":[{"role":"user","content":"say ok"}],"max_tokens":8}' \
-     http://127.0.0.1:18443/api/v1/chat/completions        # chat route = /api/v1/…, NOT /v1/… (404 by design)
-journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate                          # must be 0
-grep 'model buffer size' logs/<newest llama log>          # expect Vulkan0 ..., not CPU_Mapped
+cd mai-server-vibe
+git status                                   # expect: only Cargo.lock dirty → commit it first
+cargo test --release --workspace -- --test-threads=1     # 141+13+37+22(+1)+13
+git checkout chat-model-tracking
+git merge --ff-only branch-for-research-only  # chat-model-tracking is an ancestor: no conflicts
+git log --oneline -3                          # tip must be db8345b (+ your commits)
 ```
+
+There is **no conflict to resolve**: `chat-model-tracking` contains `8fd6e54` ("added/fixed some static
+model configs"), which is already inside this branch, and those files were re-derived in D66 on top of it.
+`chat-model-tracking` exists only locally (not on `origin`).
+
+Then continue the project's own progression (P5 is complete — see `docs/PLAN.md` and `AGENTS.md` §5):
+the next planned items are P5.4 (`/model` with no argument answers locally — **not implemented**; a
+command-only `/model X` currently still forwards an empty prompt), P6.1 (SD pool borrow; parked on D40),
+and the parked `slots.count` / S>1 (analysis in `agentic-state/SLOTS_VS_PROFILES.md`).
+
+---
+
+## 6. Open work, in priority order
+
+1. **A guard refusal retries 4× then fails generically** (`died, restarting (1/4)` … then a 503). The
+   number is static, so 3 of those attempts are noise, and the guard's precise line never reaches the
+   client. Same class as the embeddings fix: a deliberate refusal is not a crash stop.
+2. **`/model X` as a sole message gets no local reply** (P5.4/D50 unimplemented) — the operator sees an
+   empty prompt forwarded and, on failure, nothing.
+3. **Stale page cache across models**: `cpu-moe`/`mmap` runs leave their GGUF pages behind (measured: 78
+   GiB reclaimed by one `./dropfile`). D58 drops only the *target* model's pages. A sweep over the whole
+   catalogue before a big start is ~10 lines and was offered but not built.
+4. **P3.3's deferred arm** — `ngram-simple` on the 104 GiB agent, needs a cold box (≥112 GiB
+   `MemFree`). Prediction: prose unchanged ~21 t/s, structured 45–60.
+5. **R5 / PLAN §8-5** — real blob size per agent with SWA checkpoints (`kolibri` is the subject;
+   `--slot-save-path` + `POST /slots/0?action=save`, then `--ctx-checkpoints 0`).
+6. **Stream-key isolation registry** — still needs an operator decision (slot vs profile vs
+   `X-Conversation-Id`) before code.
+7. **Alias folding (D66 proposal)** — 98 files collapse to 46 identities; 52 files differ only in
+   `request-defaults` and should become aliases. Not executed.
+8. **Swap residue** — 8 GiB held from the 2026-11-13/14 crashes; `swapoff -a && swapon -a` or a reboot.
+
+---
+
+## 7. Traps that cost sessions (do not re-learn)
+
+1. **`mmap` + GPU experts is not a preference, it is a fault.** Three desktop sign-outs. Vulkan: device
+   lost. ROCm: spins at ctx init. `mlock` and `cpu-moe` are the only desktop-safe modes, and they are now
+   the only ones the gateway will start.
+2. **A warning is not a gate.** The session's worst regression came from replacing a hard stop with a
+   `WARN`; the sign-out happened with the warning printed on every line. If a shape is dangerous, refuse it.
+3. **`MemFree`, `MemAvailable`, `Cached` and `RSS` are four different numbers.** `MemFree`+`Cached` looked
+   "full" while 24 GiB was reclaimable; a `cpu-moe` process shows 77 GiB RSS of *mapped file pages*. Gate
+   on `MemAvailable`, price with measurements, and never quote "RAM used" without saying which number.
+4. **KV is not `block_count` × heads.** Only layers with `blk.N.attn_k/v` own a cache (`qwen4exp` 12 of
+   48; `qwen35` 16–17 of 65). Guessing here made 262144 look impossible and cost the operator a window cut.
+5. **The silence of `mlock` failures**: `mmap+mlock` reported `VmLck` 0.6 GiB — the pin never took. Always
+   check `VmLck`/`Unevictable` before believing a mode is doing what its name says.
+6. **The guard must be evaluated after the stop and before the spawn.** Stopping a backend later frees
+   memory too late to matter (embeddings D65, page cache D58).
+7. **Shells here are `dash`**: `source .env` fails silently and leaves `$MAI_SERVER_APIKEY` empty, which
+   looks like "the gateway will not start". Use `bash -c 'set -a; . ./.env; set +a; …'`.
+8. **Long runs must be detached** (`setsid nohup … &`) and polled — a foreground run is killed at the
+   tool timeout, and a watchdog that scans `journalctl --since -5min` counts *stale* device errors from a
+   previous crash (that "test" fired at second 0 and proved nothing). Anchor the journal baseline on the
+   start epoch.
+9. **`agentic-state/` is gitignored** — `git add -f` for anything there that must travel with the repo.
+10. **Archive nothing on taste.** Every config in the catalogue fits at least one honest state; the
+    numbers (not opinions) decide, and they are all in `audit_agent_configs.py`.
+
+---
+
+## 8. Verify the state in two minutes
+
+```bash
+cd mai-server-vibe
+cargo test --release --workspace -- --test-threads=1   # 141+13+37+22(+1)+13, ALL lines green
+cargo test --release -p gw-server --lib                # parallel is green too (flake fixed)
+./run_rocm.sh &                                        # ROCm, reserve 6, lazy embeddings
+curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8443/chat/     # 200
+journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate                            # 0
+# what is actually loaded (one line, always true):
+pgrep -a llama-server | grep -- --alias
+```
+
+To reproduce the flagship numbers, ask for the agent through the chat route (`/model …-cq8-262k`) and
+watch the log for `needs 111 GiB + 6 GiB reserve; MemAvailable … - ok`; expect ~18 t/s and `MemAvailable`
+~9 GiB while it runs.
+
+## 9. Where the evidence is
+
+| what | where |
+|---|---|
+| every measured configuration | **`../LLAMA_STRIX_HALO_KB.md` §12.2** |
+| the incident log (§20, 6 entries) + 7 lessons | KB §20 |
+| decode law / active bytes / E per access pattern | KB §3 |
+| the four-arm tables (mmap / mmap+mlock / dio / mlock), cpu-moe cache matrix | `archive/evidence/*.csv`, `plan §2` D61/D63/D67 |
+| the failed arms and why | KB §4.6, PLAN D60/D63/D64 |
+| the catalogue run | `audit_agent_configs.py`, `apply_agent_configs.py` (project root) |
+| this session's per-step log | `agentic-state/SESSION-LOG.md` (last row), PLAN D56–D67 |

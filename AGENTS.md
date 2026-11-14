@@ -42,7 +42,13 @@ live one **terminates that live backend**. So a probe never uses the ports anoth
 --llamacpp-embeddings-port 11998`). Free RAM does not make this safe; it is an identity problem.
 
 **B. Headroom — the ladder below.** Add up what the new process will load (its model, its KV cache)
-and compare with `available`.
+and compare with `available`. **The gateway does this itself now** (D59): every agent declares
+`runtime.memory-gib` = the `MemAvailable` its start consumes, the guard refuses with a `503` when
+`memory-gib + --memfree-reserve-gib` does not fit, and it drops the target model's page cache first
+(D58). Two shapes are refused outright, because they cost three desktop sign-outs: **`load-mode: mmap`
+with the experts on the GPU** — above 60 GiB on Vulkan (D60), at any size on ROCm where it hangs at ctx
+init (D64); `ALLOW_LARGE_MMAP=1` is the deliberate cold-box override. `mlock` and `cpu-moe` are the only
+desktop-safe modes.
 
 Sizes to plan with on this machine: flash-next IQ4_XS 93.7 GB weights / ~110 GiB GPU-side, `swift15`
 ~10 GB, `bge-m3` 1.2 GB, `sd-cli` + krea-2 measured **fatal at 17 GiB available**.
@@ -251,54 +257,21 @@ unless the step is about loading a model on purpose.
 
 ## 5. Current open decisions
 
-* **P5 is COMPLETE (2026-11-13)** — the chat route and the tracked chat model (operator decisions D43-D50 in
-  `docs/PLAN.md` §2, 2026-11-09; design amendment `docs/kv-cache-profiles.md` §21; implementation plan
-  `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`). **What is open now is not in this list**: read
-  `agentic-state/HANDOFF-NEXT-SESSION.md` §1 — P3.3's cold-box arm (needs ≥ 112 GiB `MemFree`), R5/§8-5
-  (SWA blob size, needs a kolibri window), the stream-key registry (**needs one operator decision:
-  slot, profile or `X-Conversation-Id`?**), P6.1 (needs D40) and the parked `slots.count`. P3 is closed:
-  P3.1-P3.4 measured, **P3.5 recommended for retirement** (D52 decides the backend matrix, and
-  `allow-cross-backend: false` exists to forbid the restore P3.5 would test). The bare host is the **chat route** (`/chat`,
-  `/api/v1/…`), `/slot-n/api/v1/…` are the **API routes**; `default` stops being a URL segment (plain
-  `404`, no redirect) and `/{profile}/chat…` disappears; the chat's model is **tracked server-side**
-  (`KvSlotState.chat_model_alias`) so the running process stops being the thing that selects a model
-  (D44/D45 — the bug was `get_running_languagemodel_alias()` as the model-less fallback, which also
-  picked the agent's request defaults and the `(profile, config key)` of the dirty flag: see
-  `unreviewed-areas.md` §27a); `v1` is the only defined API version and an undefined one 404s **by
-  absence** (D46); the admin API is withdrawn (D47); `/stop` becomes a chat-route-only "go idle"
-  (D48). **The routing half has landed** (P5.1a + **P5.1b**, 2026-11-12): `Profile::is_routable()` is
-  `index > 0`, so `default` has no URL and `/default/…` is a bare `404`; the explicit `/api/v2` route is
-  deleted (404 by absence, through the logging root `fallback`); `/{profile}/chat…` and its three handlers
-  are gone; the three 404 classes each log their own line and the client still sees a bare 404 with
-  nothing echoed. D49: `/chat` → `/chat/` is `307` — axum's `Redirect::permanent` is **308**, cacheable
-  (the `/{profile}/chat` half of that went away with the route in P5.1b).
-  **P5.0 ran and passed** (2026-11-11, `unreviewed-areas.md` §28): a model-switch save/restore **across
-  a restart** works — the blob written before the stop was restored into a reloaded process and the
-  next prompt re-prefilled **24 of 710 tokens** (96.6 % of the prefix skipped). The phase's "pay a
-  switch instead of losing a prefix" premise is therefore verified, and P5.2 may be built.
-  **P5.2a (the service half) landed 2026-11-13:** `KvSlotState.chat_model_alias`, the three port
-  methods (`ensure_chat_model_is_served` / `ensure_api_model_is_served` / `current_chat_model`), the
-  `chat_lock` that makes resolve→activate→record atomic, and validation-on-read (an alias that no
-  longer resolves is dropped with a warning instead of pinning every model-less chat request to 503).
-  Four service tests pin it (chat records, model-less follows the tracked alias, an API route never
-  re-targets the chat, a failed activation records nothing).
-  **P5.2b (the router half) landed 2026-11-13:** `ChatRoute::{Chat, Api(profile)}`, the chat/API split,
-  the `payload["model"]` rewrite with the served alias, `/stop` restricted to the chat route, `/model`
-  never scanned on API routes, `get_running_languagemodel_alias()` off the request path, and
-  `chat_ui_document_for` using `current_chat_model()`. Six integration tests pin the contract
-  (an API route never re-targets the chat; the bare `/api/v1/…` is a chat route; the chat route
-  ignores `payload["model"]`; a model-less API request uses the tracked alias and keeps its profile;
-  an unknown model on an API route is a 503 without touching the tracked alias; `/model` in user text
-  on an API route neither switches nor rewrites). **P5.3 then landed the same day** — `AgentAlias`
-  (name, or name + `request-defaults`) resolves to the agent's configuration, is listed in `/v1/models`,
-  and is merged field by field: configs went 102 files → 97 with all 102 names and 571 ids preserved.
-  **P5.1b also changed a fact to keep in mind:** `--kv-cache-profiles N` counts *table
-  entries* and entry 0 is not a URL, so `3` routes `slot-1` and `slot-2` only.
-  **P6 (SD pool borrow, D51)** is decided and independent: P6.1 (the pre-stop save + honest KV state +
-  stop the embeddings backend + take the D40 lock) fixes a live data-loss bug and does not wait for P5.2
-  — but it needs one operator decision first, because the D40 guard cannot span the render
-  (`process_prompt` returns `Sse::new(stream)`; §29b/§29d).
-* **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
+* **P5 is COMPLETE and so is P3; the project's next phase is P5.4.** The 2026-11-14 session closed the
+  serving/memory layer instead of a planned phase: **D56-D67** in `docs/PLAN.md` §2 — the memory guard
+  (`MemAvailable` only; `memory-gib` is the MemAvailable a start *consumes*), the load-mode policy
+  (`mlock` wherever it fits, `cpu-moe` for the 104 GiB 262144 window, `mmap`+GPU-experts refused),
+  **ROCm as the desktop backend** (`./run_rocm.sh`; Vulkan keeps the full-GPU profile), lazy+evicted
+  embeddings (D65), the page-cache preflight (D58), and a re-derivation of all 98 agent configs from their
+  GGUF headers (D66: 96 `mlock`, 2 `cpu-moe`, no `mmap`+GPU-experts left). **The working guide for whoever
+  continues is `agentic-state/HANDOFF-NEXT-SESSION.md`** — read it before this file's §5 history.
+  **What is actually next:** P5.4 (`/model` with no argument answers locally — decided as D50, **not
+  implemented**; a command-only `/model X` still forwards an empty prompt), P6.1 (SD pool borrow, parked on
+  the D40 decision), then the parked `slots.count`/S>1 (`agentic-state/SLOTS_VS_PROFILES.md`). Open
+  engineering items are listed in the handoff §6 (a guard refusal still retries 4×, stale page cache
+  across models, P3.3's cold-box arm, R5 blob size, the stream-key registry decision, the alias-fold
+  proposal).
+* **Node is 24.22.2 since 2026-11-09*** **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them
   changed the plan (`unreviewed-areas.md` §27c/§27d, `PLAN.md` D49).

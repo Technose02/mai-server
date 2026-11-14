@@ -1,16 +1,24 @@
 # PLAN — llama.cpp integration rework
 
 Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measurements) ·
-`docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files).
+`docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files) ·
+`../LLAMA_STRIX_HALO_KB.md` (the machine: decode law, load modes, every measured configuration).
 
-Branch: `continue-with-local-flash-next`. **Status: the KV-cache-profiles plan is complete**
-(phases 1-3 live and live-verified, phase 4 closed 2026-11-05); the deep review of the 3.6
-fix ran 2026-11-05 — **no defect** (`docs/unreviewed-areas.md` §26).
+Branch: `branch-for-research-only` (tip `db8345b`), 36 commits ahead of `chat-model-tracking`, which is an
+ancestor → the merge is a fast-forward. **Status: P0-P5 are complete** (KV profiles, agents/aliases, the
+chat-route contract, the tracked chat model), **P3 is closed** (P3.1-P3.4 measured, P3.5 recommended for
+retirement), and the 2026-11-14 session added the serving/memory layer: **D56-D67** — the guard
+(`MemAvailable` only, `memory-gib` = the MemAvailable a start consumes), the load-mode policy (`mlock`
+everywhere it fits, `cpu-moe` for the 104 GiB window, `mmap`+GPU-experts refused), **ROCm as the desktop
+backend**, lazy+evicted embeddings, the page-cache preflight, and a full re-derivation of all 98 agent
+configs from their GGUF headers.
 
-**Open phase: P5 — the chat route and the tracked chat model** (decided by the operator
-2026-11-09, D43-D50; no code changed yet). Plan:
-`agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`; design amendment:
-`docs/kv-cache-profiles.md` §21; contract changes marked **P5** in §3.1 below.
+**Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the working guide (what changed and why,
+what to review, how to merge, what is open, and the traps).
+
+**Next phase: P5.4** (`/model` with no argument answers locally; a command-only `/model X` still forwards
+an empty prompt — decided as D50, not implemented), then P6.1 (SD pool borrow, parked on the D40
+decision), then the parked `slots.count` / S>1 (`agentic-state/SLOTS_VS_PROFILES.md`).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
