@@ -1509,3 +1509,31 @@ the live re-run of `…-cq8-262k` succeeded through a transient refusal.
 sentences and contain GiB numbers and agent names — no paths, no keys — but they are shown to any client
 holding the API key; treat them as operator-facing text, not as a security boundary. (c) Only the
 language-model and embeddings `ensure_*` paths were exercised; the SD borrow (P6.1) does not exist yet.
+
+## 35. P6.1/P6.2 — the SD borrow, as measured (2026-11-14)
+
+D51 is code + live-proven (PLAN §2 carries the numbers). Two renders, one conversation, no device
+errors. What is still **not** verified, and what a next session should not assume:
+
+1. **A dropped SSE body** (§29e, P6.3): the `PoolBorrow` is released when the response body ends *or is
+   dropped*, so a client that disconnects mid-render frees the pool — while `sd-cli` may still be running
+   (§29b: the child is driven by the body). In probe 1 `sd-cli` was still alive at the instant the stream
+   ended; in probe 2 both children were gone by teardown. Whether a *dropped* body kills the child was
+   not measured — do not claim either way. If it does not, a chat request can load a model next to a live
+   `sd-cli` (§29d) and the borrow is "usually" enough, not "always".
+2. **The `min_tokens` gate is the reason nothing was lost in the test**: the probe needed a ≥2048-token
+   context to make the save happen. A short conversation (under the gate) is *not* saved and dies with the
+   stop — that is the operator's decision (D51 item 7), not a defect, but it is the first thing an operator
+   notices ("my short context vanished").
+3. **Only `zimageturbo` was exercised** (12 GiB + 7.5 GiB text encoder + VAE, text encoder on CPU, 512×512,
+   8 steps). `krea2turbo` is the one measured fatal at 17 GiB available (AGENTS §1: never probe it on a
+   busy box); the other configs were not run after the borrow landed.
+4. **Serialization is verified for two concurrent HTTP requests on one gateway**, not for two gateways
+   sharing ports (that is the AGENTS §1 rule-A hazard, unchanged) and not for a client that retries while
+   its first render is still streaming.
+5. **`abort_all()` in `/stop` is ordered but not exercised mid-render** — it is the right order (abort,
+   then save, then stop) by construction, and `abort_all` was verified to kill and await a child in U4/§27d,
+   but no test drives `/stop` while a render streams.
+6. The SD route is mounted in the integration harness now (`chat_ui_integration` merges the real SD router),
+   so the *plumbing* is covered by tests; the render itself is a real `sd-cli` and therefore only in these
+   probes.

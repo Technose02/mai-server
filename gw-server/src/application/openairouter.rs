@@ -519,6 +519,16 @@ async fn post_chat_completions_impl(
         use std::convert::Infallible;
         // 3.5 (design §14): the current context is saved *before* the stop - a manual
         // /stop must not silently drop it (best-effort; a failed save never blocks it)
+        //
+        // P6.1/D51 item 6: abort the render **first**. It holds the activation lock for its whole body,
+        // so `save_current_before_stop` (which takes that lock) would otherwise block until the render
+        // finished - and `/stop` during a render is exactly the "stop everything now" the operator means.
+        // `abort_all` kills and awaits the child (verified, U4/§27d), the render's body ends, the borrow
+        // drops, and the save below runs immediately.
+        application_config
+            .stable_diffusion_service()
+            .abort_all()
+            .await;
         application_config
             .models_service()
             .save_current_before_stop()

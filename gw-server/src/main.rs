@@ -1618,6 +1618,12 @@ mod shutdown_hook_tests {
             false
         }
 
+        async fn borrow_pool_for_render(
+            &self,
+        ) -> Result<gw_server::domain::ports::PoolBorrow, ActivationError> {
+            unimplemented!()
+        }
+
         async fn ensure_requested_embeddingmodel_is_served(
             &self,
             _requested_model_variant: &str,

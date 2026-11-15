@@ -133,9 +133,20 @@ fired.
 ## 3. Facts that must not be re-learned
 
 * Exactly one `llama-server` (`--parallel 1`, `id_slot 0`); a model switch is stop + start.
-* **Stable diffusion has no server.** `/api/sd/{config}` spawns `sd-cli` per request and needs the whole pool, so the route stops the LLM — today with **no `save_kv`**, so the chat's context is destroyed unsaved (KV-LOSS C3, `unreviewed-areas.md` §29) — and does not stop the embeddings backend. Decided as **D51** (step **P6**, `agentic-state/SD_POOL_BORROW_TASK.md`): save → stop **both** backends → render → *lazy* restore (the next chat request reloads and restores, the shape P5.0 measured), the whole borrow under the D40 lock, on the chat path. Do **not** re-add the commented-out restore in `stablediffusionrouter.rs`: `process_prompt` returns while the job is still streaming (§29b), so it would reload on top of the diffusion model.
+* **Stable diffusion borrows the pool — P6.1/P6.2 landed 2026-11-14 (D51).** `/api/sd/{config}` (the only
+  SD route, root-only) spawns `sd-cli` per request, which needs the whole pool, so the route **borrows**
+  it: one `ModelsServiceInPort::borrow_pool_for_render` takes the D40 activation lock **as an owned guard
+  moved into the response body**, saves the running profile's KV, stops **both** backends and clears the
+  KV claims. The restore is deliberately **lazy** — the next chat request reloads and restores through the
+  §9 case table, because `process_prompt` returns while the job is still streaming (§29b). **Only one
+  render at a time** and no LLM may load during one (a chat request waits on the same lock — §29d). Do
+  **not** re-add the commented-out eager restore in `stablediffusionrouter.rs`: that was the bug. Measured:
+  a 2.5 k-token chat context survived a full render (save → render → reload → `kv-restore: restored 4487
+  tokens`, only 517 re-prefilled), two concurrent renders serialized, 0 device errors. `KV-LOSS C3` is
+  closed; the open questions (a dropped SSE body vs the child, §29e) are in `unreviewed-areas.md` §35.
 * **No wall-clock timeouts** on load/save/restore (D20). The wait ends on success, an unresolvable
-  name, or 4 consecutive backend deaths.
+  name, or 4 consecutive backend deaths. A **deliberate refusal** ends it once, with its reason in the
+  `503` body (D68).
 * **NEVER make a model whose footprint exceeds ~half of RAM the default chat model, and never leave the
   guard's reserve at 8 GiB on a desktop session.** Measured 2026-11-13 06:35 (user report: hard freeze
   and restart): `run_vulkan.sh` started the gateway, which started **bge-m3** and then the 104 GiB MoE
@@ -234,7 +245,7 @@ plain cargo:
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
 cargo test --release --workspace -- --test-threads=1  # EVERY `test result:` line, measured 2026-11-13:
-#   149 lib (gw-server) + 13 bin + 41 integration (chat_ui) + 22 lib (inference-backends, 1 ignored)
+#   152 lib (gw-server) + 13 bin + 43 integration (chat_ui) + 22 lib (inference-backends, 1 ignored)
 #   + 13 lib (staticmodelconfig) + 0 (managed_process) — six suites in four crates
 cargo test -q -p gw-server --lib                      # parallel is green too since 2026-11-13
 ```
@@ -274,11 +285,12 @@ unless the step is about loading a model on purpose.
   `chat model · serving · profile · kv` and loads nothing; a command-only `/model X` switches and then
   answers with the state instead of paying a generation for an empty prompt), after a review pass that
   re-verified D56-D67 and fixed five defects (`docs/unreviewed-areas.md` §32). **D68 landed too** (a
-  refusal is attempted once and its reason reaches the client as a `503` body, §34). **What is actually
-  next:** P6.1 (SD pool borrow, parked on the D40 decision), then the parked `slots.count`/S>1
-  (`agentic-state/SLOTS_VS_PROFILES.md`). Open engineering items are listed in the handoff §6 (stale page
-  cache across models, P3.3's cold-box arm, R5 blob size, the stream-key registry decision, the
-  alias-fold proposal).
+  refusal is attempted once and its reason reaches the client as a `503` body, §34), and so did
+  **P6.1/P6.2** (the SD borrow: one route, one render at a time, save → stop both → render → lazy
+  restore; measured live, `docs/unreviewed-areas.md` §35). **What is actually next:** the parked
+  `slots.count`/S>1 (`agentic-state/SLOTS_VS_PROFILES.md`) and the stream-key registry — both need an
+  operator decision first. Open engineering items are listed in the handoff §6 (stale page cache across
+  models, P3.3's cold-box arm, R5 blob size, the alias-fold proposal, P6.3's §29e set).
 * **Node is 24.22.2 since 2026-11-09*** **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

@@ -2,7 +2,7 @@ use crate::{
     application::model::{StableDiffusionPromptDto, StableDiffusionSse},
     domain::{
         model::StableDiffusionJobResolver,
-        ports::{StableDiffusionConfigRunnerOutPort, StableDiffusionServiceInPort},
+        ports::{PoolBorrow, StableDiffusionConfigRunnerOutPort, StableDiffusionServiceInPort},
     },
 };
 use async_stream::stream;
@@ -44,6 +44,7 @@ impl StableDiffusionServiceInPort for DefaultStableDiffusionService {
         &self,
         sd_config: &str,
         prompt_dto: StableDiffusionPromptDto,
+        borrow: PoolBorrow,
     ) -> Result<Response, StatusCode> {
         let mut job = StableDiffusionJobResolver::create_job(sd_config)?;
 
@@ -191,6 +192,10 @@ impl StableDiffusionServiceInPort for DefaultStableDiffusionService {
             .await?;
 
         let stream = stream! {
+            // P6.1/D51: the pool claim lives exactly as long as this body — holding it here (not in the
+            // handler) is what makes a mid-render chat request wait for the render instead of loading a
+            // second model next to a live `sd-cli` (§29d). Dropped when the stream ends or is dropped.
+            let _borrow = borrow;
 
             let mut heartbeat_interval = tokio::time::interval(std::time::Duration::from_secs(10));
             let mut progress = None;

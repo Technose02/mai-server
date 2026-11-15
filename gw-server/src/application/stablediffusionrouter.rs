@@ -8,9 +8,9 @@ use axum::{
     http::{Response, StatusCode},
     routing::{Router, get, post},
 };
-use managed_process::ProcessState;
 use serde_json::Value;
 use std::sync::Arc;
+use tracing::error;
 
 pub fn create_router(
     config: Arc<dyn ApplicationConfig>,
@@ -42,54 +42,24 @@ async fn post_stablediffusion_request(
     Path(sd_config): Path<String>,
     Json(prompt_dto): Json<StableDiffusionPromptDto>,
 ) -> Result<Response<Body>, StatusCode> {
-    let _previously_running_model = match application_config
-        .languagemodelmanager_service()
-        .get_llamacpp_state()
+    // P6.1 / D51 — the borrow. One render at a time: `borrow_pool_for_render` takes the D40 activation
+    // lock, so a second `POST /api/sd` waits for this one, and a chat request arriving mid-render waits
+    // instead of loading a second model next to a live `sd-cli` (§29d). Inside the borrow: the running
+    // profile's KV is saved, **both** backends are stopped, and the KV claims are cleared — the restore
+    // is deliberately *lazy* (the next chat request reloads and restores), because this handler returns
+    // while the job is still streaming through the response body (§29b). Do not restore here.
+    let borrow = application_config
+        .models_service()
+        .borrow_pool_for_render()
         .await
-    {
-        ProcessState::Running(cfg) => {
-            application_config
-                .languagemodelmanager_service()
-                .stop_llamacpp_process()
-                .await;
-            Some(cfg)
-        }
-        ProcessState::Starting(cfg) => {
-            application_config
-                .languagemodelmanager_service()
-                .stop_llamacpp_process()
-                .await;
-            Some(cfg)
-        }
-        ProcessState::Stopping(_, ocfg) => {
-            application_config
-                .languagemodelmanager_service()
-                .stop_llamacpp_process()
-                .await;
-            ocfg
-        }
-        _ => None,
-    };
+        .map_err(|error| {
+            error!("could not borrow the pool for the stable-diffusion render: {error:?}");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
 
-    let res = application_config
+    // the claim travels with the response body: it must outlive this handler
+    application_config
         .stable_diffusion_service()
-        .process_prompt(&sd_config, prompt_dto)
-        .await;
-
-    // WRONG: STABLE DIFFUSION PROCESSES ASYNC, YOU MAY NO RELEAD OLD MODEL HERE, YET
-    /*if let Some(llm) = previously_running_model
-        && application_config
-            .models_service()
-            .ensure_requested_languagemodel_is_served(
-                llm.args_handle.alias.as_str(),
-                Duration::from_hours(10),
-            )
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-            .is_err()
-    {
-        error!("failed to restart model {}", llm.args_handle.alias);
-    }*/
-
-    res
+        .process_prompt(&sd_config, prompt_dto, borrow)
+        .await
 }

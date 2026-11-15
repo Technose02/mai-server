@@ -16,7 +16,7 @@ agent configs. Everything below is measured on this box unless it says "estimate
 | | |
 |---|---|
 | branch | **`branch-for-research-only`**, tip **`4335d3d`** (then merged into `chat-model-tracking`), 38 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
-| tests | `cargo test --release --workspace -- --test-threads=1` → **149 + 13 + 41 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests, P5.4's eight and D68's four are in those numbers) |
+| tests | `cargo test --release --workspace -- --test-threads=1` → **152 + 13 + 43 + 22 (+1 ignored) + 13**, all green (the review session's five guard tests, P5.4's eight, D68's four and P6.1's five are in those numbers) |
 | binary | `target/release/gw-server`, built from this tree — **rebuild it after a move of the checkout** (§7.11) |
 | configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** / **591 ids**. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |

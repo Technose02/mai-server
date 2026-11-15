@@ -104,6 +104,13 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
     /// (P5.4, D50), so the operator can tell a restart-forgot-my-context from a persistence problem.
     fn is_kv_persistence_enabled(&self) -> bool;
 
+    /// **P6.1 / D51 — hand the whole pool to a render.** Takes the one activation lock (the returned
+    /// [`PoolBorrow`] must be held until the render's response body ends), saves the running profile's
+    /// KV, stops **both** backends and clears the KV claims. Nothing is restored here: the render returns
+    /// while the job is still streaming (§29b), so the *next* chat request reloads and restores the blob
+    /// through the §9 case table — the lazy half, and the only one that cannot race the pool.
+    async fn borrow_pool_for_render(&self) -> Result<PoolBorrow, ActivationError>;
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,
@@ -136,10 +143,14 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
 
 #[async_trait]
 pub trait StableDiffusionServiceInPort: Send + Sync + 'static {
+    /// Renders one prompt and streams the result. `borrow` is the pool claim from
+    /// [`ModelsServiceInPort::borrow_pool_for_render`]: the render **owns** the LLM slot until its body
+    /// ends, so it is moved into the stream rather than dropped when this returns (P6.1, D51).
     async fn process_prompt(
         &self,
         sd_config: &str,
         prompt_dto: StableDiffusionPromptDto,
+        borrow: PoolBorrow,
     ) -> Result<Response, StatusCode>;
 
     async fn list_apis(&self) -> Result<Value, StatusCode>;
@@ -199,6 +210,22 @@ pub enum ActivationError {
     Refused(String),
     /// Anything else — keep the generic answer.
     Failed,
+}
+
+/// The render's claim on the single LLM slot (**P6.1 / D51**).
+///
+/// Holding the D40 activation lock is not enough on its own: `process_prompt` returns while the job is
+/// still streaming through the response body (§29b), so a guard taken in the handler would be released
+/// before the render even starts. The value is therefore **moved into the response stream** and lives
+/// exactly as long as the render's body — a chat request arriving mid-render waits for it instead of
+/// loading a second model next to a live `sd-cli` (§29d). Dropping it is the whole API.
+pub struct PoolBorrow(#[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>);
+
+impl PoolBorrow {
+    /// Build a claim from a taken activation-lock guard (the real service and the test mocks).
+    pub fn new(guard: tokio::sync::OwnedMutexGuard<()>) -> Self {
+        Self(guard)
+    }
 }
 
 #[async_trait]

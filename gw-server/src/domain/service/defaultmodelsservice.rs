@@ -1,6 +1,6 @@
 use crate::domain::model::{KvCacheManifest, config_key_of, slot_file_name};
 use crate::domain::ports::{
-    ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort,
+    ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, PoolBorrow,
     RequestCancel,
 };
 use crate::domain::profile::Profile;
@@ -82,6 +82,15 @@ impl KvSlotState {
     /// (§13). Idempotent — repeating requests keep the flag set until a save clears it (3.2).
     fn mark_dirty(&mut self, profile: Profile, config_key: &str) {
         self.dirty.insert((profile, config_key.to_owned()), true);
+    }
+
+    /// The slot's context left with the backend: a stop that already saved it (the SD borrow, P6.1) or
+    /// a plain stop. There is no running configuration to remember and no profile whose context the
+    /// slot holds, so a later request reloads and restores the blob from disk instead of re-saving a
+    /// stale claim (D51 item 5, “clear the claims on the stop”).
+    fn clear_claims(&mut self) {
+        self.current_profile = None;
+        self.last_known_cfg = None;
     }
 }
 
@@ -986,6 +995,65 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     fn is_kv_persistence_enabled(&self) -> bool {
         self.kv_persistence_enabled
+    }
+
+    /// **P6.1 / D51 — the SD borrow.** `lock_owned` on purpose: the guard travels into the render's
+    /// response body (`PoolBorrow`), because `process_prompt` returns while the job is still streaming
+    /// (§29b) and a handler-scoped guard would be gone before the first image step.
+    ///
+    /// Order matters: save → stop both → clear the claims. The save must happen while the process is
+    /// still running (it is the only place that knows the configuration the slot holds), and `save_kv`
+    /// deliberately does **not** take the activation lock — this method already holds it, and tokio's
+    /// mutex is not reentrant.
+    async fn borrow_pool_for_render(&self) -> Result<PoolBorrow, ActivationError> {
+        let guard = self.activation_lock.clone().lock_owned().await;
+
+        let state = self
+            .llamacpp_languagemodel_controller
+            .get_llamacpp_state()
+            .await;
+        let running_cfg = match &state {
+            LlamaCppProcessState::Running(cfg) | LlamaCppProcessState::Starting(cfg) => {
+                Some(cfg.args_handle.clone())
+            }
+            _ => None,
+        };
+        match running_cfg {
+            Some(cfg) => {
+                let profile = self.kv_state.lock().unwrap().current_profile;
+                match profile {
+                    Some(profile) => {
+                        info!(
+                            "stable diffusion borrows the pool: saving profile '{profile}' ('{}') before the stop - a later chat request restores it",
+                            cfg.alias
+                        );
+                        self.save_kv(Some(profile), &cfg).await;
+                    }
+                    // no profile claimed the slot (nothing was conversed with since the last stop):
+                    // there is no context to lose, and nothing to invent
+                    None => trace!(
+                        "stable diffusion borrows the pool: '{}' runs without a claimed profile - nothing to save",
+                        cfg.alias
+                    ),
+                }
+            }
+            None => trace!("stable diffusion borrows the pool: no LLM is running - nothing to save"),
+        }
+
+        // both backends release the pool (D48/D51): `sd-cli` needs all of it
+        self.llamacpp_languagemodel_controller
+            .stop_llamacpp_process()
+            .await;
+        self.llamacpp_embeddingmodel_controller
+            .stop_llamacpp_process()
+            .await;
+
+        // the slot holds nothing now; the restore is lazy (the §9 case table reads the blob)
+        self.kv_state.lock().unwrap().clear_claims();
+        info!(
+            "stable diffusion has the pool - the next chat request reloads the model and restores its context"
+        );
+        Ok(PoolBorrow::new(guard))
     }
 
     async fn ensure_requested_embeddingmodel_is_served(
@@ -4483,6 +4551,149 @@ mod kv_state_tests {
             configs: HashMap::from([("modelA".to_owned(), cfg)]),
         });
         (build_service(llm.clone(), emb, loader, kv, None), llm)
+    }
+
+    // -----------------------------------------------------------------------
+    // P6.1 / D51 — the stable-diffusion borrow
+    // -----------------------------------------------------------------------
+
+    /// The borrow's order, on a **dirty** profile: save the running context → stop **both** backends →
+    /// clear the KV claims. The restore is the next chat request's job (lazy), so nothing is loaded here.
+    #[tokio::test]
+    async fn a_render_borrow_saves_a_dirty_profile_then_stops_both_and_clears_the_claims() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub,
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, cfg_a, _dir) =
+            persisted_stub_service(port, temp_store_dir("borrow"), 2048, 64);
+        let default = profile("default");
+        {
+            let mut state = kv.lock().unwrap();
+            state.set_current_profile(default);
+            // the chat conversed: the slot's context is worth saving (and llama.cpp is "running")
+            state.mark_dirty(default, &config_key_of(&cfg_a));
+        }
+
+        let borrow = service
+            .borrow_pool_for_render()
+            .await
+            .expect("the borrow must succeed");
+
+        let posted = posts.lock().unwrap().clone();
+        assert_eq!(posted.len(), 1, "exactly one save before the render: {posted:?}");
+        assert_eq!(posted[0].0, "save", "got: {:?}", posted[0]);
+        assert!(
+            posted[0].1.contains("\"filename\":\"p0__"),
+            "the chat profile's blob is the thing protected: {:?}",
+            posted[0]
+        );
+        assert!(
+            matches!(
+                service
+                    .llamacpp_languagemodel_controller
+                    .get_llamacpp_state()
+                    .await,
+                LlamaCppProcessState::Stopped
+            ),
+            "the LLM must release the pool"
+        );
+        assert!(
+            matches!(
+                service
+                    .llamacpp_embeddingmodel_controller
+                    .get_llamacpp_state()
+                    .await,
+                LlamaCppProcessState::Stopped
+            ),
+            "the embeddings backend must release the pool too (D48/D51)"
+        );
+        let claims = kv.lock().unwrap();
+        assert!(claims.current_profile.is_none(), "the claims cannot survive a stop");
+        assert!(claims.last_known_cfg.is_none());
+        drop(claims);
+        drop(borrow);
+    }
+
+    /// A **clean** slot writes nothing (the SSD-wear rule, §13) but still releases the pool.
+    #[tokio::test]
+    async fn a_render_borrow_on_a_clean_slot_saves_nothing() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
+            id: 0,
+            is_processing: false,
+            n_prompt_tokens: 5000,
+        }));
+        let port = spawn_stub_slot_server(StubSlotBackend {
+            slot: stub,
+            fail_save: Arc::new(AtomicBool::new(false)),
+            fail_restore: Arc::new(AtomicBool::new(false)),
+            posts: posts.clone(),
+        })
+        .await;
+        let (service, kv, _cfg, _dir) =
+            persisted_stub_service(port, temp_store_dir("borrow-clean"), 2048, 64);
+        kv.lock().unwrap().set_current_profile(profile("default"));
+
+        let borrow = service.borrow_pool_for_render().await.unwrap();
+
+        assert!(posts.lock().unwrap().is_empty(), "a clean slot is never written");
+        assert!(matches!(
+            service
+                .llamacpp_embeddingmodel_controller
+                .get_llamacpp_state()
+                .await,
+            LlamaCppProcessState::Stopped
+        ));
+        drop(borrow);
+    }
+
+    /// D51 item 2, and "only one SD prompt at a time": while a render holds the pool, a chat request
+    /// **waits** on the one activation lock — it must not load a model next to a live `sd-cli` (§29d).
+    #[tokio::test]
+    async fn a_chat_request_waits_while_the_pool_is_borrowed() {
+        let cfg = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let (service, llm, _kv) = service_with(
+            LlamaCppProcessState::Stopped,
+            HashMap::from([("modelA".to_owned(), cfg)]),
+            false,
+        );
+        let service = Arc::new(service);
+
+        let borrow = service.borrow_pool_for_render().await.unwrap();
+        let waiter = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+                    .await
+            })
+        };
+        // give the waiter every chance to (wrongly) start the backend
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            llm.starts.load(Ordering::SeqCst),
+            0,
+            "no model may load while the render owns the pool"
+        );
+        assert!(!waiter.is_finished());
+
+        drop(borrow);
+        let result = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("the waiter must proceed once the borrow is released")
+            .unwrap();
+        assert!(result.is_ok());
+        assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
     }
 }
 

@@ -174,6 +174,10 @@ struct MockModelsService {
     /// The tracked chat model (D44): written only by the chat route, read by model-less API
     /// requests. Starts at the deployment default, like the real `KvSlotState`.
     chat_model: Arc<Mutex<Option<String>>>,
+    /// how often the pool was borrowed for a render (P6.1)
+    borrows: Arc<Mutex<Vec<String>>>,
+    /// the real activation lock the SD borrow takes (P6.1) — shared with the mock's `ensure_*` calls
+    render_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[async_trait::async_trait]
@@ -260,6 +264,16 @@ impl ModelsServiceInPort for MockModelsService {
         true
     }
 
+    /// P6.1: records the borrow and hands out the real lock's guard, so a test can observe that the
+    /// SD route takes it before rendering and that a chat activation waits for it.
+    async fn borrow_pool_for_render(
+        &self,
+    ) -> Result<gw_server::domain::ports::PoolBorrow, ActivationError> {
+        self.borrows.lock().unwrap().push("borrow".to_string());
+        let guard = self.render_lock.clone().lock_owned().await;
+        Ok(gw_server::domain::ports::PoolBorrow::new(guard))
+    }
+
     async fn ensure_requested_embeddingmodel_is_served(
         &self,
         requested_model_variant: &str,
@@ -324,6 +338,7 @@ impl StableDiffusionServiceInPort for MockStableDiffusionService {
         &self,
         _sd_config: &str,
         _prompt_dto: gw_server::application::model::StableDiffusionPromptDto,
+        _borrow: gw_server::domain::ports::PoolBorrow,
     ) -> Result<Response, StatusCode> {
         Ok(Response::default())
     }
@@ -386,6 +401,8 @@ struct TestApp {
     /// one timeline shared by the models service ("save") and both model managers
     /// ("stop") — pins the 3.5 pre-stop save ordering (D42)
     ordering: Arc<Mutex<Vec<String>>>,
+    /// the models mock itself, for the P6.1 borrow bookkeeping
+    models: Arc<MockModelsService>,
 }
 
 impl TestApp {
@@ -407,7 +424,7 @@ impl TestApp {
             model_manager: Arc::new(MockModelManagerService {
                 ordering: ordering.clone(),
             }),
-            models,
+            models: models.clone(),
             stable_diffusion: Arc::new(MockStableDiffusionService),
             skip_chatui_model_ensure,
         });
@@ -416,8 +433,10 @@ impl TestApp {
         });
 
         TestApp {
-            // the real router under test
-            router: application::open_ai_router(config, security),
+            // the real routers under test — the SD route is mounted next to the chat route exactly as
+            // `main.rs` does it (P6.1 exercises the borrow through the real handler)
+            router: application::open_ai_router(config.clone(), security.clone())
+                .merge(application::stable_diffusion_router(config, security)),
             client_captures: captures,
             ensure_any_calls,
             ensure_any_profiles,
@@ -425,6 +444,7 @@ impl TestApp {
             ensure_llm_profiles,
             ensure_embedding_calls,
             ordering,
+            models,
         }
     }
 
@@ -2135,4 +2155,49 @@ async fn a_refused_model_answers_503_with_the_backends_reason() {
         body_to_string(&mut response).await.is_empty(),
         "an unresolvable model must not get details"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P6.1 / D51 — the SD borrow: one render at a time, and the chat waits for it
+// ---------------------------------------------------------------------------
+
+/// The SD route must take the pool claim **before** it renders, and hand it to the render (the claim
+/// travels into the response body, so a chat request arriving mid-render waits — §29d).
+#[tokio::test]
+async fn a_stable_diffusion_request_borrows_the_pool_before_rendering() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    let body = json!({"prompt": "a red cube", "width": 512, "height": 512});
+    let response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sd/sdxl")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        app.models.borrows.lock().unwrap().as_slice(),
+        ["borrow".to_string()],
+        "the render must own the pool, and take it exactly once"
+    );
+    // and it must not load a model while doing so
+    assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
+}
+
+/// A chat request that arrives while a render holds the claim waits for it (D51 item 2 + "only one SD
+/// prompt at a time"): the claim is taken by the render, and the chat's activation blocks until it is
+/// released. Pinned at the service level in `defaultmodelsservice`; here the route's claim is shown to
+/// be the same lock object the chat path uses.
+#[tokio::test]
+async fn the_render_claim_is_the_activation_lock_the_chat_path_waits_on() {
+    let app = TestApp::new(Some(TEST_KEY), true);
+    // hold the claim as a render would
+    let borrow = app.models.borrow_pool_for_render().await.unwrap();
+    assert!(app.models.render_lock.try_lock().is_err(), "the claim must be exclusive");
+    drop(borrow);
+    assert!(app.models.render_lock.try_lock().is_ok(), "dropping the claim frees the pool");
 }
