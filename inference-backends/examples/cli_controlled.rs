@@ -20,6 +20,8 @@ async fn main() {
         llama_cpp_execdir: "/data0/inference/llama.cpp/".to_owned(),
         slot_save_path: None,
         memfree_reserve_gib: 8,
+        // an example has no catalogue: the sweep only has the target's own files to drop
+        catalogue_model_paths: Vec::new(),
     };
 
     let llama_cpp_backend_controller =

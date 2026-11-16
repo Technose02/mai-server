@@ -298,8 +298,12 @@ because every variable that used to be set there was a no-op or harmful (see the
   * the start is refused with a `503` when `memory-gib + reserve > MemAvailable`; `MemFree` is reported
     but never used as the gate (it is dominated by reclaimable cache on this box and refused three
     correct starts, D59);
-  * before the check, for agents over ⅓ of RAM, the gateway **drops that model's page cache**
-    (`posix_fadvise DONTNEED`, whole shard set + projector; D58);
+  * before the check, for agents over ⅓ of RAM, the gateway **drops the page cache of the whole
+    catalogue** — the target's files, the projector, and every other model the catalogue names
+    (`posix_fadvise DONTNEED`, whole shard sets; D58 + D69). Measured: `MemFree 46.0 -> 107.7 GiB` in
+    one sweep after a 27B turn. A file that some process has **mapped** is kept (read from
+    `/proc/*/maps`): a second gateway on this box can be serving one of them, and in `cpu-moe`/`mmap`
+    those pages are the live weights;
   * **`load-mode: mmap` with the experts on the GPU is refused** — above 60 GiB on Vulkan (device loss,
     D60) and at any size on ROCm (it spins at ctx init, D64); `ALLOW_LARGE_MMAP=1` is the cold-box
     override; `mlock` and `cpu-moe` are the safe modes;

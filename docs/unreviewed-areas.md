@@ -1537,3 +1537,43 @@ errors. What is still **not** verified, and what a next session should not assum
 6. The SD route is mounted in the integration harness now (`chat_ui_integration` merges the real SD router),
    so the *plumbing* is covered by tests; the render itself is a real `sd-cli` and therefore only in these
    probes.
+
+## 35. D69 — the catalogue-wide page-cache sweep (landed 2026-11-16)
+
+D58 dropped only the target's files; the operator's §6.3 asked for the catalogue. Now every cold-box
+start drops the target **plus every GGUF the catalogue names** (48 paths → 57 shard files), with one
+new guard D58 did not need.
+
+**Verified live** (spare ports 18443/11999/11998, rebuilt binary, ROCm): after a real 27B turn,
+`/model gemma-4-31b-it-mtp-non-thinking` logged
+`dropped the page cache of 57 model file(s) (0 skipped, 0 kept because a process maps them) …
+MemFree 46.0 -> 107.7 GiB`, the agent loaded in **36 s** and answered, 0 `amdgpu_vm_validate` /
+`ErrorDeviceLost` lines, clean teardown. The sweep costs ~40 ms of `fadvise` calls.
+
+**Not verified / to keep in mind.**
+
+1. **The `kept` counter has never been non-zero in a live run.** Nothing maps a GGUF while one
+   backend is running through the gateway (one slot), so the guard is exercised only by its unit test
+   (`mmap`s a temp `.gguf`, asserts `mapped_model_files()` sees it and `drop_page_cache` keeps it).
+   The case it protects — a *second* gateway serving a `cpu-moe`/`mmap` model — needs two live
+   instances; the one observed while landing this was `bge-m3` under `mlock`.
+2. **`mlock` weights are invisible to that check.** They live in a device buffer, not in `/proc/…/maps`,
+   so another instance's `mlock` backend loses its file pages: a re-read, not a fault (bge-m3 kept
+   serving during the measured sweep). If that ever matters, the check would have to read the
+   instance's `--load-mode`, which is not knowable from `/proc`.
+3. **`/proc/<pid>/maps` is read per sweep** (~350 processes, a few ms). A process we cannot read
+   (another user, or one that exits mid-scan) is skipped, and its mapping would then be dropped — the
+   same exposure as item 2.
+4. **What the sweep does not do:** it does not drop the *embeddings* model's pages when the LLM start
+   is not a cold-box start (the 27B default is 30 GiB < ⅓ of RAM), and it does not touch non-GGUF
+   files (the `sd-cli` weights, the KV store's own blobs).
+5. **Measured numbers above are from a box with a foreign `run_local_vulkan.sh` instance up** (cwd
+   `/data0/dev/rust/mai-server`, `bge-m3` on 11441, ~1.2 GiB). The `MemFree` delta is therefore
+   against a slightly occupied box, not an empty one.
+
+**Correction, same session:** earlier notes here (and the commit messages of `5.4`-`5.4c`) quoted
+146/147/149 lib and 40/41 integration for the workspace run; those were measured before P6.1's tests
+landed in the same checkout (a second session committed `e880706` while this one worked — the two
+touched disjoint hunks). The tree's counts, re-measured after `touch` + `--list`, are **152 lib
+(gw-server) + 13 bin + 43 integration + 24 lib (inference-backends, 1 ignored) + 13
+(staticmodelconfig)**. `AGENTS.md` §4 and the handover's test row carry the corrected numbers.

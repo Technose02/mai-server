@@ -245,7 +245,7 @@ plain cargo:
 ```bash
 cargo check --workspace --lib --bins --tests -j 1     # 31 examples excluded (measured 2026-10-26)
 cargo test --release --workspace -- --test-threads=1  # EVERY `test result:` line, measured 2026-11-13:
-#   152 lib (gw-server) + 13 bin + 43 integration (chat_ui) + 22 lib (inference-backends, 1 ignored)
+#   152 lib (gw-server) + 13 bin + 43 integration (chat_ui) + 24 lib (inference-backends, 1 ignored)
 #   + 13 lib (staticmodelconfig) + 0 (managed_process) — six suites in four crates
 cargo test -q -p gw-server --lib                      # parallel is green too since 2026-11-13
 ```

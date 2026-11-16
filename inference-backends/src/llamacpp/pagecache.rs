@@ -70,15 +70,68 @@ fn existing(path: &Path) -> Option<PathBuf> {
     path.is_file().then(|| path.to_path_buf())
 }
 
+/// Every `*.gguf` file that some **running** process currently has mapped.
+///
+/// Why this exists: the sweep drops the *whole catalogue's* pages, and a second gateway on this box can
+/// be serving one of those models right now — production runs from its own checkout (`AGENTS.md` §3),
+/// and `run_*.sh` can be started in any terminal. In `cpu-moe` the expert bytes live in the page cache
+/// and are mapped into the process (dropping them is a re-read on every fault, minutes of decode), and
+/// in `mmap` the weights *are* device userptr pages, where eviction is the `amdgpu_vm_validate()`
+/// failure this project paid for twice. Dropping a page nobody is using is free; dropping one under a
+/// live mapping is at best a stall and at worst a lost device. So: never drop a file that is mapped.
+///
+/// Read from `/proc/<pid>/maps`; unreadable processes (another user, a kernel thread) are skipped, and
+/// a path is reported only when it still resolves, so the comparison is against canonical paths — the
+/// same form `load_agents` (D41) puts into an agent's configuration.
+pub fn mapped_model_files() -> Vec<PathBuf> {
+    let mut mapped: Vec<PathBuf> = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return mapped;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(maps) = std::fs::read_to_string(entry.path().join("maps")) else {
+            continue;
+        };
+        for line in maps.lines() {
+            let Some(path) = line.split_whitespace().last() else {
+                continue;
+            };
+            if !path.ends_with(".gguf") {
+                continue;
+            }
+            // a mapped path may carry " (deleted)" or be a device-inode without a path
+            let path = Path::new(path);
+            if let Ok(canonical) = std::fs::canonicalize(path)
+                && !mapped.contains(&canonical)
+            {
+                mapped.push(canonical);
+            }
+        }
+    }
+    mapped
+}
+
 /// `posix_fadvise(POSIX_FADV_DONTNEED)` on every existing shard of every path.
 ///
-/// Returns `(files_dropped, files_failed)`. Never fails the spawn: this is an optimisation of the
-/// guard's *input*, and a boot from disk is always still allowed.
-pub fn drop_page_cache(paths: &[&str]) -> (usize, usize) {
+/// Returns `(files_dropped, files_failed, files_left_mapped)`. Never fails the spawn: this is an
+/// optimisation of the guard's *input*, and a boot from disk is always still allowed. A file that some
+/// process has mapped is **kept** (see [`mapped_model_files`]) — that is the difference between a sweep
+/// and pulling the floor out from under a live backend.
+pub fn drop_page_cache(paths: &[&str]) -> (usize, usize, usize) {
     let mut dropped = 0;
     let mut failed = 0;
+    let mut mapped = 0;
+    let in_use = mapped_model_files();
     for path in paths {
         for shard in shard_set(Path::new(path)) {
+            if in_use.contains(&shard) {
+                mapped += 1;
+                continue;
+            }
             match std::fs::File::open(&shard) {
                 Ok(file) => {
                     use std::os::unix::io::AsRawFd;
@@ -97,7 +150,7 @@ pub fn drop_page_cache(paths: &[&str]) -> (usize, usize) {
             }
         }
     }
-    (dropped, failed)
+    (dropped, failed, mapped)
 }
 
 #[cfg(test)]
@@ -145,7 +198,7 @@ mod tests {
         std::fs::write(&model, vec![b'q'; 4096]).unwrap();
         std::fs::read(&model).unwrap(); // get it into the page cache first
 
-        let (dropped, failed) =
+        let (dropped, failed, mapped) =
             drop_page_cache(&[model.to_str().unwrap(), "/nonexistent/model.gguf"]);
         assert_eq!(dropped, 1, "the existing shard is dropped");
         assert_eq!(
@@ -153,5 +206,44 @@ mod tests {
             "a path that is not on disk is skipped by `shard_set`, not counted as a failure — \
              the spawn reports a missing model itself"
         );
+        assert_eq!(mapped, 0, "nothing maps it");
+    }
+
+    /// The sweep must never evict a page under a live mapping (a second gateway can be serving one of
+    /// these very files: `cpu-moe` keeps its experts mapped, and `mmap` weights *are* device userptr
+    /// pages, where eviction is the `amdgpu_vm_validate()` failure this project paid for twice).
+    #[test]
+    fn a_file_some_process_has_mapped_is_detected_and_kept() {
+        let dir = tempdir("mapped");
+        let model = dir.join("mapped.gguf");
+        std::fs::write(&model, vec![b'm'; 4096]).unwrap();
+        let file = std::fs::File::open(&model).unwrap();
+
+        // map it read-only for the duration of this test: from here on /proc/self/maps names it
+        let length = 4096usize;
+        let address = unsafe {
+            use std::os::unix::io::AsRawFd;
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(address, libc::MAP_FAILED, "mmap of the temp file failed");
+
+        let detected = mapped_model_files();
+        let canonical = std::fs::canonicalize(&model).unwrap();
+        assert!(
+            detected.contains(&canonical),
+            "a mapped .gguf must be visible in /proc/<pid>/maps: {detected:?}"
+        );
+        let (dropped, _failed, mapped) = drop_page_cache(&[model.to_str().unwrap()]);
+        assert_eq!(dropped, 0, "a mapped file is never dropped");
+        assert_eq!(mapped, 1, "and it is reported as kept");
+
+        unsafe { libc::munmap(address, length) };
     }
 }

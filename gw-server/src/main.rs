@@ -19,7 +19,7 @@ use gw_server::{
     application,
     domain::{
         ports::{
-            ModelManagerServiceInPort, ModelsServiceInPort, NeverCancelled,
+            ModelLoaderOutPort, ModelManagerServiceInPort, ModelsServiceInPort, NeverCancelled,
             OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
         },
         profile::Profile,
@@ -582,6 +582,34 @@ fn wait_for_free_ports(host: &str, ports: &[u16], timeout: std::time::Duration) 
 
 /// Number of physical cores (SMT siblings folded) used for `--threads` / `--threads-batch`.
 /// On a unified-memory APU an over-subscribed CPU side competes with the iGPU for bandwidth.
+/// Every model file this box can serve — model path, projector and draft of every loaded agent —
+/// deduplicated. Fed to the backends' cold-box page-cache sweep (handover §6.3): dropping only the
+/// *target's* pages leaves the previous run's GGUF cache behind (measured 78-80 GiB after a
+/// `cpu-moe` run), which is exactly the memory the next big start needs.
+fn catalogue_page_cache_paths(loader: &Arc<dyn ModelLoaderOutPort>) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for agent in loader.get_loaded_agents() {
+        let model = &agent.configuration.model;
+        for path in [
+            Some(model.model_path.as_str()),
+            model.mmproj_path.as_deref(),
+            model.model_draft.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !path.is_empty() && !paths.iter().any(|known| known == path) {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    info!(
+        "page-cache sweep: the catalogue names {} model file(s) to drop before a cold-box start",
+        paths.len()
+    );
+    paths
+}
+
 fn physical_core_count() -> i8 {
     use std::collections::HashSet;
 
@@ -734,26 +762,8 @@ async fn create_app(
         security_config.clone(),
     );
 
-    let llamacpp_llm_backend_controller = LlamaCppControllerAdapter::create_adapter(
-        backend_config.llm_port,
-        Some(LLAMACPP_LLM_TIMEOUT_SECS),
-        accelerator_backend.llamacpp_command(),
-        backend_config.llm_execdir.clone(),
-        kv_startup.slot_save_path.clone(),
-        run_options.memfree_reserve_gib,
-    )
-    .await;
-    let llamacpp_embeddings_backend_controller = LlamaCppControllerAdapter::create_adapter(
-        backend_config.embeddings_port,
-        None,
-        accelerator_backend.llamacpp_command(),
-        backend_config.embeddings_execdir.clone(),
-        // the embeddings server never saves slot KV (design §11: the LLM controller only)
-        None,
-        run_options.memfree_reserve_gib,
-    )
-    .await;
-
+    // The catalogue is read **before** the backends are created: the cold-box page-cache sweep needs
+    // every model file this box can serve, not just the one being started (handover §6.3).
     let model_loader = StaticModelLoader::create_adapter_with_agents_dir(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../staticmodelconfig/static_config_files"),
         // P1.3b: the operator's own short list, next to the catalogue. Optional — absent means
@@ -768,6 +778,30 @@ async fn create_app(
         security_config.clone(),
     )
     .unwrap();
+
+    let catalogue_model_paths = catalogue_page_cache_paths(&model_loader);
+
+    let llamacpp_llm_backend_controller = LlamaCppControllerAdapter::create_adapter(
+        backend_config.llm_port,
+        Some(LLAMACPP_LLM_TIMEOUT_SECS),
+        accelerator_backend.llamacpp_command(),
+        backend_config.llm_execdir.clone(),
+        kv_startup.slot_save_path.clone(),
+        run_options.memfree_reserve_gib,
+        catalogue_model_paths.clone(),
+    )
+    .await;
+    let llamacpp_embeddings_backend_controller = LlamaCppControllerAdapter::create_adapter(
+        backend_config.embeddings_port,
+        None,
+        accelerator_backend.llamacpp_command(),
+        backend_config.embeddings_execdir.clone(),
+        // the embeddings server never saves slot KV (design §11: the LLM controller only)
+        None,
+        run_options.memfree_reserve_gib,
+        catalogue_model_paths,
+    )
+    .await;
 
     // init services
     let parallel_llamacpp_requests = 1_u8;

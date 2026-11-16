@@ -52,6 +52,14 @@ pub struct LlamaCppBackend {
     /// the empirically safe floor for a desktop session plus `bge-m3`; raise it with
     /// `--memfree-reserve-gib` on a busy box, lower it only on a headless one.
     pub memfree_reserve_gib: u32,
+    /// **Every** model file this box can ever serve — model path, projector and draft of every loaded
+    /// agent, deduplicated. Used by the page-cache sweep before a cold-box start: a `cpu-moe`/`mmap` run
+    /// leaves its own GGUF pages behind (measured **78-80 GiB** reclaimed by one `./dropfile`), so
+    /// dropping only the *target's* pages leaves the next big start fighting the previous model's
+    /// cache. The set is fixed for the life of the process (the catalogue is read once at startup),
+    /// which is why it lives on the backend and not in the per-request config — that one has to stay
+    /// comparable for the group key.
+    pub catalogue_model_paths: Vec<String>,
 }
 
 impl LlamaCppBackend {
@@ -280,16 +288,18 @@ impl RunBackendProcess for LlamaCppBackend {
             // check above passed), so no live `mmap`/GTT mapping is still backed by these pages.
             if is_cold_box_agent(need_gib, total_gib.unwrap_or(f64::INFINITY)) {
                 let free_before = mem_free_gib();
-                let paths = [
-                    Some(process_config.args_handle.model_path.clone()),
-                    process_config.args_handle.mmproj_path.clone(),
-                    process_config.args_handle.model_draft.clone(),
+                let target = [
+                    Some(process_config.args_handle.model_path.as_str()),
+                    process_config.args_handle.mmproj_path.as_deref(),
+                    process_config.args_handle.model_draft.as_deref(),
                 ];
-                let paths: Vec<&str> = paths.iter().filter_map(|p| p.as_deref()).collect();
-                let (dropped, failed) = pagecache::drop_page_cache(&paths);
+                let swept = page_cache_targets(&target, &self.catalogue_model_paths);
+                let paths: Vec<&str> = swept.iter().map(String::as_str).collect();
+                let (dropped, failed, mapped) = pagecache::drop_page_cache(&paths);
                 info!(
-                    "memory guard: dropped the page cache of {dropped} model file(s) ({failed} skipped) for '{}' — MemFree {} -> {} GiB",
+                    "memory guard: dropped the page cache of {dropped} model file(s) ({failed} skipped, {mapped} kept because a process maps them) for '{}' — the target plus the rest of the catalogue ({} path(s)); MemFree {} -> {} GiB",
                     process_config.args_handle.alias,
+                    swept.len(),
                     free_before
                         .map(|g| format!("{g:.1}"))
                         .unwrap_or_else(|| "?".to_owned()),
@@ -420,11 +430,32 @@ impl RunBackendProcess for LlamaCppBackend {
     }
 }
 
+/// Every file whose pages a cold-box start drops: the target's own files first, then the rest of the
+/// catalogue, deduplicated and in a stable order (so the log and a test can rely on it).
+///
+/// Empty entries are skipped rather than passed on: `drop_page_cache` counts a path it cannot open as
+/// "skipped", and a draft-less agent would otherwise log that on every start.
+fn page_cache_targets(target: &[Option<&str>], catalogue: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let own: Vec<String> = target
+        .iter()
+        .flatten()
+        .map(|path| (*path).to_owned())
+        .collect();
+    for path in own.iter().chain(catalogue.iter()) {
+        if !path.is_empty() && !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
 /// Above a third of RAM an agent is a *cold-box* agent: it needs its own page cache gone (D58) and,
 /// if it is `mmap`, its userptr ranges to stay valid — which is not a function of free memory
 /// (incident #4 froze a 22 GiB `mmap` model with the box nearly empty). Since D59 this decides (a)
-/// whether to drop the target's page cache and (b) whether to warn — never whether to start. The
-/// start is gated on `MemAvailable`, like every other agent.
+/// whether to drop the page cache — the target's and the rest of the catalogue's (handover §6.3) — and
+/// (b) whether to warn; never whether to start. The start is gated on `MemAvailable`, like every other
+/// agent.
 fn is_cold_box_agent(need_gib: u32, mem_total_gib: f64) -> bool {
     need_gib as f64 > mem_total_gib / 3.0
 }
@@ -569,7 +600,7 @@ fn read_meminfo_gib(field: &str) -> Option<f64> {
 mod memory_guard_tests {
     use super::{
         LoadMode, footprint_below_weights, is_cold_box_agent, mmap_without_cpu_moe,
-        needs_large_mmap_opt_in, resident_floor_gib, shortfall,
+        needs_large_mmap_opt_in, page_cache_targets, resident_floor_gib, shortfall,
     };
 
     const RAM: f64 = 125.0; // MemTotal of this box, GiB
@@ -729,6 +760,36 @@ mod memory_guard_tests {
         assert_eq!(resident_floor_gib("/nonexistent/m.gguf"), None);
     }
 
+    /// The cold-box sweep drops the target **and** the rest of the catalogue (handover §6.3): the
+    /// previous model's pages are the biggest consumer on this box (measured 78-80 GiB), so dropping
+    /// only the target's own files was the gap. Deduplicated, target first, empties skipped.
+    #[test]
+    fn the_page_cache_sweep_covers_the_catalogue_not_just_the_target() {
+        let catalogue = vec![
+            "/m/other.gguf".to_owned(),
+            "/m/target-00001-of-00002.gguf".to_owned(),
+            "/m/a-draft.gguf".to_owned(),
+        ];
+        let target = [Some("/m/target-00001-of-00002.gguf"), None, Some("/m/a-draft.gguf")];
+        assert_eq!(
+            page_cache_targets(&target, &catalogue),
+            vec![
+                "/m/target-00001-of-00002.gguf".to_owned(),
+                "/m/a-draft.gguf".to_owned(),
+                "/m/other.gguf".to_owned(),
+            ],
+            "target first, then the rest, no duplicates"
+        );
+
+        // no catalogue (an example, or a checkout whose agents were all skipped): only the target
+        assert_eq!(
+            page_cache_targets(&[Some("/m/target.gguf"), None, None], &[]),
+            vec!["/m/target.gguf".to_owned()]
+        );
+        // an empty path must not be handed to fadvise (it would count as a skipped file)
+        assert!(page_cache_targets(&[Some(""), None], &[]).is_empty());
+    }
+
     #[test]
     fn a_shortfall_is_reported_in_gib() {
         assert_eq!(shortfall(60.0, 82, 24), Some(46.0));
@@ -773,6 +834,7 @@ mod slot_save_path_tests {
             llama_cpp_execdir: "/data0/inference/llama.cpp".to_owned(),
             slot_save_path: slot_save_path.map(str::to_owned),
             memfree_reserve_gib: 8,
+            catalogue_model_paths: Vec::new(),
         }
     }
 

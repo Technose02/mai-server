@@ -853,6 +853,34 @@ measurement-style difference — 260 tokens and a different box state, not a con
 ctx-65536 sibling measured 15.5-15.7 the same day. Do not quote either number without saying how it
 was taken.)
 
+**D69 (2026-11-16, operator: highest priority) — a cold-box start drops the *whole catalogue's* page
+cache, never a file that a process has mapped.** D58 dropped only the target model's files, which
+flattened the number the loader needs while leaving the biggest consumer untouched: after a `cpu-moe`
+or `mmap` run it is *that* model's pages that fill `Cached` (measured 78-80 GiB returned by one
+`./dropfile`). So before a cold-box start the gateway now drops **every GGUF the catalogue names** —
+model, projector and draft of every loaded agent, deduplicated, 48 paths today → 57 shard files — on
+top of the target's own. Measured 2026-11-16 on the spare ports: `MemFree 46.0 -> 107.7 GiB` in one
+sweep, after which `gemma-4-31b` (63 GiB declared) loaded in 36 s and served, 0 `amdgpu_vm_validate`
+lines. The catalogue is read once at startup, so it lives on the backend (`LlamaCppBackend::
+catalogue_model_paths`, filled by `catalogue_page_cache_paths(&model_loader)` — which is why
+`main.rs` now builds the model loader *before* the two controllers), not in `LlamaCppRunConfig`, which
+has to stay comparable for the group key.
+
+**The sweep had to grow a guard that D58 did not need, and this is the load-bearing part:** a second
+gateway on this box can be serving one of those very files. Production runs from its own checkout, and
+`run_*.sh` can appear in any terminal — measured while landing this: a `run_local_vulkan.sh` instance
+(cwd `/data0/dev/rust/mai-server`, port 11434, `bge-m3` on 11441) started *during* the session. In
+`cpu-moe` the expert bytes are page-cache pages mapped into the process, and in `mmap` the weights
+*are* device userptr pages, where eviction is the `amdgpu_vm_validate()` failure that signed the
+desktop out three times. Dropping an unused page is free; dropping a mapped one is at best minutes of
+re-read and at worst a lost device. So `pagecache::mapped_model_files()` reads `/proc/*/maps` and
+`drop_page_cache` **keeps** any shard that appears there, reporting `(dropped, failed, kept_mapped)` —
+`57 dropped, 0 kept` on the live run (nothing maps a GGUF when one backend runs). Unit-tested by
+`mmap`ing a temporary `.gguf` and asserting it is detected and kept. The remaining exposure is honest
+and documented: a *device-side* copy (`mlock` weights live in a Vulkan0/ROCm buffer, not in maps) is
+not visible to that check, so a live `mlock` backend on another instance loses its file pages — a
+re-read, not a fault (measured: bge-m3 was resident throughout and kept serving).
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
