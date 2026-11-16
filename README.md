@@ -157,7 +157,8 @@ Agents are added beside it, never instead of it.
 > (P5.2, 2026-11-13), `/stop` as "go idle" (P5.3) and the `/model` readout with local replies to
 > command-only messages (**P5.4, 2026-11-14**). What is left of the decision is the withdrawal of the
 > admin API (P5.5, **landed 2026-11-16**). The target **deliberately** breaks OpenAI conformance on the bare host: there,
-> `model` is ignored. Steps: `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
+> `model` is ignored. The steps landed (P5.1-P5.5); the decisions are D43-D50 in
+> `docs/PLAN.md` §2.
 
 | surface | status |
 | --- | --- |

@@ -729,7 +729,7 @@ Manual end-to-end (documented in the plan, run once per phase 3): the swift15 sc
 precondition probe **P5.0** (measured PASS, 2026-11-11, `docs/unreviewed-areas.md` §28), **P5.1a** (the
 307) and **P5.1b** (2026-11-12: everything in §21.3 except the withdrawn admin API). **Pending:** the
 model half — §21.2's model rows and §21.4 (P5.2), then P5.3-P5.5. Implementation plan:
-`agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md` (steps P5.0-P5.7, with the precondition probe and the
+`docs/PLAN.md` D43-D50 + D72 + D75 (steps P5.0-P5.5 landed; P5.6 optional; the original plan, with the precondition probe and the
 open checks U1-U9).
 
 ### 21.1 What this fixes

@@ -1042,7 +1042,7 @@ which is deliberately not added (§8 keeps the length as the cheap 99 % of the c
 run. In that session the context-mode hooks failed `NODE_TOO_OLD` (Node 22.23.2 vs the ≥ 24.15.0 they
 need), which replaced `bash`, `ctx_execute` and large `read` results with boilerplate — so there are
 no greps behind the "only caller" style claims and nothing here was compiled. Each item named what to
-check; the checklist is U1-U9 in `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
+check; the checklist was U1-U9 in the P5 plan (now closed, `agentic-state/archive/P5-CHAT-MODEL-ROUTE-CONTRACT.md`).
 
 **Closed later the same day**, with Node 24.22.2: U1-U9 ran (answers in §5 of the task file), the gate
 set ran green, and one item here was itself corrected — the redirect is `308` (axum's

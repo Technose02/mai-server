@@ -307,7 +307,7 @@ DECIDED P5  **the chat route and the tracked chat model** (operator, 2026-11-09)
           the CHAT route (`/chat`, `/api/v1/…`), `/slot-n/api/v1/…` are the API routes, and the model
           the chat converses with is **tracked on the server** instead of derived from the running
           process. D43-D50; design amendment docs/kv-cache-profiles.md §21; implementation plan
-          `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`. **No code changed yet** — this is the
+          P5 plan (closed 2026-11-16, archived as `agentic-state/archive/P5-CHAT-MODEL-ROUTE-CONTRACT.md`). **No code changed yet** — this is the
           decision record, the §3.1 contract marks what it changes, and P5.0 (does a model switch
           preserve KV across a restart?) is the precondition probe that runs first.
           Why: `post_chat_completions_impl` resolves the model as `/model` > payload `model` >
@@ -1001,7 +1001,7 @@ additional `/agent/{agent}/v1/…` routes; **every existing route keeps its curr
 > `/api/v2/…` `404`, the three `404` classes logged distinctly) — the **model half is pending** (P5.2,
 > with P5.3-P5.5 behind it). Rows marked **live P5.1b** are behaviour; rows marked **P5** are still the
 > *decided target*, not today's behaviour; everything else is as shipped. Steps:
-> `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`, design `docs/kv-cache-profiles.md` §21. Note that
+> the archived P5 plan, design `docs/kv-cache-profiles.md` §21. Note that
 > the P5 rows **deliberately break OpenAI conformance on the bare host**: `model` is ignored there
 > (D44) and a client that needs model control addresses a slot route.
 
