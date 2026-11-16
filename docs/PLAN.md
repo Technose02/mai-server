@@ -4,21 +4,28 @@ Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measu
 `docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files) ·
 `../LLAMA_STRIX_HALO_KB.md` (the machine: decode law, load modes, every measured configuration).
 
-Branch: `branch-for-research-only` (tip `db8345b`), 36 commits ahead of `chat-model-tracking`, which is an
-ancestor → the merge is a fast-forward. **Status: P0-P5 are complete** (KV profiles, agents/aliases, the
-chat-route contract, the tracked chat model), **P3 is closed** (P3.1-P3.4 measured, P3.5 recommended for
-retirement), and the 2026-11-14 session added the serving/memory layer: **D56-D67** — the guard
-(`MemAvailable` only, `memory-gib` = the MemAvailable a start consumes), the load-mode policy (`mlock`
-everywhere it fits, `cpu-moe` for the 104 GiB window, `mmap`+GPU-experts refused), **ROCm as the desktop
-backend**, lazy+evicted embeddings, the page-cache preflight, and a full re-derivation of all 98 agent
-configs from their GGUF headers.
+Branch: **`chat-model-tracking`** (`branch-for-research-only` was fast-forwarded into it on 2026-11-14).
+**Status (2026-11-16): P0-P5 complete** (KV profiles, agents/aliases, the chat-route contract, the tracked
+chat model, the `/model` readout, **the admin API deleted**), **P3 closed and reviewed** (P3.1-P3.4
+measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow, shape **B1** with the B3 escape
+hatch), and the serving/memory layer is **D56-D75**:
 
-**Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the working guide (what changed and why,
-what to review, how to merge, what is open, and the traps).
+* guard on `MemAvailable` only, `memory-gib` = the `MemAvailable` a start consumes (D59/D67);
+* `mlock` everywhere it fits, `cpu-moe` for the 104 GiB window, **`mmap`+GPU-experts refused** (D60/D64);
+* **ROCm is the desktop backend** (D64), Vulkan keeps the full-GPU profile;
+* lazy + evicted embeddings (D65); the **whole catalogue's** page cache dropped before a cold-box start,
+  never a file a process maps (D58/D69);
+* a **refusal is one attempt with its reason in the `503` body** (D68);
+* the catalogue **folds to aliases**: 51 files = 51 process groups / 106 names (D73/D74);
+* **aliases of one group share the process** (D75); `slots.count` stays **S=1** (D71); a stream-key
+  registry, if ever built, is keyed by **profile** (D72).
 
-**Next phase: P5.4** (`/model` with no argument answers locally; a command-only `/model X` still forwards
-an empty prompt — decided as D50, not implemented), then P6.1 (SD pool borrow, parked on the D40
-decision), then the parked `slots.count` / S>1 (`agentic-state/SLOTS_VS_PROFILES.md`).
+**Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the live guide (state, the rules as
+implemented, the catalogue, open work in priority order, the traps, and a two-minute verification recipe).
+
+**Next:** P3.3's cold-box arm, R5's blob size (SWA checkpoints), P6.3's §29e set, and optionally P5.6 —
+the handoff §4 has the order and the preconditions. Every gate number lives in
+`docs/unreviewed-areas.md` §40.
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
