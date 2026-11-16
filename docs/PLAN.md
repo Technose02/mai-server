@@ -370,8 +370,8 @@ OPEN      stream-key isolation — no gateway registry exists; phase 4 closed wi
           registry has to answer "which SSE streams believe they own the one slot" *across* the
           `/chat/…` and `/{profile}/api/v1/…` route classes, and every shape I could defend
           (per-slot holder, per-request key, per-conversation id) changes a client-visible contract
-          (D40/D44/D45). Needs one operator decision: is the key the slot, the profile or the
-          `X-Conversation-Id`?
+          (D40/D44/D45). **Decided 2026-11-16 (D72): the profile.** Not built — the registry is a
+          separate step, and nothing in the request path changes until it is.
 CLOSED    group-key canonicity (KV-LOSS-FINDINGS C6) — **fixed 2026-11-13, D56.** The key is now the
           canonical form of the executed argv: `cache_ram`/`fit` are canonicalised (equal argv ⇒ equal
           key), and the seven sampling flags are no longer baked into the spawn at all (they are
@@ -880,6 +880,34 @@ re-read and at worst a lost device. So `pagecache::mapped_model_files()` reads `
 and documented: a *device-side* copy (`mlock` weights live in a Vulkan0/ROCm buffer, not in maps) is
 not visible to that check, so a live `mlock` backend on another instance loses its file pages — a
 re-read, not a fault (measured: bge-m3 was resident throughout and kept serving).
+
+**D70 (2026-11-16, operator decision) — the SD borrow stays **B1**, and the road back to **B3** is written
+down before it is needed.** P6.1 shipped as B1 (`lock_owned()` → a `PoolBorrow` that travels into the
+render's response body), and the operator confirmed that shape with one condition: *if anything turns out
+to be unstable or uncomfortable, the switch to B3 must be a documented, small step* — not a rediscovery.
+The trigger, the exact change, and the acceptance test are in
+`agentic-state/SD_POOL_BORROW_TASK.md` §6b ("the B3 escape hatch"); in one line: **B3 = the same borrow,
+held until the child reports idle instead of until the response body ends**, which needs
+`StableDiffusionServiceInPort` (or the config runner behind it) to signal "job done" — the one thing B1
+cannot see when a client drops its stream (§29e, unverified).
+
+**D71 (2026-11-16, operator decision) — `slots.count` stays at S=1; S>1 is a feature, not a switch.**
+`--parallel` is `1_u8` (`main.rs`), save/restore is always `id_slot = 0`, and the profile table is
+multiplexed onto that one live slot by save → restore — so `docs/preview-v2/host-policy.json`'s
+`slots.count: 2` is documentation, and stays documented as such. Measured price of S=2 (104 GiB MoE,
+`-c 262144`, `agentic-state/SLOTS_VS_PROFILES.md` §2): 22.0 → 17.84 t/s per stream, aggregate 35.67,
+and `n_ctx_per_slot` halves to 131072. If it is ever built, it is its own step sequence — expose
+`parallel`, pin `id_slot` per profile, extend the blob name (or prove profile↔slot), *then* raise
+`slots.count` — with the acceptance in `SLOTS_VS_PROFILES.md` §4.3.
+
+**D72 (2026-11-16, operator decision) — a stream-key registry, if it is ever built, is keyed by
+**profile**.** The open question in the OPEN line below has been "slot, profile or
+`X-Conversation-Id`"; the answer is the profile (`p0`, `p1`, …): it is the identity the KV blobs are
+already persisted under, it is what the routes already address (`/slot-n/…`), and it is the only one of
+the three that does not invent a fourth notion of "who owns the slot". `X-Conversation-Id` stays what it
+is today — a *resume hint* the client attaches, never a server-side owner. The registry itself is still
+**not built** (nothing changes today; this only fixes the shape so a future implementation cannot pick a
+third answer).
 
 ## 3. Target architecture (one paragraph)
 

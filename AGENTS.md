@@ -169,6 +169,13 @@ fired.
   *consumes*; the same agents now read `bge-m3` 5, lowram 34, 27B 30, the 104 GiB `mlock` 108 at ctx
   65536 / 111 at 262144). Read `staticmodelconfig/static_config_files/*.json` for what is shipped and
   `docs/PLAN.md` D66/D67 for why.
+* **Decisions of 2026-11-16 (D70-D72, do not re-open without asking):** the SD borrow stays **B1**
+  (the guard travels into the response body) with the **B3** escape hatch written down in
+  `agentic-state/SD_POOL_BORROW_TASK.md` §6b — switch only on one of the three listed triggers;
+  `slots.count` stays **S=1** (`--parallel` is not a switch, S>1 is a feature with its own step
+  sequence); a stream-key registry, if built, is keyed by **profile**, never by slot or
+  `X-Conversation-Id`. Plus: the whole catalogue's page cache is dropped before a cold-box start
+  (D69) and `gw-server/http` is unmaintained territory the agent may rewrite (Q2 answered).
 * **Backend policy on this box: Vulkan for LLM serving; ROCm is not a candidate (D52, 2026-11-13).**
   Decode is the metric that matters at scale and Vulkan wins it consistently on every model measured
   (104 GiB MoE: 22.1 vs 16.9 t/s; and `MODE=gpu` on ROCm does not even complete the load — it spins in

@@ -1,7 +1,8 @@
 # SD_POOL_BORROW_TASK — P6: stable diffusion borrows the pool (save → stop → render → lazy restore)
 
-Status: **decided by the operator 2026-11-11 (D51 in `docs/PLAN.md` §2); not implemented — P6.1 is
-blocked on Q3 at the end of §6** (how far the D40 guard reaches across an SD render; B1/B2/B3).
+Status: **P6.1 landed 2026-11-14 as B1** (operator: D70, 2026-11-16 — B1 confirmed, with the B3 escape
+hatch written down in §6b *before* it is needed). Q3 is answered: the borrow's guard travels into the
+response body.
 Evidence: `docs/unreviewed-areas.md` §29 (read from source, not run) + KV-LOSS-FINDINGS **C3**
 (2026-10-29: "keep it … KV saving on that stop path is a 3.2ff concern, knowingly deferred" — it never
 got picked up). Precondition measured by **P5.0** (§28): a blob saved before a stop restores into a
@@ -102,3 +103,37 @@ have, so the "special" class buys a third category and re-opens the data loss.
   The §4 test list ("a concurrent chat request waits on the lock, no second spawn") passes only with
   B1 or B3. **Re-read the code before choosing any of this** — the above was read from source on
   2026-11-12, never run.
+  **ANSWERED 2026-11-16 (operator, D70): B1 — and B3 stays documented as the escape hatch below.**
+
+### 6b. The B3 escape hatch (operator condition on D70, written before it is needed)
+
+B1 is what P6.1 shipped: `borrow_pool_for_render()` takes `activation_lock.lock_owned()` and moves the
+`PoolBorrow` into the render's **response body**. Its one known weakness is exactly the one it cannot
+see: a client that **drops** the stream releases the borrow while `sd-cli` may still be running (§29e is
+unmeasured). Today that is the residue documented in `docs/unreviewed-areas.md` §35.1.
+
+Switch to B3 **if** any of these show up (any one is enough — do not wait for a device loss):
+
+1. a render whose SSE body is dropped (tab closed, proxy timeout, `curl` interrupted) leaves an
+   `sd-cli` child running while a chat request then loads a model next to it;
+2. a chat request is served *while* a render is visibly still writing to its output file;
+3. §35.1 gets measured and the answer is "a dropped body does not kill the child" — that alone is the
+   trigger, because it turns B1's "usually" into a known hole.
+
+**The change, in three steps, smallest first:**
+
+1. **Widen the port with the one signal B1 lacks** — `StableDiffusionServiceInPort` gains
+   something like `async fn await_job_idle(&self)` (or `process_prompt` returns a
+   `(Sse, PoolBorrow-releasing handle)`), implemented in the adapter where the child actually lives
+   (`StableDiffusionConfigRunnerOutPort`), which is the only place that knows a job started and ended.
+   Until the child *exits*, nothing may take the borrow.
+2. **Keep the borrow alive past the body** — move the `PoolBorrow` from the response body into the
+   adapter's job handle (or into a task that awaits `await_job_idle()` and drops it), so the release
+   point is "the child is gone", not "the stream ended". The route body no longer owns the lock.
+3. **Acceptance (write these tests first):** (a) a client that drops the body mid-render keeps the pool
+   borrowed until the child exits — a chat request arriving then *waits*, and `sd-cli` is gone before
+   any model loads; (b) a normal render still serializes two concurrent requests; (c) `/stop` mid-render
+   aborts the child and releases the borrow once, not twice.
+
+**What B3 does *not* fix:** the `min_tokens` save gate (§35.2), the fact that only `zimageturbo` has
+been exercised (§35.3), and two gateways sharing ports (AGENTS §1 rule A). Those stay open either way.
