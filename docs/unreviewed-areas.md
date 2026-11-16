@@ -1538,7 +1538,7 @@ errors. What is still **not** verified, and what a next session should not assum
    so the *plumbing* is covered by tests; the render itself is a real `sd-cli` and therefore only in these
    probes.
 
-## 35. D69 — the catalogue-wide page-cache sweep (landed 2026-11-16)
+## 36. D69 — the catalogue-wide page-cache sweep (landed 2026-11-16)
 
 D58 dropped only the target's files; the operator's §6.3 asked for the catalogue. Now every cold-box
 start drops the target **plus every GGUF the catalogue names** (48 paths → 57 shard files), with one
