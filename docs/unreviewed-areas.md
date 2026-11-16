@@ -1393,8 +1393,8 @@ D56-D67 held up.
 
 **Verified, not taken on trust** (all on this box, `--no-https --port 18443`, backend ports
 11999/11998, nothing bound to 8443/11440/11441): `cargo test --release --workspace --
---test-threads=1` → 141 + 13 + 37 + 22 (+1 ignored) + 13 at the time (now 146 + 13 + 40 + 22 + 13, see
-§33), every line green; `/chat/` **200**; a real
+--test-threads=1` → 141 + 13 + 37 + 22 (+1 ignored) + 13 at the time (the current numbers are in
+§40), every line green; `/chat/` **200**; a real
 completion through the chat route (`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`, model tracked, 000 device
 errors); embeddings **lazy** (port closed at boot → `200` on `/api/v1/embeddings` → `bge-m3` spawned);
 the flagship `…-ud-q4-k-xl-cq8` (ctx 65536) loaded and answered — guard `113 + 6 ≤ MemAvailable 121.2 -
@@ -1462,8 +1462,8 @@ D50's two halves are live. Verified live on the spare ports with the rebuilt bin
 * `/model <alias> <question>` still forwards `<question>`; `/models are listed where?` is still an
   ordinary prompt (the command is the **first word** only).
 
-Tests: 5 unit (`model_command_tests`) + 3 integration (`chat_ui_integration.rs`) — 146 lib / 40
-integration in the workspace run.
+Tests: 5 unit (`model_command_tests`) + 3 integration (`chat_ui_integration.rs`) — the workspace
+run at the time was 146 lib / 40 integration (current numbers: §40).
 
 **Known limitations, documented rather than fixed.** (a) `/model` inside a **multimodal** content
 array is not detected (`process_last_user_prompt_in_chat_completions` reads string content only) —
@@ -1705,3 +1705,22 @@ PLAN D73; this is what a later session should not assume.
 5. **Not measured:** a *streamed* request for the second name of a group (the probe used
    `stream: false`); the process is shared, so the only untested part is the chunk's `model` string,
    which item 1 already states.
+
+## 40. Current gate numbers (as of 2026-11-16, the close-out commit)
+
+`cargo test --release --workspace -- --test-threads=1` →
+
+| suite | count |
+| --- | --- |
+| `gw-server` lib | **156** |
+| `gw-server` bin (`main.rs`) | 13 |
+| `chat_ui_integration` | **43** |
+| `inference-backends` lib | **24** (+1 ignored) |
+| `managed-process` lib | 0 |
+| `staticmodelconfig` lib | **13** |
+
+All green; `cargo test -q -p gw-server --lib` is green in parallel too (156). `cargo fmt --all --check`
+is **empty** with the pinned toolchain (`rust-toolchain.toml`: `1.98.0`, `rustfmt 1.9.0-stable`).
+
+Every earlier count in this file is a *historical* observation and says so at the point of use; this
+table is the one to compare against. `AGENTS.md` §4 carries the same numbers.
