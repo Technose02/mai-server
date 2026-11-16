@@ -360,7 +360,11 @@ DECIDED P6  **SD borrows the pool** (D51, 2026-11-11): save → stop LLM **and e
           (KV-LOSS-FINDINGS C3, `docs/unreviewed-areas.md` §29): an SD request stops the LLM and writes no
           blob. P6.1 — the save + the honest state + the embeddings stop + the lock — is independent of P5.2
           and may be taken first. Plan: `agentic-state/SD_POOL_BORROW_TASK.md`
-OPEN      no deep review is queued: **P3.4 has never had one**, and §25d already carries an
+CLOSED    **P3.4 is deep-reviewed (2026-11-16)** — verdicts upheld, one catalogue defect found
+          (`--cache-ram -1` on 24 gemma configs bypasses P3.4's 4096 default and puts up to one
+          context of KV state into host RAM outside the guard's accounting):
+          `docs/unreviewed-areas.md` §37. The fix is a 24-file config edit, waiting on the operator.
+OPEN      §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a
           tight budget it can evict the blob about to be restored) — queue it if the operator
           wants one

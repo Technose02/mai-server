@@ -1577,3 +1577,58 @@ landed in the same checkout (a second session committed `e880706` while this one
 touched disjoint hunks). The tree's counts, re-measured after `touch` + `--list`, are **152 lib
 (gw-server) + 13 bin + 43 integration + 24 lib (inference-backends, 1 ignored) + 13
 (staticmodelconfig)**. `AGENTS.md` §4 and the handover's test row carry the corrected numbers.
+
+## 37. Deep review of P3.4 (`--cache-ram`, 2026-11-16) — one defect, in the catalogue
+
+P3.4 was the last step of the KV-cache plan without a deep review (PLAN's OPEN line). This is it: the
+findings file (`agentic-state/P3.4-CACHE-RAM-FINDINGS.md`), the code that emits the flags, and the
+upstream implementation were re-derived against each other. **The measurements hold; the catalogue
+does not.** Verdicts first, then the defect.
+
+**Re-derived and upheld.**
+
+1. **The flag plumbing is right.** `DEFAULT_CACHE_RAM_MIB = 4096` (`llamacppconfig.rs`), `argv_args`
+   emits `--cache-ram <n>` always, `cache_ram` enters the group key in canonical form (so `null` and
+   `4096` are one process, D56 — `equivalent_spawns_are_one_group` pins it), and `0` disables while
+   `-1` means no *byte* limit (verified in the installed tree: `common/arg.cpp` help text, and
+   `tools/server/server-context.cpp:1597-1605` where a negative value skips the MiB limit).
+2. **"Binary, not graded" is the right reading of the table.** With `--cache-ram 0` the backend
+   constructs no `server_prompt_cache` at all (`server-context.cpp:1605-1607`), so the arm's 100 %
+   re-prefill follows by construction, not by noise; any positive value keeps states that the next
+   prompt restores wholesale.
+3. **`--no-cache-idle-slots` is an S>1 lever and the gateway never emits it** (`grep` over the tree:
+   no occurrence) — and upstream disables it with a warning when `--cache-ram 0`
+   (`server-context.cpp:1666-1668`). With `--parallel 1` there is no idle slot. Confirmed, no action.
+4. **`--cache-reuse 256` is emitted and always disabled** — the gateway passes it (P1.5 default) and
+   the backend answers `cache_reuse is not supported by …` for both reasons the findings name. It is
+   harmless explicitness; the finding's correction (not silent, and not only mmproj) stands.
+5. **The prompt cache dies with the process.** It lives inside `llama-server`, so a stop loses it —
+   which is exactly why P5's blob persistence exists and why the findings say prefix saving must not
+   rely on chunk shifting.
+
+**Defect (catalogue, not code): 24 gemma configs set `cache-ram: -1`, bypassing P3.4's own decision.**
+P3.4 decided "keep 4096 as the machine default" and the four largest flash-next configs correctly use
+`2048`. But 24 `gemma-4-*` files (ctx 262144, `q8_0` KV, declarations 16-52 GiB) carry `-1`, which
+upstream reads as *no byte limit*. The bound that remains is the **token** limit: the cache is
+constructed as `server_prompt_cache(limit_size_mib, n_ctx)`, and `update()` evicts while
+`n_tokens() > limit_tokens` (summed over all cached states) — with `limit_size = 0` the eviction rule
+degenerates to "n_ctx tokens of prompt state in total". So `-1` is not unbounded in bytes, but it does
+allow **one full context's worth of KV state in host RAM on top of the resident model**, plus each
+prompt's checkpoints, and the memory guard never sees it: `runtime.memory-gib` is the `MemAvailable` a
+start *consumes* (D67), while this grows later, during use. A gemma-31b that declares 37 GiB can
+therefore hold 37 + (its KV at 262144, the anchor D66 measured at 26.0 GiB) + checkpoints. That is the
+same class of defect D67 fixed on the start side, one direction along: the declaration describes the
+start, and the prompt cache is a growth the guard cannot promise away.
+
+**Recommended fix (not applied — it changes 24 of the operator's own configs):** set those 24 to
+`cache-ram: 4096`, the decided machine default; the P3.4 table shows the cache's *behaviour* is binary
+above 2048, so nothing is lost for a single conversation, and the byte ceiling becomes 4 GiB instead of
+"one context". 2048 is the alternative if the 262144 gemma windows should follow the big-agent
+operating point. Either way it is a one-line-per-file change with `apply_agent_configs.py` untouched
+(it does not write `cache-ram`).
+
+**Not verified here.** (a) No gemma run was made for this review — the byte estimate above is derived
+from the D66 KV anchors, and P3.4's own caveat (absolute `MemFree` is meaningless across arms) applies.
+(b) The R5 / SWA-checkpoint question (blob growth) is untouched: P3.4's subject has no SWA, so the
+recipe in `P3.4-CACHE-RAM-FINDINGS.md` §"Still open" is still the way to answer it. (c) S>1 remains
+parked (D71).
