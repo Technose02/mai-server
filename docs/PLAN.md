@@ -340,7 +340,8 @@ DONE P5.0  **the precondition probe, measured PASS** (2026-11-11, no code change
           agents and costs ~90 s of D20 retries per request; `usage.timings` no longer arrives through the
           gateway, so re-prefill counts come from the log, not the response — all in
           `docs/unreviewed-areas.md` §28/§27e.
-DONE P5.1b the routing half of the contract (D43, D46), 2026-11-12: `Profile::is_routable()` says entry 0
+DONE P5.1b the routing half of the contract (D43, D46), 2026-11-12: `Profile::has_url_segment()` (then
+          `is_routable()`) says entry 0
           (the chat profile) has no URL, so `/default/…` is a plain 404 while `from_url_segment("default")`
           still resolves it; the explicit `/api/v2/{*path}` 404 route is deleted so a wrong version 404s
           **by absence** through the root fallback (and is logged); `/{profile}/chat`, `/{profile}/chat/`
@@ -1020,7 +1021,7 @@ additional `/agent/{agent}/v1/…` routes; **every existing route keeps its curr
 | `/model <name>` and `/stop` prompt commands | **live P5.4** on the chat route (D48/D50): `/stop` saves then stops both backends; a command-only message answers locally; bare `/model` reports `chat model · serving · profile · kv` without loading anything. On an API route neither is scanned |
 | **P5** `/chat…` + `/api/v1/…` (bare host) | **the CHAT route**: model = `/model` prefix else the tracked `chat_model_alias`; payload `model` **ignored**, then rewritten to the resolved alias; the only route that may change the chat model and the only one that scans `/model` (D44) |
 | **P5** `/slot-n/api/v1/{*path}` | **the API routes**: model = payload `model`, else the tracked chat alias (`info`-logged); unresolvable → `503`, never a fallback; `/model` never scanned; never writes the chat entry (D45). `GET /slot-n/api/v1/models` stays open (no apikey) |
-| **live P5.1b** `/default/…` | **`404`, no redirect** — `default` is an internal profile (`p0`), not a URL segment: `Profile::is_routable()` is false for entry 0, while `from_url_segment("default")` still resolves it (D43) |
+| **live P5.1b** `/default/…` | **`404`, no redirect** — `default` is an internal profile (`p0`), not a URL segment: `Profile::has_url_segment()` is false for entry 0, while `from_url_segment("default")` still resolves it (D43) |
 | **live P5.1b** `/{profile}/chat`, `/{profile}/chat/`, `/{profile}/chat/{*path}` | **removed** — one UI document, on the chat route (D43). The D49 redirect that served this shape went with the route |
 | **live P5.1b** `/api/v2/{*path}` (and any other `vN`), `/{profile}/api/vN/…` | **`404` by absence**: the explicit `/api/v2` route is deleted, the root `fallback` answers and logs it; unknown suffixes *under* `v1` keep forwarding (D46) |
 | **live P5.1b** the three `404` classes | the client always gets the same bare `404`, **nothing echoed** (D13); the log tells them apart: (1) no route claims the path — `unmatched GET /api/v2/models -> 404`; (2) a first segment that is a profile name but does not route (unknown, disabled per D28, or `default`) — `profile segment 'default' does not route … -> 404`; (3) an unexpected path under a live `v1` root, forwarded, with the profile in the line — `unexpected POST-request to /slot-1/api/v1/tokenize` (D46) |

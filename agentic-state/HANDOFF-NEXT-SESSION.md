@@ -7,7 +7,7 @@ says "estimated". **The working tree is `/data0/dev/rust/mai-server-vibe`** (it 
 
 | | |
 |---|---|
-| branch / tip | **`chat-model-tracking`** — the session's commits are `761d29c` … `1f87886` (+ the docs commit that carries this file). `branch-for-research-only` was fast-forwarded into it on 2026-11-14 |
+| branch / tip | **`chat-model-tracking`** — the session's commits are `761d29c` … `e6ffa6f` (+ the close-out commits). `branch-for-research-only` was fast-forwarded into it on 2026-11-14 |
 | gates | `cargo test --release --workspace -- --test-threads=1` → **156 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
 | catalogue | **51 files = 51 process groups**, **106 names** (51 agent names + 55 aliases), **591 `/v1/models` entries**; 49 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts |
 | binary | `target/release/gw-server` — **rebuild after any move of the checkout** (§7.1) |
@@ -35,6 +35,7 @@ The authoritative committed docs are `AGENTS.md` §1-§5, `docs/PLAN.md` §2 (D1
 | **D75** | **aliases of one group share the process** (identity = `group_key`, not the whole config) and the answer's `model` is rewritten to the requested alias (non-streaming only) | three names of one group used to produce three spawns and two kills; now `qwen3.8-27b-thinking-ud-q4-k-xl` + `-low-thinking` = **1 spawn, 0 kills** |
 | **P5.5** | the **admin API is deleted** (`modelmanagerrouter.rs`, its mount, its example; `gw-server/http/curl.sh` rewritten) | D47; live: all four admin routes answer `404` with the ordinary `unmatched … -> 404` line |
 | **toolchain** | `rust-toolchain.toml` pins `1.98.0` (+`rustfmt`, `clippy`); repo-wide `cargo fmt --all` done once; `cargo fmt --all --check` is a gate | there was no pin, so `rustup update` silently changed rustfmt's opinion |
+| **aliases/profile** | `Profile::is_routable` → **`has_url_segment`** (the old name read as "this routes now"); every `run_*.sh` passes **`--kv-cache-profiles 4`** so `/slot-3/…` routes | the operator's pi agent got a 404 on `/slot-3/…`: the flag counts *table entries* and entry 0 is the chat profile (D43), so the default of 3 routes only `slot-1`/`slot-2`. Verified live: `profiles=4 … routed: slot-1, slot-2, slot-3`, all three `200` |
 | **P3.4 review** | deep-reviewed; one defect: 24 gemma configs carried `cache-ram: -1` (no byte limit, only the token limit `n_ctx` remains — up to one context of KV in host RAM outside the guard) → now `4096` | P3.4 was the last step of the KV plan without a review |
 
 Also closed: the review of D56-D67 (five defects: refusals ran *after* the page-cache drop; `…-cq8`
@@ -81,6 +82,13 @@ the only backend a cold-box `mmap` agent could run on.
 * **Refusals** (D68): one attempt for structural refusals, retried for transient ones, reason in the body.
 * **`/model`** (P5.4): bare = `chat model · serving · profile · kv` readout, loads nothing; command-only
   `/model X` switches and answers with the state; `/model X <prompt>` forwards the rest.
+* **The API routes are `/{profile}/api/v1/…`** and the profile count is `--kv-cache-profiles N`, which
+  counts **table entries** with entry 0 = the chat profile (no URL, D43). The flag's default of 3 routes
+  only `slot-1`/`slot-2`; **every `run_*.sh` here passes 4** so `slot-3` routes too (the operator's pi
+  agent uses it). Routing is `enabled ∧ has_url_segment` — `Profile::has_url_segment` (renamed from
+  `is_routable` on 2026-11-16) only says a profile *has* a segment, which is why `slot-3` answering
+  `true` there and `404` on the wire are both correct. `slot-3` is still one KV identity on the single
+  slot (S=1, D71), not a third live context.
 * **Admin API**: gone (P5.5/D47). Read side `/model`, write side `/model <alias>`, list `GET /v1/models`.
 
 ### 2.4 Embeddings, SD, slots
@@ -167,6 +175,15 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
     tracked; the rest is working state).
 12. **A `/model` name ending in `-<digits>`/`-small`/`-min`/`-max` is parsed as a ctx suffix** — name test
     agents without a numeric tail or they resolve to a different agent.
+13. **A `#` comment inside a `\`-continued command line ends the command.** Adding a comment between
+    `--log-request-info \` and the next flag made the launcher run `--rocm …` as a *second* command, so
+    the gateway would have started without its backend flag, its reserve and its profile count. Put
+    explanations above the command; verify with `bash -n` **and** by looking at the actual argv
+    (`grep -o 'profiles=[0-9]* table entries, routed: .*' logs/gateway-*.log`).
+14. **`/slot-3/…` is `404` unless the process was started with `--kv-cache-profiles 4`** — the flag counts
+    table entries, not URL segments (D43). Check the startup line
+    `profiles=N table entries, routed: …` before debugging anything else; a 404 for a *disabled* profile
+    logs `profile segment 'slot-3' does not route`, which is a different 404 class from `unmatched …`.
 
 ## 7. Where the evidence is
 

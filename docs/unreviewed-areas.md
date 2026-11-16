@@ -1724,3 +1724,33 @@ is **empty** with the pinned toolchain (`rust-toolchain.toml`: `1.98.0`, `rustfm
 
 Every earlier count in this file is a *historical* observation and says so at the point of use; this
 table is the one to compare against. `AGENTS.md` §4 carries the same numbers.
+
+## 41. Profiles on the wire (2026-11-16, after the operator's pi agent hit a 404)
+
+`/slot-3/api/v1/…` answered `404` with `profile segment 'slot-3' does not route`. Not a regression: the
+gate is `44f265d` (P2 step 2.1) and the arithmetic is D43's — `--kv-cache-profiles N` counts **table
+entries**, entry 0 is the chat profile and has no URL, so the default `3` enables
+`default`/`slot-1`/`slot-2` and routes two. `slot-3` needs 4. Everything in the tree already said so
+(`profile.rs`'s own comment on the entry, the module doc's D43 paragraph, the test
+`routing_only_accepts_the_enabled_subset`, the design doc §5); what misled was the **method name**
+`is_routable`, which returns `index > 0` and therefore `true` for `slot-3` at any count. Renamed to
+`has_url_segment` with a doc comment that says what it is not, and the test now pins both halves.
+
+**Changed:** the five `gw-server` launchers pass `--kv-cache-profiles 4`; `run_sd_examples.sh` and
+`run_kolibri.sh` do not start a gateway and are untouched.
+
+**Verified:** mirroring `run_local_rocm.sh`'s exact flag set on the spare ports gave
+`profiles=4 table entries, routed: slot-1, slot-2, slot-3` and `200` for `/slot-1|2|3/api/v1/models`;
+the flag's absence gives `404` for `slot-3` and `routed: slot-1, slot-2`.
+
+**Not verified:** a *restarted* pi agent end-to-end on `slot-3` — the route answers, but no completion
+was driven through `/slot-3/api/v1/chat/completions` on this box today (the harness itself was not
+available). Two things to keep in mind when it is: an API-route request must **name a model** (D45) or
+it inherits the tracked chat model, and `slot-3` is a KV *identity* on the single slot (S=1, D71), so
+three profiles mean three saved contexts and serialized switches, not three live contexts.
+
+**A trap worth keeping:** a `#` comment placed inside a `\`-continued command line ends the command —
+the first version of the launcher patch would have started the gateway *without* `--rocm`,
+`--memfree-reserve-gib 6` and the profile flag, with the remaining words run as a second command
+(reproduced with a three-line bash script before fixing). `bash -n` does **not** catch it; looking at the
+spawned argv or the `profiles=N … routed:` log line does.
