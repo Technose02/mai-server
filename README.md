@@ -236,6 +236,10 @@ box, and it is the only backend a cold-box `mmap`-with-GPU-experts agent can run
 needs `ALLOW_LARGE_MMAP=1`; it is refused by default on both backends). The ROCm launcher passes
 `--memfree-reserve-gib 6` — the fully-resident 104 GiB agent (`…-cq8-262k`, 18 t/s at ctx 262144)
 consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
+Every `run_*.sh` also passes **`--kv-cache-profiles 4`**: the flag counts *table entries* and entry 0 is
+the chat profile, which has no URL (D43), so the flag's own default of 3 routes only `slot-1` and
+`slot-2` — `slot-3` would answer `404`. 4 enables and routes all three (`profiles=4 table entries,
+routed: slot-1, slot-2, slot-3`).
 Its ctx-65536 sibling (`…-cq8`) consumes 108 (measured 121.2 -> 13.5 GiB available, 2026-11-14) and
 holds ~110 resident.
 See `../LLAMA_STRIX_HALO_KB.md` §12.2 for every measured number.

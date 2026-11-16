@@ -132,6 +132,10 @@ fired.
 ## 3. Facts that must not be re-learned
 
 * Exactly one `llama-server` (`--parallel 1`, `id_slot 0`); a model switch is stop + start.
+* **The launchers pass `--kv-cache-profiles 4`** — the flag counts *table entries* and entry 0 is the
+  chat profile (no URL, D43), so its default of 3 routes only `slot-1`/`slot-2` and `/slot-3/…` is a
+  `404`. 4 enables and routes all three. `Profile::has_url_segment` (formerly `is_routable`) says only
+  that a profile *has* a segment; routing is the enabled subset (`from_url_segment_enabled`).
 * **Stable diffusion borrows the pool — P6.1/P6.2 landed 2026-11-14 (D51).** `/api/sd/{config}` (the only
   SD route, root-only) spawns `sd-cli` per request, which needs the whole pool, so the route **borrows**
   it: one `ModelsServiceInPort::borrow_pool_for_render` takes the D40 activation lock **as an owned guard

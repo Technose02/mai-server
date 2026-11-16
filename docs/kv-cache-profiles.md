@@ -301,7 +301,7 @@ ensure_served(profile, model_alias):
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | total budget (effective = `min(N, avail − reserve)`) |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | startup sweep: delete unused entries older than N days |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | do not persist contexts shorter than this |
-| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many entries of `PROFILES` are enabled |
+| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` (the shipped `run_*.sh` pass **4**, which is what routes `slot-3`) | how many entries of `PROFILES` are enabled |
 
 Reserve: 10 GiB or 2 % of the filesystem, whichever is larger.
 

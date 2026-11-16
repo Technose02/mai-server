@@ -25,8 +25,14 @@ export LLAMA_SERVER_SLOTS_N_DIFF=40
 source .env
 RUST_LOG=reqwest=info \
 MAISERVER_LOG=info \
+# `--kv-cache-profiles 4`: the flag counts TABLE ENTRIES and entry 0 is the chat profile, which has
+# no URL (D43). 4 therefore enables default/slot-1/slot-2/slot-3 and routes the three that have
+# segments — the flag's own default of 3 would leave `/slot-3/api/v1/...` a 404 (operator's pi agent,
+# 2026-11-16). The comment has to live *here*: a `#` inside the continued command line would end the
+# command and the remaining flags would be run as a separate command.
 cargo run --release -p gw-server -- \
   --api-key $MAI_SERVER_APIKEY \
   --log-request-info \
+  --kv-cache-profiles 4 \
   --memfree-reserve-gib 6 \
   --rocm 2>&1 | tee -a "$LOGFILE"
