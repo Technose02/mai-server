@@ -312,11 +312,19 @@ impl DefaultModelsService {
                 refused_retryably = true;
             }
 
-            // readiness is decided by the *process configuration*, never by the alias string:
-            // two names can share one process (thinking variants, bare name vs `-max`, …)
+            // Readiness is decided by the *process configuration*, never by the alias string:
+            // two names can share one process (thinking variants, bare name vs `-max`, …). Since D75
+            // that is a group-key comparison, so a name whose alias differs from the running one is
+            // served without a reload instead of waiting for a restart that would never match.
             if let LlamaCppProcessState::Running(running_config) = &state
-                && *running_config == wanted
+                && running_config.args_handle.group_key() == wanted.args_handle.group_key()
             {
+                if running_config.args_handle.alias != wanted.args_handle.alias {
+                    info!(
+                        "backend serves '{}' already - '{}' is the same configuration group, no restart",
+                        running_config.args_handle.alias, wanted.args_handle.alias
+                    );
+                }
                 return Ok(());
             }
 
@@ -805,11 +813,23 @@ impl ModelsServiceInPort for DefaultModelsService {
                 .get_llamacpp_state()
                 .await;
 
+            // **D75: the process identity is the group key, not the whole config.** `group_key`
+            // deliberately excludes `--alias`/`--api-key` (D56) — two names for one configuration are
+            // one process. Comparing the full struct instead made a name change (`gemma-4x` vs
+            // `gemma-4x-thinking`, aliases of one agent with different payload defaults) look like a
+            // model switch: measured 2026-11-16, three names of one group produced three
+            // `spawning llama-server` and two kills. The alias is *not* part of the KV identity either
+            // (`config_key_of` hashes model path, ctx, cache types, flash-attn), so nothing is lost by
+            // serving the second name from the running process.
             if let LlamaCppProcessState::Running(running) = &state
-                && *running.args_handle == *wanted_cfg
+                && running.args_handle.group_key() == wanted_cfg.group_key()
             {
-                // The wanted configuration is already running — a profile-only switch
-                // performs no restart (the whole point of the design).
+                if running.args_handle.alias != wanted_cfg.alias {
+                    info!(
+                        "alias switch without a restart: '{}' is served by the running process for '{}' (same configuration group)",
+                        wanted_cfg.alias, running.args_handle.alias
+                    );
+                }
                 let (current_profile, same_profile) = {
                     let kv_state = self.kv_state.lock().unwrap();
                     (
@@ -826,7 +846,8 @@ impl ModelsServiceInPort for DefaultModelsService {
             } else {
                 // a model switch is about to stop the running backend, after which the
                 // process state no longer carries its configuration — remember it (design
-                // §9: the pre-stop save needs it). A matching configuration changes nothing.
+                // §9: the pre-stop save needs it). Reaching this branch means the group keys differ
+                // (an alias-only change returns above, D75).
                 if let LlamaCppProcessState::Running(running) = &state
                     && running.args_handle.group_key() != wanted_cfg.group_key()
                 {
@@ -4530,6 +4551,51 @@ mod kv_state_tests {
             llm.starts.load(Ordering::SeqCst),
             4,
             "the retry budget, and no more"
+        );
+    }
+
+    /// D75: two names of one configuration group are **one process**. Naming the second must not
+    /// stop, save, restart or reload anything — before this, the full-struct comparison made an
+    /// alias-only change look like a model switch (measured live: three names, three spawns, two
+    /// kills), and the alias is not part of the KV identity (`config_key_of` hashes model path, ctx,
+    /// cache types, flash-attn only), so nothing has to be saved either.
+    #[tokio::test]
+    async fn an_alias_only_switch_restarts_nothing_and_tracks_the_new_name() {
+        let cfg_a = test_args("modelA", "/m/a.gguf", ContextSize::T262144);
+        let cfg_b = test_args("modelA-thinking", "/m/a.gguf", ContextSize::T262144);
+        assert_eq!(
+            cfg_a.group_key(),
+            cfg_b.group_key(),
+            "the two names must be one group for this test to mean anything"
+        );
+        let (service, llm, kv) = service_with(
+            LlamaCppProcessState::Running(run_config(&cfg_a)),
+            HashMap::from([
+                ("modelA".to_owned(), cfg_a.clone()),
+                ("modelA-thinking".to_owned(), cfg_b.clone()),
+            ]),
+            false,
+        );
+
+        let served = service
+            .ensure_chat_model_is_served(Some("modelA-thinking".to_owned()), &no_cancel())
+            .await
+            .unwrap();
+
+        assert_eq!(served, "modelA-thinking");
+        assert_eq!(
+            llm.starts.load(Ordering::SeqCst),
+            0,
+            "no start was issued: the running process already serves this group"
+        );
+        // the tracked name follows the request even though the process did not change
+        assert_eq!(service.current_chat_model().await, "modelA-thinking");
+        // and the KV state still says what the *process* holds
+        let kv = kv.lock().unwrap();
+        assert_eq!(
+            kv.last_known_cfg.as_ref().map(|cfg| cfg.alias.clone()),
+            None,
+            "nothing was remembered as a switch-away: no model switch happened"
         );
     }
 

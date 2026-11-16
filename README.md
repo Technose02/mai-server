@@ -321,6 +321,13 @@ because every variable that used to be set there was a no-op or harmful (see the
 * **One language model at a time.** Asking for another agent or model stops the current
   process and starts the next. Two concurrent requests for different models cannot both win;
   the later one wins and the earlier one waits for its turn.
+* **Names that differ only in payload defaults share the running process** (D75). Two aliases of one
+  agent (`…-thinking` vs `…-low-thinking`, i.e. a different `temperature`/`reasoning-effort`) switch with
+  **no reload** — the gateway injects those per request. The answer's `model` names the alias that was
+  asked for (non-streaming; a streamed answer carries the process's own `--alias` in its chunks, because
+  the SSE body is proxied byte for byte). Names that differ in anything a *process* is built from —
+  ctx size, KV types, load mode, `cpu-moe`, draft/projector, `reasoning`/`reasoning-budget` — are
+  different processes and do reload.
 * **No load timeout.** A 93.7 GB model may need minutes. While waiting, the gateway logs
   `waiting for languagemodel backend '…' for 40s (state: Starting)` every 10 s. It gives up only
   when the name cannot be resolved, the backend died four times in a row for the same target, or the

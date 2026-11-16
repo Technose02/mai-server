@@ -300,10 +300,10 @@ unless the step is about loading a model on purpose.
   (the admin API is deleted, §3.1), and it recorded the operator's decisions **D70-D72**: the borrow
   stays **B1** with the **B3 escape hatch** written down (`SD_POOL_BORROW_TASK.md` §6b),
   `slots.count` stays **S=1**, and a stream-key registry, if built, is keyed by **profile**.
-  **What is actually next:** the alias-reload design question (§38.5 — naming another alias of the same
-  group still reloads the model, because the whole run config is compared and it contains `--alias`),
-  P3.3's cold-box arm, R5's blob size (SWA checkpoints), P6.3's §29e set and P5.6 (persist the tracked
-  chat model across restarts, optional).
+  **D75 closed the alias-reload question** (aliases of one group share the process; the answer's `model`
+  is rewritten for non-streaming bodies, §39). **What is actually next:** P3.3's cold-box arm, R5's blob
+  size (SWA checkpoints), P6.3's §29e set and P5.6 (persist the tracked chat model across restarts,
+  optional).
 * **Node is 24.22.2 since 2026-11-09*** **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

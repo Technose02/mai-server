@@ -961,6 +961,30 @@ is not. Re-add `model-draft` when the backend supports MTP drafts; the field is 
 Verified: `/v1/models` is still the same 591 entries (the draft is not part of the payload), and the
 three names of the folded gemma agent answer.
 
+**D75 (2026-11-16, operator decision: option B) — aliases of one configuration share one process, and the
+answer names the model that was asked for.** The process identity is `group_key()` (which by D56 excludes
+`--alias`/`--api-key`), so the §9 case table and `wait_until_served` now compare group keys instead of the
+whole `LlamaCppRunConfig`. Before that, naming an alias whose *payload-only* defaults differed
+(`temperature`, `reasoning-effort`, …) looked like a model switch: save → stop → reload → restore.
+Measured 2026-11-16: `qwen3.8-27b-thinking-ud-q4-k-xl` and its `-low-thinking` alias (differing only in
+`reasoning-effort`) now answer from **one spawn, zero kills**, and the log says `alias switch without a
+restart: '…-low-thinking…' is served by the running process for '…thinking…' (same configuration group)`.
+
+Why it is safe: everything that reaches the argv is in the group key. The fields that differ between such
+aliases are payload defaults only — `D56` removed the seven sampling flags from the spawn line, and
+`chat_template_kwargs`/`reasoning_effort` were never in it; the gateway injects them per request through
+`apply_request_defaults`. `reasoning`/`reasoning_budget` **are** process flags (llama.cpp has no other
+way), they **are** in the key, and so `gemma-4-12b-it-thinking` vs `-non-thinking` keeps its two
+processes — that reload is correct, not a regression (verified: the spawn lines differ by
+`--reasoning on` vs `--reasoning off`, which is in both the argv and the key).
+
+The answer's `model` field: llama.cpp reports its own `--alias` for chat completions
+(`oaicompat_model = meta->model_name`), so the gateway rewrites it to the requested alias — **for
+non-streaming responses only**. The SSE body stays byte-for-byte upstream's (resumable streams, D42/P4:
+`resumable_streams_are_not_byte_perturbed`), so a *streamed* answer still carries the process's first name
+in its chunks. That limit is stated in `docs/unreviewed-areas.md` §39; a per-chunk rewrite would trade a
+cosmetic field for that invariant.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

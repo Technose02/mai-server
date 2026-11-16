@@ -696,10 +696,72 @@ async fn post_chat_completions_impl(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    application_config
+    let streaming = payload_streams(&payload);
+    let response = application_config
         .openai_chat_completions_service()
         .process_chat_completions_json(client_headers, payload)
-        .await
+        .await?;
+
+    // D75: the backend reports its own `--alias` in a chat response (llama.cpp sets
+    // `oaicompat_model = meta->model_name`), so naming an alias of the running configuration would
+    // answer with the *other* name. Rewrite it to what the client asked for — non-streaming only:
+    // the SSE body is proxied byte for byte on purpose (resumable streams, P4/D42), and a per-chunk
+    // rewrite would break that invariant for a cosmetic field. See docs/unreviewed-areas.md §39.
+    if streaming {
+        return Ok(response);
+    }
+    Ok(rewrite_response_model(response, &served_model).await)
+}
+
+/// Is the (already serialized) chat payload a streaming request?
+fn payload_streams(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| value.get("stream").and_then(|stream| stream.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Replace `model` in a non-streaming completion body with the alias actually requested, keeping
+/// status and headers. Anything that is not a JSON object with a `model` field is returned untouched
+/// (a proxy response, an error, a body type we do not own) — this must never change an answer, only
+/// the name in it.
+async fn rewrite_response_model(response: Response<Body>, served_model: &str) -> Response<Body> {
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024 * 1024).await else {
+        error!(
+            "could not read the completion body to rewrite its model field - returning it as-is"
+        );
+        return Response::from_parts(parts, Body::empty());
+    };
+    let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    let Some(model) = json.get("model").and_then(|model| model.as_str()) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    if model == served_model {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    let Some(object) = json.as_object_mut() else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    object.insert(
+        "model".to_owned(),
+        serde_json::Value::String(served_model.to_owned()),
+    );
+    let body = match serde_json::to_vec(&json) {
+        Ok(body) => body,
+        Err(error) => {
+            error!(
+                "could not serialize the rewriten completion body ({error}) - returning it as-is"
+            );
+            bytes.to_vec()
+        }
+    };
+    // the length changed: drop the upstream's framing headers so axum recomputes them
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    parts.headers.remove(axum::http::header::TRANSFER_ENCODING);
+    Response::from_parts(parts, Body::from(body))
 }
 
 async fn post_embeddings(
@@ -1191,5 +1253,63 @@ mod model_command_tests {
             }]
         });
         assert_eq!(take_chat_model_command(&mut multimodal), None);
+    }
+}
+
+#[cfg(test)]
+mod response_model_rewrite_tests {
+    use super::{payload_streams, rewrite_response_model};
+    use axum::{
+        body::Body,
+        http::{Response, StatusCode, header::CONTENT_LENGTH},
+    };
+
+    async fn body_of(response: Response<Body>) -> (StatusCode, String) {
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        (parts.status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// D75: llama.cpp answers with its own `--alias`, so naming an alias of the running configuration
+    /// would print the *other* name. The gateway rewrites it to what the client asked for.
+    #[tokio::test]
+    async fn the_answered_model_is_the_one_that_was_requested() {
+        let upstream = Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_LENGTH, "999")
+            .body(Body::from(
+                r#"{"id":"x","object":"chat.completion","model":"modelA","choices":[]}"#,
+            ))
+            .unwrap();
+        let (status, body) =
+            body_of(rewrite_response_model(upstream, "modelA-thinking").await).await;
+        assert_eq!(status, StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["model"], "modelA-thinking");
+        assert_eq!(json["id"], "x", "everything else is untouched");
+    }
+
+    /// Nothing to do: the same name. And a body that is not ours (an error, a proxy body) must come
+    /// back byte-identical, not be re-serialized or dropped.
+    #[tokio::test]
+    async fn a_matching_or_foreign_body_is_returned_unchanged() {
+        let same = Response::builder()
+            .body(Body::from(r#"{"model":"modelA"}"#))
+            .unwrap();
+        let (_, body) = body_of(rewrite_response_model(same, "modelA").await).await;
+        assert_eq!(body, r#"{"model":"modelA"}"#);
+
+        let not_json = "mocked-backend";
+        let foreign = Response::builder().body(Body::from(not_json)).unwrap();
+        let (_, body) = body_of(rewrite_response_model(foreign, "modelA").await).await;
+        assert_eq!(body, not_json);
+    }
+
+    #[test]
+    fn streaming_is_recognised_from_the_serialised_payload() {
+        assert!(payload_streams(r#"{"stream":true,"messages":[]}"#));
+        assert!(!payload_streams(r#"{"messages":[]}"#));
+        assert!(!payload_streams(r#"{"stream":false}"#));
+        assert!(!payload_streams("not json"));
     }
 }

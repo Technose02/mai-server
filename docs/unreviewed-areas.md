@@ -1659,20 +1659,19 @@ PLAN D73; this is what a later session should not assume.
    general normaliser: it does not rename, reorder or de-duplicate anything else.
 4. **Re-verified live after the fold** (2026-11-16, spare ports): `gemma-4-12b-it` (the keeper),
    `gemma-4-12b-it-thinking` (folded alias, `reasoning: "on"`) and `gemma-4-12b-it-non-thinking`
-   (folded alias, `reasoning: "off"`) each answered, and the **alias defaults visibly applied**:
-   `reasoning_content` was present for the keeper and `-thinking`, and **absent** for `-non-thinking`
-   (`content` `Four` vs `4`). So a folded name still carries its own payload defaults through
-   `apply_request_defaults`.
-5. **Found by that run: an alias switch reloads the model.** Three names of *one* group produced three
-   `spawning llama-server` + two `killing llama-cpp-process` lines. `group_key()` deliberately excludes
-   `--alias`/`--api-key` (D56), so the three names are one group — but `wait_until_served` and the §9
-   case table compare the **whole** `LlamaCppRunConfig`, which contains the alias, so naming a
-   different alias is treated as a model switch: save → stop → reload → restore (2 minutes on a 100 GiB
-   agent; the KV survives only because of the save/restore). This predates the fold (every alias
-   already behaved so), and it is why folding does not by itself reduce reloads. Fixing it is a design
-   decision, not a bug fix: the process is started with `--alias <first name>`, llama.cpp reports that
-   alias in `model`, so serving a second name without a restart means the gateway must rewrite the
-   *response's* `model` (or drop per-name `--alias`). Recorded, not changed.
+   (folded alias, `reasoning: "off"`) each answered (`reasoning_content` present/present/**absent**,
+   `content` `Four` vs `4`). **Correction, same day:** that difference is not the *payload* default —
+   `reasoning` is one of the two fields llama.cpp only accepts as a **process flag** (`--reasoning on`
+   appears in the spawn line and in `group_key`), so those two names are two processes *by design*, and
+   the reload between them is correct. The payload-defaults path is covered by the per-request injection
+   tests and by the D75 probe below (`reasoning-effort`, which never reaches the argv).
+5. **Found by that run and fixed the same day (D75): an alias switch reloaded the model.** Three names
+   produced three `spawning llama-server` + two kills, because `wait_until_served` and the §9 case table
+   compared the **whole** run config (which contains `--alias`) although `group_key()` excludes it (D56).
+   Now they compare group keys: `qwen3.8-27b-thinking-ud-q4-k-xl` and its `-low-thinking` alias (differing
+   only in `reasoning-effort`, payload-only) answer from **one spawn, zero kills**, and each answer names
+   the model that was asked for. The gemma `-thinking`/`-non-thinking` pair still reloads, correctly:
+   `reasoning` is a process flag and therefore in both argv and group key.
 6. **Also found: 12 gemma agents could not start at all** — `model-draft` (an MTP draft GGUF) makes
    llama.cpp b12315 abort at the first decode with
    `GGML_ASSERT(ubatch->embd_state && "this graph requires a state embedding")`
@@ -1683,3 +1682,26 @@ PLAN D73; this is what a later session should not assume.
    speculation — re-add it when the backend supports MTP drafts again.
 5. **The `created` field of `/v1/models` differs between dumps** (a timestamp). Any future comparison
    must exclude it, which is why it is named here.
+
+## 39. D75 — what the alias-share-a-process change does **not** cover (2026-11-16)
+
+1. **Streamed answers still carry the process's own alias.** llama.cpp sets the chat response's `model`
+   from `meta->model_name` (the `--alias` it was started with), and the gateway rewrites that field only
+   for **non-streaming** bodies. An SSE body is proxied byte for byte on purpose (resumable streams,
+   D42/P4, pinned by `resumable_streams_are_not_byte_perturbed`), so a streamed answer to
+   `/model <alias B>` still says `model: <alias A>` in its chunks. Cosmetic, but do not "fix" it without
+   deciding what happens to that invariant.
+2. **Process-level differences still reload, and must.** `reasoning`, `reasoning_budget`, ctx size, KV
+   types, load mode, `cpu-moe`, tensor overrides, draft/mmproj, `cache-ram`, spec flags — all in
+   `group_key()`, all in the argv. Two names that differ in any of them are two processes (measured:
+   `--reasoning on` in the spawn line of the `-thinking` name).
+3. **The KV identity is unchanged** and deliberately alias-free (`config_key_of` = model path + ctx +
+   cache types + flash-attn), so an alias switch touches neither the blob nor the dirty flag. Verified
+   by `an_alias_only_switch_restarts_nothing_and_tracks_the_new_name` (asserts `starts == 0` and that
+   nothing was remembered as a switch-away).
+4. **The rewrite never alters an answer, only its name**: a body without a `model` field, a non-JSON
+   body or an error response is returned byte-identical (unit test), and the rewritten case drops
+   `content-length` so axum reframes it.
+5. **Not measured:** a *streamed* request for the second name of a group (the probe used
+   `stream: false`); the process is shared, so the only untested part is the chunk's `model` string,
+   which item 1 already states.
