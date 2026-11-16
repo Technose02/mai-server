@@ -13,5 +13,8 @@
   "capabilities": [
     "completion"
   ],
-  "vocab-type": 4
+  "vocab-type": 4,
+  "aliases": [
+    "mxbai-embed-large-v1"
+  ]
 }

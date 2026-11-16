@@ -18,5 +18,25 @@
     "completion",
     "multimodal"
   ],
-  "vocab-type": 2
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "gemma-4-31b-it-non-thinking",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 64,
+        "top-p": 0.95,
+        "reasoning": "off"
+      }
+    },
+    {
+      "name": "gemma-4-31b-it-thinking",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 64,
+        "top-p": 0.95,
+        "reasoning": "on"
+      }
+    }
+  ]
 }

@@ -2,8 +2,7 @@
   "agent": "gemma-4-agentic-fastest-thinking",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf",
-    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-GGUF/mmproj-BF16.gguf",
-    "model-draft": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-GGUF/MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf"
+    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-26B-A4B-it-GGUF/mmproj-BF16.gguf"
   },
   "runtime": {
     "ctx-size": 262144,

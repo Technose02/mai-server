@@ -18,7 +18,7 @@ agent configs. Everything below is measured on this box unless it says "estimate
 | branch | **`branch-for-research-only`**, tip **`4335d3d`** (then merged into `chat-model-tracking`), 38 commits ahead of **`chat-model-tracking`**, which is an **ancestor** → the merge is a **fast-forward**, no conflicts |
 | tests | `cargo test --release --workspace -- --test-threads=1` → **152 + 13 + 43 + 24 (+1 ignored) + 13**, all green (the review session's five guard tests, P5.4's eight, D68's four and P6.1's five are in those numbers) |
 | binary | `target/release/gw-server`, built from this tree — **rebuild it after a move of the checkout** (§7.11) |
-| configs | **99 files** (98 re-derived + `…-cq8-262k` added) → 46 identities → **106 names** / **591 ids**. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
+| configs | **51 files** (folded from 99 on 2026-11-16, D73) → 46 identities → **106 names** / **591 ids** — unchanged names/ids, proved by two oracles. The review session corrected 13 of them: `…-cq8` 113 → **108** GiB and the twelve gemma-12b files 60/69 → **16/26** (§4a) |
 | backends | **ROCm is the desktop default** (`./run_rocm.sh`), Vulkan stays for the full-GPU profile and the `mmap` agents (`./run_vulkan.sh`) |
 | box state | nothing running; `MemAvailable` ~121 GiB; **8 GiB of swap still held from the crash residue** (a `swapoff/swapon` or reboot returns it) |
 
@@ -228,7 +228,10 @@ then P6.1 (SD pool borrow; parked on D40), and the parked `slots.count` / S>1 (a
    `--slot-save-path` + `POST /slots/0?action=save`, then `--ctx-checkpoints 0`).
 6. **Stream-key isolation registry** — still needs an operator decision (slot vs profile vs
    `X-Conversation-Id`) before code.
-7. **Alias folding (D66 proposal)** — 98 files collapse to 46 identities; 52 files differ only in
+7. ~~**Alias folding (D66 proposal)**~~ — **done 2026-11-16 (D73)**: 99 → **51 files**, 48 folded as
+   aliases, 106 names / 591 `/v1/models` entries unchanged (two oracles), `fold_alias_configs.py` in
+   the project root re-runs as a no-op. Original text for reference: 98 files collapse to 46 identities;
+   52 files differ only in
    `request-defaults` and should become aliases. Not executed.
 8. **Swap residue** — 8 GiB held from the 2026-11-13/14 crashes; `swapoff -a && swapon -a` or a reboot.
 

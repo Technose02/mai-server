@@ -1633,3 +1633,53 @@ from the D66 KV anchors, and P3.4's own caveat (absolute `MemFree` is meaningles
 (b) The R5 / SWA-checkpoint question (blob growth) is untouched: P3.4's subject has no SWA, so the
 recipe in `P3.4-CACHE-RAM-FINDINGS.md` §"Still open" is still the way to answer it. (c) S>1 remains
 parked (D71).
+
+## 38. D73 — the alias fold, and what it does not prove (2026-11-16)
+
+99 catalogue files became 51 (48 folded into aliases of 26 agents). The rule and the numbers are in
+PLAN D73; this is what a later session should not assume.
+
+1. **Aliases are not files any more.** `git log -- staticmodelconfig/static_config_files/<file>.json`
+   only shows the keeper's history now; a variant name lives inside the keeper's `aliases` array. Any
+   ownership/notification rule keyed on files points at the keeper, by design (that is why D66 deferred
+   the fold to its own pass).
+2. **The fold proves equivalence of the *configuration*, not of the *routes*.** The two oracles are
+   `name → (process key, effective request-defaults)` (before/after, including an in-memory simulation)
+   and the 591-entry `/v1/models` payload (ids, `meta`, capabilities). They do **not** cover two paths:
+   * `/{profile}/api/v1/…` and `/slot-n/…` resolve through the same loader, so they are covered by the
+     same map — but no request was actually sent for a *folded* name on an API route;
+   * anything keyed on the **file name** rather than the agent name (a script that reads
+     `static_config_files/<agent>.json` directly) is now wrong for 48 names. `audit_agent_configs.py`
+     and `apply_agent_configs.py` read every `*.json` and were re-run after the fold: the applier's
+     `--dry-run` reports `configs 51 changed 0`.
+3. **`fold_alias_configs.py` refuses what it cannot prove** rather than guessing: a group folds only if
+   one of its file agents sets a subset of the keys every other name in the group sets (the merge is
+   asymmetric). A future catalogue that adds a `reasoning-effort` to a keeper will simply fold less —
+   the script prints the refused groups and leaves them alone. It was written for this pass, not as a
+   general normaliser: it does not rename, reorder or de-duplicate anything else.
+4. **Re-verified live after the fold** (2026-11-16, spare ports): `gemma-4-12b-it` (the keeper),
+   `gemma-4-12b-it-thinking` (folded alias, `reasoning: "on"`) and `gemma-4-12b-it-non-thinking`
+   (folded alias, `reasoning: "off"`) each answered, and the **alias defaults visibly applied**:
+   `reasoning_content` was present for the keeper and `-thinking`, and **absent** for `-non-thinking`
+   (`content` `Four` vs `4`). So a folded name still carries its own payload defaults through
+   `apply_request_defaults`.
+5. **Found by that run: an alias switch reloads the model.** Three names of *one* group produced three
+   `spawning llama-server` + two `killing llama-cpp-process` lines. `group_key()` deliberately excludes
+   `--alias`/`--api-key` (D56), so the three names are one group — but `wait_until_served` and the §9
+   case table compare the **whole** `LlamaCppRunConfig`, which contains the alias, so naming a
+   different alias is treated as a model switch: save → stop → reload → restore (2 minutes on a 100 GiB
+   agent; the KV survives only because of the save/restore). This predates the fold (every alias
+   already behaved so), and it is why folding does not by itself reduce reloads. Fixing it is a design
+   decision, not a bug fix: the process is started with `--alias <first name>`, llama.cpp reports that
+   alias in `model`, so serving a second name without a restart means the gateway must rewrite the
+   *response's* `model` (or drop per-name `--alias`). Recorded, not changed.
+6. **Also found: 12 gemma agents could not start at all** — `model-draft` (an MTP draft GGUF) makes
+   llama.cpp b12315 abort at the first decode with
+   `GGML_ASSERT(ubatch->embd_state && "this graph requires a state embedding")`
+   (`src/llama-graph.cpp:232`, reached through `llama_batch_ext_select_n_embd_state` returning
+   `n_embd_out()` for a `LLAMA_CONTEXT_TYPE_MTP` context). Verified by measurement, not by reading: the
+   same agent **without** `model-draft` loads and decodes at 7.37 t/s, 0 asserts. Fixed in the
+   catalogue by removing the field from those 12 files (D74), which re-enables them without MTP
+   speculation — re-add it when the backend supports MTP drafts again.
+5. **The `created` field of `/v1/models` differs between dumps** (a timestamp). Any future comparison
+   must exclude it, which is why it is named here.

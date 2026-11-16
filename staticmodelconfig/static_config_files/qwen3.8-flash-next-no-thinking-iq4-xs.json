@@ -21,5 +21,18 @@
     "completion",
     "multimodal"
   ],
-  "vocab-type": 2
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "qwen3.8-flash-next-thinking-iq4-xs",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 20,
+        "top-p": 0.95,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0
+      }
+    }
+  ]
 }

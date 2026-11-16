@@ -2,8 +2,7 @@
   "agent": "gemma-4-31b-it-mtp",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/BF16/gemma-4-31B-it-BF16-00001-of-00002.gguf",
-    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/mmproj-BF16.gguf",
-    "model-draft": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/MTP/mtp-gemma-4-31B-it-BF16.gguf"
+    "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/mmproj-BF16.gguf"
   },
   "runtime": {
     "ctx-size": 262144,
@@ -21,5 +20,25 @@
     "completion",
     "multimodal"
   ],
-  "vocab-type": 2
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "gemma-4-31b-it-mtp-non-thinking",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 64,
+        "top-p": 0.95,
+        "reasoning": "off"
+      }
+    },
+    {
+      "name": "gemma-4-31b-it-mtp-thinking",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 64,
+        "top-p": 0.95,
+        "reasoning": "on"
+      }
+    }
+  ]
 }

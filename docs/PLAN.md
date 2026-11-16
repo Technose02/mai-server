@@ -791,10 +791,11 @@ profiles keep their intent); `q8_0` KV when KV exceeds the weights (gemma, flint
 as the last resort. Declarations above ~95 GiB need a clean box, and the memory guard says so per box
 rather than the config pretending otherwise.
 
-**Archive proposal, not executed:** 98 files collapse to **46 distinct process identities** — 27 groups
-hold 52 files that differ *only* in `request-defaults`, which is precisely what aliases (P5.3) are for.
-Folding them would cut the catalogue to ~46 files with the same 104 names. Not done here because it
-changes file ownership/notification per alias and deserves its own verified pass.
+**Archive proposal, +2 later executed (see D73):** 98 files collapse to **46 distinct process identities** —
+27 groups hold 52 files that differ *only* in `request-defaults`, which is precisely what aliases (P5.3)
+are for. Folding them would cut the catalogue to ~46 files with the same 104 names. Not done in D66's
+pass because it changes file ownership/notification per alias and deserves its own verified pass —
+**executed 2026-11-16 as D73** (51 files, same 106 names, same 591 ids).
 
 **D67 (2026-11-14) — `memory-gib` is the MemAvailable a start *consumes*, not the footprint it holds.**
 The fully-resident 104 GiB agent (`…-ud-q4-k-xl-cq8-262k`) was shipped declaring 116 GiB — the measured
@@ -913,6 +914,52 @@ the three that does not invent a fourth notion of "who owns the slot". `X-Conver
 is today — a *resume hint* the client attaches, never a server-side owner. The registry itself is still
 **not built** (nothing changes today; this only fixes the shape so a future implementation cannot pick a
 third answer).
+
+**D73 (2026-11-16, operator decision: "its own verified pass") — the catalogue folds to aliases, and the
+fold is proved rather than reviewed.** 99 files became **51**: 48 files whose *entire* difference was
+`request-defaults` are now alias entries of 26 agents, with `fold_alias_configs.py` (project root) doing
+the work and refusing anything it cannot prove. The rule is the loader's own
+(`staticmodelconfig::AgentAlias`: an alias may carry `request-defaults` and nothing else), plus the
+asymmetry of `RequestDefaults::merge_over`: an alias's keys win, but a key the **keeper** sets and the
+alias does not would be inherited — something a standalone file never did. So a group folds exactly when
+one of its *file agents* sets a subset of the keys every other name in the group sets (in practice the
+bare name without `reasoning`/`reasoning-effort`); such a group has a keeper, and every alias then
+reproduces its own effective defaults exactly. 99 files → 51, 0 groups refused under that rule.
+
+Why the "52 files → 27 groups" figure from D66 was optimistic: a first, stricter rule (every name sets
+every key the group uses) refused **20 of 26** groups — the bare name of each family sets fewer keys
+than its `-thinking`/`-non-thinking`/`-low`/`-medium` siblings. The correct keeper rule folds all of them
+without changing a single effective value.
+
+**Two oracles, both green.** (1) `fold_alias_configs.py` builds `name → (process configuration, effective
+request-defaults)` from the catalogue before and after (and from an in-memory simulation before it writes
+anything) and exits non-zero on any difference: **106 names, 51 files, identical map**. (2) The live
+frozen API: a gateway booted on the spare ports with `--no-chatui-model-ensure` (loads no weights) answers
+**the same 591 `/v1/models` entries** — ids, `meta`, capabilities — before and after, compared as sets
+with only the `created` timestamp excluded; `loaded 51 usable agent configuration(s)` in the log.
+Gates after: `cargo test --release --workspace -- --test-threads=1` (152 + 13 + 43 + 24 (+1) + 13) and
+`cargo fmt --all --check` clean.
+
+**What the fold changes for a human** (the reason D66 deferred it): a file now owns several names, so
+`git log -- staticmodelconfig/static_config_files/<file>.json` no longer tells you who touched one
+variant, and a notification/ownership rule keyed on files now points at the keeper. Names, ids, process
+groups and request defaults are unchanged — that is what the two oracles prove. Reverting is a
+`git revert`; re-running the script on an already folded catalogue is a no-op (0 files to fold, because
+aliases are not files).
+
+**D74 (2026-11-16, found by D73's live check) — the 12 gemma agents lose their MTP draft, because on
+this build it aborts the process.** Those agents carried `model-draft: …/MTP/gemma-4-*-MTP.gguf`, which
+makes llama.cpp create a `LLAMA_CONTEXT_TYPE_MTP` context; `llama_batch_ext_select_n_embd_state` then
+requires a state embedding for every batch (`n_embd_out()`), and the server path used here supplies none,
+so the first decode dies on `GGML_ASSERT(ubatch->embd_state && "this graph requires a state embedding")`
+(`src/llama-graph.cpp:232`, build b12315). Measured both ways: with the draft — three spawns, three
+asserts, zero answers; without it — one load, 7.37 t/s, `Four` / `4` answers, 0 asserts. All 12 files
+had it, so **none of the gemma agents could serve a token**, and nothing noticed because they had never
+been exercised since the catalogue re-derivation (`docs/unreviewed-areas.md` §31.1 — "only four agents
+were exercised"). Removed rather than worked around: MTP speculation is a speed feature, and a dead agent
+is not. Re-add `model-draft` when the backend supports MTP drafts; the field is one line per agent.
+Verified: `/v1/models` is still the same 591 entries (the draft is not part of the payload), and the
+three names of the folded gemma agent answer.
 
 ## 3. Target architecture (one paragraph)
 
