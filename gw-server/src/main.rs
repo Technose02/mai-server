@@ -271,7 +271,7 @@ fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus)
     // actually put in a path, and keeps the flag's own number as what it is - table entries.
     let routed: Vec<&str> = enabled
         .iter()
-        .filter(|profile| profile.is_routable())
+        .filter(|profile| profile.has_url_segment())
         .map(|profile| profile.url_name())
         .collect();
     let routed = if routed.is_empty() {

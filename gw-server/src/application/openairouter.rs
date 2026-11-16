@@ -102,7 +102,7 @@ pub fn create_router(
     //   message.
     //
     //   One UI document, on the chat route: `/{profile}/chat…` is gone (D43). The
-    //   chat profile is not a url segment at all (`Profile::is_routable`), so
+    //   chat profile is not a url segment at all (`Profile::has_url_segment`), so
     //   `/default/chat`, `/default/api/v1/…` and `/slot-1/chat/…` are all answered
     //   by the root fallback - a bare 404, logged, with nothing echoed back.
     let profile_routes = Router::new()

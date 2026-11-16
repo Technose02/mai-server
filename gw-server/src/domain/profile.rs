@@ -2,7 +2,7 @@
 //!
 //! A profile URL is `/{profile}/api/v1/…` — the **API routes**. The chat route is the bare host
 //! (`/chat`, `/api/v1/…`) and carries the chat profile implicitly: there is no `/default/…` and no
-//! `/{profile}/chat…` (D43), which is what [`Profile::is_routable`] encodes. The profile decides
+//! `/{profile}/chat…` (D43), which is what [`Profile::has_url_segment`] encodes. The profile decides
 //! which persisted KV cache is saved to and restored from. It does **not** decide which model is
 //! served (that stays alias-driven) and it is not a `llama-server` slot (there is exactly one
 //! slot, `id_slot = 0`).
@@ -95,7 +95,7 @@ impl Profile {
     /// `None` too, at every count: it is the chat profile and the chat route is the bare host, so
     /// `/default/…` is a 404 exactly like an unknown name (D43).
     pub fn from_url_segment_enabled(segment: &str, enabled: usize) -> Option<Self> {
-        Self::enabled(enabled).find(|p| p.url_name == segment && p.is_routable())
+        Self::enabled(enabled).find(|p| p.url_name == segment && p.has_url_segment())
     }
 
     /// The profile for requests without a profile segment. Always defined, because the first
@@ -130,13 +130,18 @@ impl Profile {
         self.index == 0
     }
 
-    /// Whether this profile has a URL segment. The chat profile (index 0) deliberately has
-    /// **none**: the chat route is the bare host (`/chat`, `/api/v1/…`), so there is no
-    /// `/default/…` (D43). It stays a table entry — and the most-used KV identity there is —
-    /// because [`Profile::default_profile`] and the diagnostics still resolve it; only the url
-    /// goes away. Answering `/default/…` with anything but `404` would advertise a segment that
-    /// is not part of the surface.
-    pub fn is_routable(self) -> bool {
+    /// Whether this profile **has a URL segment at all** — a property of the table, not of the
+    /// configuration. `slot-3` answers `true` here even at the default count, where it does **not**
+    /// route: routing is `enabled ∧ has_url_segment`, i.e. [`Profile::from_url_segment_enabled`],
+    /// because `--kv-cache-profiles N` enables the first N *table entries* (D43). The old name was
+    /// `is_routable`, which read as "this routes right now" and cost an afternoon (2026-11-16).
+    ///
+    /// The chat profile (index 0) deliberately has **none**: the chat route is the bare host
+    /// (`/chat`, `/api/v1/…`), so there is no `/default/…` (D43). It stays a table entry — and the
+    /// most-used KV identity there is — because [`Profile::default_profile`] and the diagnostics
+    /// still resolve it; only the url goes away. Answering `/default/…` with anything but `404`
+    /// would advertise a segment that is not part of the surface.
+    pub fn has_url_segment(self) -> bool {
         self.index > 0
     }
 }
@@ -219,8 +224,19 @@ mod tests {
                 "{name} must route when 3 profiles are enabled"
             );
         }
-        // defined but disabled -> no profile, i.e. a 404 at route time
-        assert_eq!(Profile::from_url_segment_enabled("slot-3", 3), None);
+        // defined but disabled -> no profile, i.e. a 404 at route time. The two halves are pinned
+        // separately because the first one *looks* like it should route: `slot-3` does have a URL
+        // segment (`has_url_segment() == true`), it is simply not in the enabled subset.
+        assert_eq!(
+            Profile::from_url_segment("slot-3").map(|p| p.has_url_segment()),
+            Some(true),
+            "slot-3 has a segment ..."
+        );
+        assert_eq!(
+            Profile::from_url_segment_enabled("slot-3", 3),
+            None,
+            "... but the default of 3 *table entries* enables default/slot-1/slot-2 only"
+        );
         assert_eq!(Profile::from_url_segment_enabled("slot-2", 2), None);
         // enabling more entries makes the same segment route again, no code change
         assert_eq!(
@@ -237,7 +253,7 @@ mod tests {
             assert_eq!(
                 routed,
                 Profile::enabled(count)
-                    .filter(|p| p.is_routable())
+                    .filter(|p| p.has_url_segment())
                     .map(|p| p.url_name())
                     .collect::<Vec<_>>(),
                 "count {count}: routing must be the enabled subset minus the chat profile"
@@ -255,7 +271,7 @@ mod tests {
     #[test]
     fn the_chat_profile_resolves_internally_but_never_from_a_url() {
         assert_eq!(Profile::default_profile().url_name(), "default");
-        assert!(!Profile::default_profile().is_routable());
+        assert!(!Profile::default_profile().has_url_segment());
         assert_eq!(
             Profile::from_url_segment("default"),
             Some(Profile::default_profile()),
@@ -280,7 +296,11 @@ mod tests {
         assert!(Profile::enabled(3).any(|p| p.is_default()));
         // and it is the only entry without a segment
         for profile in Profile::all() {
-            assert_eq!(profile.is_routable(), !profile.is_default(), "{profile}");
+            assert_eq!(
+                profile.has_url_segment(),
+                !profile.is_default(),
+                "{profile}"
+            );
         }
     }
 

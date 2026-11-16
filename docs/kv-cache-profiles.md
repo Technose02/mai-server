@@ -89,7 +89,7 @@ nested routers, which is the smaller diff: `/{profile}/chat`, `/{profile}/chat/`
 
 *As of P5.1b (2026-11-12)* the first three of those are **deleted** — `profile_chat_redirect`,
 `profile_chat_document` and `profile_chat_dispatch` are gone and `/{profile}/api/v1/{*path}` is the only
-profile route. Routing is now `Profile::is_routable()` (`index > 0`): entry 0 is the chat profile, which
+profile route. Routing is now `Profile::has_url_segment()` (`index > 0`): entry 0 is the chat profile, which
 has no URL, so `from_url_segment_enabled` never returns it and `/default/…` is a `404` like an unknown
 name — while `from_url_segment("default")` and `default_profile()` still resolve it, because it is still
 the KV identity `p0` that the bare host persists to. `--kv-cache-profiles N` still enables the **first N
@@ -781,7 +781,7 @@ stays true: routing decides *which rule* picks the alias, never *which model*.
   trailing-slash normalization must not be cached. **Landed 2026-11-09**, both sites, with the two
   tests that pinned `PERMANENT_REDIRECT` moved to `TEMPORARY_REDIRECT` (D49).
 * `--kv-cache-profiles N` keeps counting **table entries** (entry 0 is the chat profile and is not
-  routable — `Profile::is_routable()`), so `3` routs `slot-1` and `slot-2` — today's set minus
+  routable — `Profile::has_url_segment()`), so `3` routs `slot-1` and `slot-2` — today's set minus
   `default`. *(live, P5.1b; the wording is aligned in `profile.rs`, `model.rs`, the startup line and
   README — U9's four places.)*
 * The admin API is withdrawn (D47); the read side of what it was good for becomes `/model` with no
