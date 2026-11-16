@@ -363,7 +363,8 @@ DECIDED P6  **SD borrows the pool** (D51, 2026-11-11): save → stop LLM **and e
 CLOSED    **P3.4 is deep-reviewed (2026-11-16)** — verdicts upheld, one catalogue defect found
           (`--cache-ram -1` on 24 gemma configs bypasses P3.4's 4096 default and puts up to one
           context of KV state into host RAM outside the guard's accounting):
-          `docs/unreviewed-areas.md` §37. The fix is a 24-file config edit, waiting on the operator.
+          `docs/unreviewed-areas.md` §37. **Fixed the same day**: the 24 files are `cache-ram: 4096`
+          (the decided machine default; the four 104 GiB-class flash-next configs stay at 2048).
 OPEN      §25d already carries an
           ordering note for it (the budget pass runs before the activation's restore, so at a
           tight budget it can evict the blob about to be restored) — queue it if the operator

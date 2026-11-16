@@ -8,7 +8,7 @@
     "ctx-size": 262144,
     "cache-type-k": "q8_0",
     "cache-type-v": "q8_0",
-    "cache-ram": -1,
+    "cache-ram": 4096,
     "no-context-shift": true,
     "load-mode": "mlock",
     "memory-gib": 37

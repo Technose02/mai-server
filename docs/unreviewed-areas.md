@@ -1620,12 +1620,13 @@ therefore hold 37 + (its KV at 262144, the anchor D66 measured at 26.0 GiB) + ch
 same class of defect D67 fixed on the start side, one direction along: the declaration describes the
 start, and the prompt cache is a growth the guard cannot promise away.
 
-**Recommended fix (not applied — it changes 24 of the operator's own configs):** set those 24 to
-`cache-ram: 4096`, the decided machine default; the P3.4 table shows the cache's *behaviour* is binary
-above 2048, so nothing is lost for a single conversation, and the byte ceiling becomes 4 GiB instead of
-"one context". 2048 is the alternative if the 262144 gemma windows should follow the big-agent
-operating point. Either way it is a one-line-per-file change with `apply_agent_configs.py` untouched
-(it does not write `cache-ram`).
+**Fix applied 2026-11-16 (operator: "yes, continue").** All 24 files are now `cache-ram: 4096` — the
+decided machine default, applied literally: these are 12b-31b models at ctx 262144, not the 104 GiB
+class that P3.4 keeps at 2048 (the four `qwen3.8-flash-next-*` configs stay there). The byte ceiling is
+now 4 GiB instead of "up to one context", and the P3.4 table's binary behaviour above 2048 means a
+single conversation loses nothing. Verified: only that one key changed in each of the 24 files
+(`git diff` = 24 × `-1` → `4096`), `apply_agent_configs.py --dry-run` still reports **0 changes** over
+99 configs (it never writes `cache-ram`), `staticmodelconfig` 13/13 green.
 
 **Not verified here.** (a) No gemma run was made for this review — the byte estimate above is derived
 from the D66 KV anchors, and P3.4's own caveat (absolute `MemFree` is meaningless across arms) applies.
