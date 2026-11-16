@@ -431,7 +431,7 @@ Live (spare ports, rebuilt binary): bare `/model` JSON + SSE, `/model <27B>` com
 * Known limitation to document, not fix: `/model` in a **multimodal** content array is not detected —
   `process_last_user_prompt_in_chat_completions` only reads string content.
 
-### P5.5 — Withdraw the admin API (D47)
+### P5.5 — Withdraw the admin API (D47) — **LANDED 2026-11-16**
 
 Delete, do not runtime-disable (precedent: `/agent/{agent}` in 1.3a and `/api/{n_parallel}/…` in
 1.3b were pure deletions):

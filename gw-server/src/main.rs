@@ -902,11 +902,13 @@ async fn create_app(
         .merge(application::stable_diffusion_router(
             config.clone(),
             security_config.clone(),
-        ))
-        .merge(application::model_manager_router(
-            config.clone(),
-            security_config,
         ));
+    // D47 (P5.5, 2026-11-16): the admin API is **gone**, not disabled. `PUT /admin/llamacpp/llm`
+    // accepted a full run config and started a backend with arbitrary argv, bypassing the agent
+    // policy, the D40 activation lock, the §9 case table and the tracked chat alias — the one way to
+    // make `current_profile` lie. Its read side lives at `POST /api/v1/chat/completions` with
+    // `/model` (bare = state readout, P5.4) and its write side at `/model <alias>`. Deleting the
+    // routes means an old client gets the router's own `404` (D46), which is the intended answer.
 
     let router = if log_request_info {
         router.layer(axum::middleware::from_fn(

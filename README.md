@@ -156,7 +156,7 @@ Agents are added beside it, never instead of it.
 > `/default/…` are gone), and so did the **model half**: the tracked chat model + the API routes
 > (P5.2, 2026-11-13), `/stop` as "go idle" (P5.3) and the `/model` readout with local replies to
 > command-only messages (**P5.4, 2026-11-14**). What is left of the decision is the withdrawal of the
-> admin API (P5.5). The target **deliberately** breaks OpenAI conformance on the bare host: there,
+> admin API (P5.5, **landed 2026-11-16**). The target **deliberately** breaks OpenAI conformance on the bare host: there,
 > `model` is ignored. Steps: `agentic-state/CHAT_MODEL_ROUTE_CONTRACT_TASK.md`.
 
 | surface | status |
@@ -170,7 +170,7 @@ Agents are added beside it, never instead of it.
 | `/default/…` | **`404`** (P5.1b, D43), no redirect. `default` is the chat profile and is not a URL segment: entry 0 of the table has no url, the chat route is the bare host |
 | `/api/v2/…`, `/{profile}/api/v2/…` | `404` **by absence** (P5.1b, D46): no route claims a second version, so the root fallback answers and logs it. An unknown suffix *under* `v1` is still forwarded |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
-| `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | exists; bypasses the model policy (see gaps). **P5 (decided): withdrawn** — deleted outright, to be reworked or eliminated (D47) |
+| `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | **removed (P5.5, D47)** — deleted outright, not disabled: the router, its example and the `http/curl.sh` helper that used it are gone, so an old client gets the ordinary `404` (D46). Read side: bare `/model`; write side: `/model <alias>`; the model list stays at `GET /v1/models` |
 
 ### The two route classes (decided 2026-11-09; **live** since P5.2/P5.4 — both the url and the model rows)
 
@@ -470,10 +470,10 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    profile prefixes sharing one conversation id are not isolated. Phase 4 did not touch it —
    it is an open decision, ask before fixing ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md)
    §16b, [`AGENTS.md`](AGENTS.md) §5).
-6. The admin API can start a backend with arbitrary arguments, bypassing the agent policy, the
-   activation lock and (from P5) the tracked chat model. **Withdrawn by decision D47 (2026-11-09)** —
-   step P5.5 deletes it; until then it remains live and remains the one way to make `current_profile`
-   lie.
+6. ~~The admin API can start a backend with arbitrary arguments …~~ **Closed 2026-11-16 (P5.5, D47):**
+   the admin API is deleted, so there is no longer a way to start a backend that bypasses the agent
+   policy, the activation lock, the §9 case table and the tracked chat model. `/model` (P5.4) is the
+   read/write handle that replaced it.
 
 ## License
 

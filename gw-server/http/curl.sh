@@ -1,38 +1,38 @@
 #!/bin/bash
+# Scratch client for the gateway's current surface (rewritten 2026-11-16, P5.5/D47).
+#
+# The admin API is gone: `PUT/GET/DELETE /admin/llamacpp/{llm,embedding}` was withdrawn because it
+# started a backend with arbitrary argv, bypassing the agent policy, the D40 activation lock, the §9
+# case table and the tracked chat model. What replaces it is the chat route's own commands:
+#
+#   POST /api/v1/chat/completions with "/model"           -> state readout (no model call)
+#   POST /api/v1/chat/completions with "/model <alias>"   -> switch, then the state readout
+#   POST /api/v1/chat/completions with "/stop"            -> save the context, stop both backends
+#   GET  /v1/models                                       -> every name the catalogue can serve
+#
+# `source` is the wrong tool for the env file in this shell family (`dash` is /bin/sh here); `set -a`
+# plus a dot-source is what actually exports the variables.
+set -u
+working_dir="$(dirname "$0")"
+set -a; . "$working_dir/env.secret"; set +a
 
-working_dir="$(dirname $0)"
-
-source $working_dir/env.secret
-
-ENDPOINT_URL="https://${MAI_SERVER_HOST}:${MAI_SERVER_PORT}/admin/llamacpp"
+BASE_URL="https://${MAI_SERVER_HOST}:${MAI_SERVER_PORT}"
 AUTH_HEADER="Authorization: Bearer ${MAI_SERVER_APIKEY}"
 
-function start-process()
-{
-  curl -X PUT ${ENDPOINT_URL} -H "${AUTH_HEADER}" \
-  --json @$working_dir/$1
+# The chat route: `/model` bare reads, `/model <alias>` switches, `/stop` stops.
+chat() {
+  curl -s -X POST "${BASE_URL}/api/v1/chat/completions" -H "${AUTH_HEADER}" \
+    -H 'Content-Type: application/json' \
+    --json "$(printf '{"stream":false,"max_tokens":32,"messages":[{"role":"user","content":%s}]}' \
+      "$(printf '%s' "$1" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')")"
 }
 
-function get-process-state()
-{
-  curl -X GET $ENDPOINT_URL -H "${AUTH_HEADER}"
-}
-
-function stop-process()
-{
-  curl -X DELETE $ENDPOINT_URL -H "${AUTH_HEADER}"
-}
-
-#start-process devstral-small-2-24B-instruct-2512.json
-#start-process gemma-3-12b-it-qat-Q8_0.json
-#start-process gemma-3-27b-it-qat-Q8_0.json
-#start-process glm-4.6v-flash.json
-#start-process gpt-oss-120b-Q8_0.json
-#start-process granite-4.0-h-small.json
-#start-process nemotron-3-nano-30b-a3b.json
-#start-process phi-4-reasoning-plus.json
-#start-process qwen3-vl-30b-a3b-instruct.json
-#start-process qwen3-vl-30b-a3b-thinking.json
-
-stop-process
-get-process-state
+case "${1:-state}" in
+  state)  chat "/model" ;;          # what is tracked, what is loaded, kv on/off
+  stop)   chat "/stop" ;;           # saves the current context, then stops both backends
+  model)  chat "/model $2" ;;       # switch (and, because it is command-only, answer with the state)
+  ask)    chat "$2" ;;              # a real turn on the tracked chat model
+  models) curl -s "${BASE_URL}/v1/models" -H "${AUTH_HEADER}" ;;
+  *)      printf 'usage: %s [state|stop|models|model <alias>|ask <prompt>]\n' "$0" >&2; exit 2 ;;
+esac
+echo
