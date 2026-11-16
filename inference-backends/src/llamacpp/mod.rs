@@ -169,7 +169,10 @@ impl RunBackendProcess for LlamaCppBackend {
                  Vulkan backend.",
                 process_config.args_handle.alias,
             );
-            error!("refusing to start '{}': {reason}", process_config.args_handle.alias);
+            error!(
+                "refusing to start '{}': {reason}",
+                process_config.args_handle.alias
+            );
             tokio::spawn(async move {
                 let _ = notifier
                     .send(LlamaCppProtocol::ProcessRefused {
@@ -770,7 +773,11 @@ mod memory_guard_tests {
             "/m/target-00001-of-00002.gguf".to_owned(),
             "/m/a-draft.gguf".to_owned(),
         ];
-        let target = [Some("/m/target-00001-of-00002.gguf"), None, Some("/m/a-draft.gguf")];
+        let target = [
+            Some("/m/target-00001-of-00002.gguf"),
+            None,
+            Some("/m/a-draft.gguf"),
+        ];
         assert_eq!(
             page_cache_targets(&target, &catalogue),
             vec![

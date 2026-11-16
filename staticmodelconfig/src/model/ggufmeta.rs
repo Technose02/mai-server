@@ -200,7 +200,10 @@ impl ShardHeader {
 /// `<stem>-00001-of-00003.gguf` -> `<stem>-00002-of-00003.gguf`
 fn shard_path(path: &Path, shard: u32) -> PathBuf {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("gguf");
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
 
     // llama.cpp names splits `<prefix>-<shard:05>-of-<total:05>.gguf`
     let Some((left, total)) = stem.rsplit_once("-of-") else {
@@ -209,9 +212,7 @@ fn shard_path(path: &Path, shard: u32) -> PathBuf {
     let Some((prefix, shard_number)) = left.rsplit_once('-') else {
         return path.to_path_buf();
     };
-    let is_number = |value: &str| {
-        !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
-    };
+    let is_number = |value: &str| !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
     if !is_number(shard_number) || !is_number(total) {
         return path.to_path_buf();
     }

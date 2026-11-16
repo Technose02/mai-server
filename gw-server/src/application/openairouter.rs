@@ -656,7 +656,9 @@ async fn post_chat_completions_impl(
                 return Ok(activation_error_response(error));
             }
             if client_model.is_none()
-                && before.as_deref().is_some_and(|running| running != requested)
+                && before
+                    .as_deref()
+                    .is_some_and(|running| running != requested)
             {
                 warn!(
                     "a model-less /{}/api/v1 request inherited the chat model '{requested}' and switched the backend from '{}' - address the model explicitly to avoid that load",
@@ -890,7 +892,10 @@ fn activation_error_response(error: ActivationError) -> Response<Body> {
 /// This is the read side of the withdrawn admin API (D47) where the operator actually is (D50): it
 /// must never load a model — `get_running_languagemodel_alias` reads the managed process' state.
 async fn chat_state_readout(application_config: &Arc<dyn ApplicationConfig>) -> String {
-    let chat_model = application_config.models_service().current_chat_model().await;
+    let chat_model = application_config
+        .models_service()
+        .current_chat_model()
+        .await;
     let serving = application_config
         .models_service()
         .get_running_languagemodel_alias()
@@ -1156,7 +1161,11 @@ mod model_command_tests {
             "what does /model do?",
         ] {
             let mut payload = chat_payload(text);
-            assert_eq!(take_chat_model_command(&mut payload), None, "text: {text:?}");
+            assert_eq!(
+                take_chat_model_command(&mut payload),
+                None,
+                "text: {text:?}"
+            );
             assert_eq!(text_of(&payload), text, "text: {text:?}");
         }
     }

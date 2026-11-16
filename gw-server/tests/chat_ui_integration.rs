@@ -1951,7 +1951,11 @@ async fn a_model_less_api_request_uses_the_tracked_chat_model() {
     );
     assert_eq!(forwarded_model(&app), "other-alias");
     assert_eq!(
-        app.ensure_llm_profiles.lock().unwrap().last().map(String::as_str),
+        app.ensure_llm_profiles
+            .lock()
+            .unwrap()
+            .last()
+            .map(String::as_str),
         Some("slot-1"),
         "the API request keeps its own profile"
     );
@@ -2033,7 +2037,10 @@ async fn a_bare_model_command_answers_locally_and_loads_nothing() {
         "chat model: mock-default-llm · serving: mock-running-llm · profile: default · kv: on"
     );
     // no generation: nothing reached the backend, and no model was "ensured"
-    assert!(app.captures().is_empty(), "a readout must not reach llama.cpp");
+    assert!(
+        app.captures().is_empty(),
+        "a readout must not reach llama.cpp"
+    );
     assert!(app.ensure_llm_calls.lock().unwrap().is_empty());
 }
 
@@ -2061,7 +2068,10 @@ async fn a_model_command_with_no_prompt_switches_then_answers_locally() {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(content.starts_with("chat model: agent-b ·"), "got: {content}");
+    assert!(
+        content.starts_with("chat model: agent-b ·"),
+        "got: {content}"
+    );
     // the switch did happen, but no completion was forwarded
     assert_eq!(
         app.ensure_llm_calls.lock().unwrap().as_slice(),
@@ -2100,9 +2110,18 @@ async fn a_local_answer_is_streamed_when_the_client_asked_for_a_stream() {
         "a streaming request must get SSE, not JSON"
     );
     let body_text = body_to_string(&mut response).await;
-    assert!(body_text.contains("chat.completion.chunk"), "got: {body_text}");
-    assert!(body_text.contains("serving: mock-running-llm"), "got: {body_text}");
-    assert!(body_text.contains("[DONE]"), "the stream must be terminated");
+    assert!(
+        body_text.contains("chat.completion.chunk"),
+        "got: {body_text}"
+    );
+    assert!(
+        body_text.contains("serving: mock-running-llm"),
+        "got: {body_text}"
+    );
+    assert!(
+        body_text.contains("[DONE]"),
+        "the stream must be terminated"
+    );
     assert!(app.captures().is_empty());
 }
 
@@ -2197,7 +2216,13 @@ async fn the_render_claim_is_the_activation_lock_the_chat_path_waits_on() {
     let app = TestApp::new(Some(TEST_KEY), true);
     // hold the claim as a render would
     let borrow = app.models.borrow_pool_for_render().await.unwrap();
-    assert!(app.models.render_lock.try_lock().is_err(), "the claim must be exclusive");
+    assert!(
+        app.models.render_lock.try_lock().is_err(),
+        "the claim must be exclusive"
+    );
     drop(borrow);
-    assert!(app.models.render_lock.try_lock().is_ok(), "dropping the claim frees the pool");
+    assert!(
+        app.models.render_lock.try_lock().is_ok(),
+        "dropping the claim frees the pool"
+    );
 }

@@ -86,9 +86,7 @@ fn check_name_collisions(
 ) -> Result<(), String> {
     for agent in extra {
         for other in catalogue {
-            let clash = other
-                .configuration
-                .answers_to(&agent.configuration.agent)
+            let clash = other.configuration.answers_to(&agent.configuration.agent)
                 || agent
                     .configuration
                     .aliases
@@ -192,7 +190,6 @@ impl ModelLoaderOutPort for StaticModelLoader {
             reasoning_effort: merged.reasoning_effort.clone(),
         }))
     }
-
 }
 
 #[cfg(test)]

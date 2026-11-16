@@ -37,13 +37,7 @@ const SSE_KEEPALIVE_COMMENT: &[u8] = b": keepalive\n\n";
 
 /// headers that describe the client/upstream connection rather than the
 /// request; they must never be copied onto a different connection.
-const HOP_BY_HOP_HEADERS: [HeaderName; 5] = [
-    CONNECTION,
-    TRANSFER_ENCODING,
-    TE,
-    TRAILER,
-    UPGRADE,
-];
+const HOP_BY_HOP_HEADERS: [HeaderName; 5] = [CONNECTION, TRANSFER_ENCODING, TE, TRAILER, UPGRADE];
 
 type Client = LegacyClient<HttpConnector, axum::body::Body>;
 
@@ -175,10 +169,7 @@ impl LocalLlamaCppClientAdapter {
         headers.remove(CONTENT_LENGTH);
         // never let upstream compress an sse body we might have to interleave
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-        headers.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
         self.retarget(&mut request, target_path, true);
         Ok(request)
@@ -201,7 +192,9 @@ impl LocalLlamaCppClientAdapter {
 }
 
 /// headers of the client request that are safe and useful to forward verbatim.
-fn forwarded_headers(client_headers: &HeaderMap) -> impl Iterator<Item = (HeaderName, HeaderValue)> {
+fn forwarded_headers(
+    client_headers: &HeaderMap,
+) -> impl Iterator<Item = (HeaderName, HeaderValue)> {
     client_headers
         .iter()
         .filter(|(name, _)| {
@@ -241,7 +234,10 @@ fn is_resumable_request(request: &Request) -> bool {
 /// Status, headers and body are passed through unchanged. For SSE responses (and
 /// only for those) an idle keepalive comment is interleaved, because upstream is
 /// free to stay silent for many minutes while a model is thinking.
-fn transparent_response(response: hyper::Response<hyper::body::Incoming>, keepalive: bool) -> Response {
+fn transparent_response(
+    response: hyper::Response<hyper::body::Incoming>,
+    keepalive: bool,
+) -> Response {
     let (mut parts, body) = response.into_parts();
 
     if keepalive && is_keepalive_candidate(&parts.headers) {
@@ -643,8 +639,10 @@ mod header_forwarding_tests {
     #[test]
     fn empty_conversation_id_header_does_not_disable_keepalives() {
         let headers = headers(&[("x-conversation-id", "")]);
-        assert!(!headers
-            .get("x-conversation-id")
-            .is_some_and(|value| !value.is_empty()));
+        assert!(
+            !headers
+                .get("x-conversation-id")
+                .is_some_and(|value| !value.is_empty())
+        );
     }
 }

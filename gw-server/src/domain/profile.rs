@@ -52,11 +52,27 @@ pub struct Profile {
 /// The closed set. Order matters: `--kv-cache-profiles N` enables the first N entries, and the
 /// first entry is the default profile.
 const PROFILES: &[Profile] = &[
-    Profile { index: 0, url_name: "default", file_stem: "p0" },
-    Profile { index: 1, url_name: "slot-1", file_stem: "p1" },
-    Profile { index: 2, url_name: "slot-2", file_stem: "p2" },
+    Profile {
+        index: 0,
+        url_name: "default",
+        file_stem: "p0",
+    },
+    Profile {
+        index: 1,
+        url_name: "slot-1",
+        file_stem: "p1",
+    },
+    Profile {
+        index: 2,
+        url_name: "slot-2",
+        file_stem: "p2",
+    },
     // defined but not enabled by default; enable with --kv-cache-profiles 4
-    Profile { index: 3, url_name: "slot-3", file_stem: "p3" },
+    Profile {
+        index: 3,
+        url_name: "slot-3",
+        file_stem: "p3",
+    },
 ];
 
 impl Profile {
@@ -91,7 +107,10 @@ impl Profile {
 
     /// The first `count` profiles, at least one (the default) and never more than defined.
     pub fn enabled(count: usize) -> impl Iterator<Item = Profile> {
-        PROFILES.iter().copied().take(count.clamp(1, PROFILES.len()))
+        PROFILES
+            .iter()
+            .copied()
+            .take(count.clamp(1, PROFILES.len()))
     }
 
     pub fn url_name(self) -> &'static str {
@@ -154,10 +173,10 @@ mod tests {
             "/default",
             "DEFAULT",
             "Default",
-            "p0",       // file stems are internal, never URL names
+            "p0", // file stems are internal, never URL names
             "p1",
-            "slot",     // prefix only
-            "slot-9",   // not defined
+            "slot",   // prefix only
+            "slot-9", // not defined
             "slot-1 ",
             "../default",
             "..",
@@ -183,7 +202,9 @@ mod tests {
             "capped at the defined set"
         );
         assert_eq!(
-            Profile::enabled(2).map(|p| p.url_name()).collect::<Vec<_>>(),
+            Profile::enabled(2)
+                .map(|p| p.url_name())
+                .collect::<Vec<_>>(),
             ["default", "slot-1"]
         );
     }

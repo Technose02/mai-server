@@ -100,7 +100,9 @@ where
         let (refusal_sender, refusal_receiver) =
             oneshot_channel::<Option<(ProcessConfig, String, bool)>>();
         self.0
-            .send(ProcessProtocol::<ProcessConfig>::ReadRefusal(refusal_sender))
+            .send(ProcessProtocol::<ProcessConfig>::ReadRefusal(
+                refusal_sender,
+            ))
             .await
             .unwrap();
         refusal_receiver.await.unwrap()

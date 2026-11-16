@@ -137,8 +137,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
 
     /// Defaults that belong to the requested agent and are applied to the request payload
     /// instead of restarting the process.
-    async fn get_request_defaults(&self, requested_model: &str)
-    -> Option<LlamaCppRequestDefaults>;
+    async fn get_request_defaults(&self, requested_model: &str) -> Option<LlamaCppRequestDefaults>;
 }
 
 #[async_trait]

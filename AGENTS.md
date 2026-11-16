@@ -112,13 +112,12 @@ fired.
 * Small commits. Report **what** changed, **why**, and **how it was verified** — then stop.
 * Docs change in the same commit as the behaviour they describe (PLAN status block, README
   surface/flags, `unreviewed-areas.md` for new findings).
-* **Never `cargo fmt --all`** (it reformats unrelated files). Format only the files you touched.
-  Measured 2026-10-26 with `rustfmt 1.9.0-stable` / `rustc 1.98.0`: **the tree is rustfmt-clean**
-  (0 diffs over all 113 tracked `.rs` files, `--edition 2024`), so the old note about
-  `openairouter.rs` "carrying 12 pre-existing diffs" no longer applies — that count was measured
-  under an older rustfmt. The rule stays for the reason behind it rather than the dirt: there is
-  **no `rust-toolchain.toml`**, so any `rustup update` can make a current rustfmt disagree with
-  the whole tree again, and a repo-wide reformat is an operator decision, never an agent's.
+* **`cargo fmt --all --check` is a gate** (operator decision 2026-11-16: pin the toolchain, then do
+  the repo-wide pass once). `rust-toolchain.toml` pins `rustc 1.98.0` + `rustfmt 1.9.0-stable`, the
+  whole tree was formatted in one commit, and **the check must stay empty** — measured clean over 14
+  files/39 hunks, then 0. Within a feature change still format only the files you touch; a repo-wide
+  reformat is its own commit, and re-pinning the toolchain (which can change rustfmt's opinion) is an
+  operator decision, never a side effect of `rustup update`.
 * Never `git add -A`: `agentic-state/` is gitignored on purpose, and so are the root harness dumps
   (`latest_checkpoint.jsonl`, `not-yet-finished.jsonl`) since 2026-10-26. The rule still matters —
   it is what keeps a *tracked* accident (someone else's in-progress `static_config_files/*.json`
@@ -351,7 +350,7 @@ docs/README/unreviewed-areas final pass, 2026-11-05).
   `fs::canonicalize` of the configured one, applied once per agent in `load_agents`). 3.2 is split
   into five small commits (3.2a canonical path · 3.2b lock · 3.2c `save_kv`/`restore_kv` · 3.2d the
   §9 case table · 3.2e closeout) — the plan is in `agentic-state/PROGRESS.md`.
-* **No toolchain pin (open since the P2 review's F1, still not decided):** there is no
-  `rust-toolchain.toml`, so `rustfmt`'s opinion of the tree changes with every `rustup update` —
-  which is how `AGENTS.md` §2 accumulated a stale diff count (§ 2). Pinning the toolchain, and
-  deciding whether a repo-wide reformat ever happens, is the operator's call.
+* **Toolchain pin — CLOSED 2026-11-16 (operator decision, the P2 review's F1):** `rust-toolchain.toml`
+  pins `channel = "1.98.0"` with `rustfmt`+`clippy`, and the repo-wide `cargo fmt --all` pass happened
+  in the same commit (14 files, 39 hunks, tests green afterwards). `cargo fmt --all --check` is a gate
+  from now on. Bumping the pin means changing that file deliberately (§2).

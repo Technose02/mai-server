@@ -73,17 +73,29 @@ pub struct RuntimeParams {
 
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub slots: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "default_n_gpu_layers")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "default_n_gpu_layers"
+    )]
     pub n_gpu_layers: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub load_mode: Option<LoadMode>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "default_flash_attn")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "default_flash_attn"
+    )]
     pub flash_attn: Option<OnOffAutoValue>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub fit: Option<OnOffAutoValue>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "default_batch_size")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "default_batch_size"
+    )]
     pub batch_size: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "default_ubatch_size")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "default_ubatch_size"
+    )]
     pub ubatch_size: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cache_type_k: Option<String>,
@@ -91,7 +103,10 @@ pub struct RuntimeParams {
     pub cache_type_v: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cache_ram: Option<i16>,
-    #[serde(skip_serializing_if = "Option::is_none", default = "default_cache_reuse")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default = "default_cache_reuse"
+    )]
     pub cache_reuse: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spec_type: Option<String>,
@@ -189,7 +204,11 @@ pub enum AgentAlias {
     /// a name plus payload defaults that apply only when it is used
     WithDefaults {
         name: String,
-        #[serde(rename = "request-defaults", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "request-defaults",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         request_defaults: Option<RequestDefaults>,
     },
 }
@@ -886,7 +905,10 @@ mod tests {
         assert!(!agent.answers_to("other"));
         // no overrides -> the agent's own defaults
         assert_eq!(agent.request_defaults_for("think"), agent.request_defaults);
-        assert_eq!(agent.request_defaults_for("no-think-old"), agent.request_defaults);
+        assert_eq!(
+            agent.request_defaults_for("no-think-old"),
+            agent.request_defaults
+        );
     }
 
     #[test]

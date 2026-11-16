@@ -1,0 +1,14 @@
+# Pinned on purpose (operator decision, 2026-11-16).
+#
+# Why: there was no pin, so `rustup update` silently changed `rustfmt`'s opinion of the whole tree —
+# which is how `AGENTS.md` §4 accumulated a stale "12 pre-existing diffs" count, and why a repo-wide
+# `cargo fmt --all` was forbidden. The pin makes the formatter part of the repository, so
+# `cargo fmt --all --check` is a gate that means something and a future toolchain bump is a
+# deliberate commit (change this file, run the gates, record what moved).
+#
+# Measured with this exact toolchain: `cargo fmt --all --check` is clean over every tracked `.rs` file
+# after the 2026-11-16 pass (AGENTS.md §2).
+[toolchain]
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

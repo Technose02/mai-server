@@ -1,7 +1,7 @@
 use crate::domain::model::{KvCacheManifest, config_key_of, slot_file_name};
 use crate::domain::ports::{
-    ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort, PoolBorrow,
-    RequestCancel,
+    ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort,
+    PoolBorrow, RequestCancel,
 };
 use crate::domain::profile::Profile;
 use crate::infrastructure::adapter::{KvSlotClient, SlotInfo};
@@ -337,7 +337,8 @@ impl DefaultModelsService {
             }
 
             // the crash-spiral guard: a retryable refusal already counted this attempt above
-            if issued_start && matches!(&state, LlamaCppProcessState::Stopped) && !refused_retryably {
+            if issued_start && matches!(&state, LlamaCppProcessState::Stopped) && !refused_retryably
+            {
                 consecutive_deaths += 1;
                 if consecutive_deaths >= MAX_CONSECUTIVE_DEATHS {
                     error!(
@@ -1037,7 +1038,9 @@ impl ModelsServiceInPort for DefaultModelsService {
                     ),
                 }
             }
-            None => trace!("stable diffusion borrows the pool: no LLM is running - nothing to save"),
+            None => {
+                trace!("stable diffusion borrows the pool: no LLM is running - nothing to save")
+            }
         }
 
         // both backends release the pool (D48/D51): `sd-cli` needs all of it
@@ -4590,7 +4593,11 @@ mod kv_state_tests {
             .expect("the borrow must succeed");
 
         let posted = posts.lock().unwrap().clone();
-        assert_eq!(posted.len(), 1, "exactly one save before the render: {posted:?}");
+        assert_eq!(
+            posted.len(),
+            1,
+            "exactly one save before the render: {posted:?}"
+        );
         assert_eq!(posted[0].0, "save", "got: {:?}", posted[0]);
         assert!(
             posted[0].1.contains("\"filename\":\"p0__"),
@@ -4618,7 +4625,10 @@ mod kv_state_tests {
             "the embeddings backend must release the pool too (D48/D51)"
         );
         let claims = kv.lock().unwrap();
-        assert!(claims.current_profile.is_none(), "the claims cannot survive a stop");
+        assert!(
+            claims.current_profile.is_none(),
+            "the claims cannot survive a stop"
+        );
         assert!(claims.last_known_cfg.is_none());
         drop(claims);
         drop(borrow);
@@ -4646,7 +4656,10 @@ mod kv_state_tests {
 
         let borrow = service.borrow_pool_for_render().await.unwrap();
 
-        assert!(posts.lock().unwrap().is_empty(), "a clean slot is never written");
+        assert!(
+            posts.lock().unwrap().is_empty(),
+            "a clean slot is never written"
+        );
         assert!(matches!(
             service
                 .llamacpp_embeddingmodel_controller
@@ -4696,4 +4709,3 @@ mod kv_state_tests {
         assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
     }
 }
-
