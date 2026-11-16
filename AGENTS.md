@@ -293,10 +293,17 @@ unless the step is about loading a model on purpose.
   re-verified D56-D67 and fixed five defects (`docs/unreviewed-areas.md` §32). **D68 landed too** (a
   refusal is attempted once and its reason reaches the client as a `503` body, §34), and so did
   **P6.1/P6.2** (the SD borrow: one route, one render at a time, save → stop both → render → lazy
-  restore; measured live, `docs/unreviewed-areas.md` §35). **What is actually next:** the parked
-  `slots.count`/S>1 (`agentic-state/SLOTS_VS_PROFILES.md`) and the stream-key registry — both need an
-  operator decision first. Open engineering items are listed in the handoff §6 (stale page cache across
-  models, P3.3's cold-box arm, R5 blob size, the alias-fold proposal, P6.3's §29e set).
+  restore; measured live, `docs/unreviewed-areas.md` §35). The 2026-11-16 session then closed: **D68**
+  (a refusal is attempted once and its reason reaches the client, §34), **D69** (the whole catalogue's
+  page cache is dropped before a cold-box start, §36), **D73** (the catalogue folds 99 files to 51
+  aliases, §38), **D74** (12 gemma agents lost a `model-draft` that aborted the backend) and **P5.5**
+  (the admin API is deleted, §3.1), and it recorded the operator's decisions **D70-D72**: the borrow
+  stays **B1** with the **B3 escape hatch** written down (`SD_POOL_BORROW_TASK.md` §6b),
+  `slots.count` stays **S=1**, and a stream-key registry, if built, is keyed by **profile**.
+  **What is actually next:** the alias-reload design question (§38.5 — naming another alias of the same
+  group still reloads the model, because the whole run config is compared and it contains `--alias`),
+  P3.3's cold-box arm, R5's blob size (SWA checkpoints), P6.3's §29e set and P5.6 (persist the tracked
+  chat model across restarts, optional).
 * **Node is 24.22.2 since 2026-11-09*** **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them
