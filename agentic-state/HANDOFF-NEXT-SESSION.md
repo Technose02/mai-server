@@ -9,7 +9,7 @@ says "estimated". **The working tree is `/data0/dev/rust/mai-server-vibe`** (it 
 |---|---|
 | branch / tip | **`chat-model-tracking`** — the session's commits are `761d29c` … `e6ffa6f` (+ the close-out commits). `branch-for-research-only` was fast-forwarded into it on 2026-11-14 |
 | gates | `cargo test --release --workspace -- --test-threads=1` → **156 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
-| catalogue | **51 files = 51 process groups**, **106 names** (51 agent names + 55 aliases), **591 `/v1/models` entries**; 49 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts |
+| catalogue | **49 files = 49 process groups**, **106 names** (49 agent names + 57 aliases), **589 `/v1/models` entries**; 47 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts (renamed 2026-11-17, §3) |
 | binary | `target/release/gw-server` — **rebuild after any move of the checkout** (§7.1) |
 | box | nothing of the session's left running; two *foreign* gateways were live during it (see §7.9) |
 | tools | `/data0/dev/qwen38_flash_next_examination/`: `audit_agent_configs.py`, `apply_agent_configs.py`, **`fold_alias_configs.py`** (all three read the checkout by path, `MAI_VIBE_CFG` overrides) |
@@ -100,7 +100,13 @@ the only backend a cold-box `mmap` agent could run on.
   `OwnedMutexGuard`) travels into the response body, so a chat request during a render waits.
 * **`slots.count` is 1** (D71). `--kv-cache-profiles N` enables N *persisted identities*, not N slots.
 
-## 3. The catalogue (51 files, 106 names, 591 ids)
+## 3. The catalogue (49 files, 106 names, 589 ids)
+
+* **Renamed 2026-11-17** (operator): the `thinking-`/`no-thinking-` prefixes are gone (the reasoning
+  stance is the `low`/`medium` alias with its `reasoning-effort` default, not the agent name), the
+  flash-next ctx suffix moved to the front of the quant (`…-262k-cq8`, `…-65k-cq8`), the three
+  `qwen3.8-27b-edge-4/6/8` agents are retired, and low/medium aliases were added to most families —
+  51 → 49 files, still 106 names, 591 → 589 `/v1/models` entries.
 
 * **Folded** (D73): each file is one process group; the other names of that group are `aliases` entries
   carrying only `request-defaults`. `fold_alias_configs.py` proves the fold with two oracles: the
@@ -110,8 +116,9 @@ the only backend a cold-box `mmap` agent could run on.
   Its `MEASURED` table protects hand-measured agents; `--dry-run` must report **0 changes**.
 * **`audit_agent_configs.py`** computes footprints from GGUF headers (KV from tensor shapes, not
   `block_count`); gemma is measured, not computed.
-* The 104 GiB class: `…-cq8-262k` (mlock, 262144, 111 GiB consumed, ~18 t/s), `…-cq8` (mlock, 65536, 108),
-  `…-cpu-moe-262k` (cpu-moe 16 GiB cache, 34, ~14.7 t/s), `…-lowram-cq8` (cpu-moe 8 GiB, 25, ~9 t/s).
+* The 104 GiB class: `qwen3.8-flash-next-ud-q4-k-xl-262k-cq8` (mlock, 262144, 111 GiB consumed,
+  ~18 t/s), `…-65k-cq8` (mlock, 65536, 108), `…-cpu-moe-262k-cq8` (cpu-moe 16 GiB cache, 34,
+  ~14.7 t/s), `…-lowram-cq8` (cpu-moe 8 GiB, 25, ~9 t/s).
   `cpu-moe`'s "34 GiB" is *unreclaimable*; the expert bytes sit in the page cache (~82 GiB) and are
   mapped, so `ps` shows ~115 GB used. That is the design, not a leak.
 

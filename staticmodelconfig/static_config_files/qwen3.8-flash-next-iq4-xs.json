@@ -1,5 +1,5 @@
 {
-  "agent": "qwen3.8-flash-next-no-thinking-iq4-xs",
+  "agent": "qwen3.8-flash-next-iq4-xs",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf"
@@ -10,12 +10,12 @@
     "memory-gib": 95
   },
   "request-defaults": {
-    "temperature": 0.7,
+    "temperature": 1.0,
     "top-k": 20,
-    "top-p": 0.8,
+    "top-p": 0.95,
     "min-p": 0.0,
     "repeat-penalty": 1.0,
-    "presence-penalty": 1.5
+    "presence-penalty": 0.0
   },
   "capabilities": [
     "completion",
@@ -24,14 +24,27 @@
   "vocab-type": 2,
   "aliases": [
     {
-      "name": "qwen3.8-flash-next-thinking-iq4-xs",
+      "name": "qwen3.8-flash-next-low-iq4-xs",
       "request-defaults": {
         "temperature": 1.0,
         "top-k": 20,
         "top-p": 0.95,
         "min-p": 0.0,
         "repeat-penalty": 1.0,
-        "presence-penalty": 0.0
+        "presence-penalty": 0.0,
+        "reasoning-effort": "low"
+      }
+    },
+    {
+      "name": "qwen3.8-flash-next-medium-iq4-xs",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 20,
+        "top-p": 0.95,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "medium"
       }
     }
   ]

@@ -16,7 +16,7 @@ hatch), and the serving/memory layer is **D56-D75**:
 * lazy + evicted embeddings (D65); the **whole catalogue's** page cache dropped before a cold-box start,
   never a file a process maps (D58/D69);
 * a **refusal is one attempt with its reason in the `503` body** (D68);
-* the catalogue **folds to aliases**: 51 files = 51 process groups / 106 names (D73/D74);
+* the catalogue **folds to aliases**: 49 files = 49 process groups / 106 names (D73/D74; renamed 2026-11-17);
 * **aliases of one group share the process** (D75); `slots.count` stays **S=1** (D71); a stream-key
   registry, if ever built, is keyed by **profile** (D72).
 

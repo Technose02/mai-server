@@ -1,5 +1,5 @@
 {
-  "agent": "qwen3.8-27b-thinking-ud-q6-k-xl",
+  "agent": "qwen3.8-27b-ud-q6-k-xl",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q6_K_XL.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"
@@ -26,7 +26,7 @@
   "vocab-type": 2,
   "aliases": [
     {
-      "name": "qwen3.8-27b-low-thinking-ud-q6-k-xl",
+      "name": "qwen3.8-27b-low-ud-q6-k-xl",
       "request-defaults": {
         "temperature": 1.0,
         "top-k": 20,
@@ -38,7 +38,7 @@
       }
     },
     {
-      "name": "qwen3.8-27b-medium-thinking-ud-q6-k-xl",
+      "name": "qwen3.8-27b-medium-ud-q6-k-xl",
       "request-defaults": {
         "temperature": 1.0,
         "top-k": 20,

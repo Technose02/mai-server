@@ -1,17 +1,17 @@
 {
-  "agent": "qwen3.8-27b-byteshaped",
+  "agent": "qwen3.8-27b-ud-q6-k-xl-cq8",
   "model": {
-    "model-path": "/model_data/huggingface/byteshape/Qwen3.8-27B-GGUF/Qwen3.8-27B-IQ4_XS-3.84bpw.gguf",
+    "model-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q6_K_XL.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"
   },
   "runtime": {
     "ctx-size": 262144,
     "load-mode": "mlock",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
     "spec-type": "draft-mtp",
     "spec-draft-n-max": 3,
-    "memory-gib": 26,
-    "cache-type-k": "q8_0",
-    "cache-type-v": "q8_0"
+    "memory-gib": 37
   },
   "request-defaults": {
     "temperature": 1.0,
@@ -28,14 +28,27 @@
   "vocab-type": 2,
   "aliases": [
     {
-      "name": "qwen3.8-27b-byteshaped-cq8",
+      "name": "qwen3.8-27b-low-ud-q6-k-xl-cq8",
       "request-defaults": {
         "temperature": 1.0,
         "top-k": 20,
         "top-p": 0.95,
         "min-p": 0.0,
         "repeat-penalty": 1.0,
-        "presence-penalty": 0.0
+        "presence-penalty": 0.0,
+        "reasoning-effort": "low"
+      }
+    },
+    {
+      "name": "qwen3.8-27b-medium-ud-q6-k-xl-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 20,
+        "top-p": 0.95,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "medium"
       }
     }
   ]

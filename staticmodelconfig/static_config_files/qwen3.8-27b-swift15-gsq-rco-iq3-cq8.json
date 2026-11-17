@@ -1,15 +1,17 @@
 {
-  "agent": "qwen3.8-27b-edge-8",
+  "agent": "qwen3.8-27b-swift15-gsq-rco-iq3-cq8",
   "model": {
-    "model-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q8_K_XL.gguf",
+    "model-path": "/model_data/huggingface/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"
   },
   "runtime": {
     "ctx-size": 262144,
     "load-mode": "mlock",
+    "spec-type": "draft-mtp",
+    "spec-draft-n-max": 3,
+    "memory-gib": 25,
     "cache-type-k": "q8_0",
-    "cache-type-v": "q8_0",
-    "memory-gib": 43
+    "cache-type-v": "q8_0"
   },
   "request-defaults": {
     "temperature": 1.0,
@@ -17,12 +19,12 @@
     "top-p": 0.95,
     "min-p": 0.0,
     "repeat-penalty": 1.0,
-    "presence-penalty": 0.0,
-    "reasoning-effort": "medium"
+    "presence-penalty": 0.0
   },
   "capabilities": [
     "completion",
     "multimodal"
   ],
-  "vocab-type": 2
+  "vocab-type": 2,
+  "aliases": []
 }
