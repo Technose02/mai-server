@@ -9,7 +9,7 @@
     "load-mode": "mlock",
     "spec-type": "draft-mtp",
     "spec-draft-n-max": 2,
-    "memory-gib": 30
+    "memory-gib": 38
   },
   "request-defaults": {
     "temperature": 1.0,
