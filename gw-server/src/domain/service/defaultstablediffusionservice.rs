@@ -191,12 +191,19 @@ impl StableDiffusionServiceInPort for DefaultStableDiffusionService {
             .run_job(job.clone())
             .await?;
 
-        let stream = stream! {
-            // P6.1/D51: the pool claim lives exactly as long as this body — holding it here (not in the
-            // handler) is what makes a mid-render chat request wait for the render instead of loading a
-            // second model next to a live `sd-cli` (§29d). Dropped when the stream ends or is dropped.
-            let _borrow = borrow;
+        // B3/D78: the pool claim outlives the response body. A client that closes its SSE body only
+        // closes the event channel — `sd-cli` keeps rendering (§35.1, measured), so a borrow released
+        // on body-drop would let a chat request load a model next to a live renderer, which then dies.
+        // The claim is therefore moved into a task that waits for the **child to exit**.
+        {
+            let runner = self.stable_diffusion_config_runner.clone();
+            tokio::spawn(async move {
+                runner.await_job_idle().await;
+                drop(borrow);
+            });
+        }
 
+        let stream = stream! {
             let mut heartbeat_interval = tokio::time::interval(std::time::Duration::from_secs(10));
             let mut progress = None;
 
@@ -306,5 +313,175 @@ impl StableDiffusionServiceInPort for DefaultStableDiffusionService {
             }
         };
         Ok(Sse::new(stream).into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use inference_backends::stablediffusioncpp::StableDiffusionJob;
+    use std::sync::{
+        Mutex as StdMutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::{Mutex as TokioMutex, Notify, mpsc};
+
+    /// A runner whose `sd-cli` is a fiction: it hands out an event channel, keeps the sender alive
+    /// (so the stream does not end by itself) and lets the test decide when "the child exits".
+    struct MockRunner {
+        idle: Arc<Notify>,
+        aborts: Arc<AtomicUsize>,
+        jobs: Arc<AtomicUsize>,
+        keep: StdMutex<Vec<mpsc::Sender<StableDiffusionEvent>>>,
+    }
+
+    impl MockRunner {
+        fn new() -> (Arc<dyn StableDiffusionConfigRunnerOutPort>, Arc<Self>) {
+            let me = Arc::new(Self {
+                idle: Arc::new(Notify::new()),
+                aborts: Arc::new(AtomicUsize::new(0)),
+                jobs: Arc::new(AtomicUsize::new(0)),
+                keep: StdMutex::new(Vec::new()),
+            });
+            (me.clone(), me)
+        }
+        /// the child exits (or was killed): the idle wait resolves. `notify_one` stores a permit,
+        /// so a test that signals before the waiter registered still releases the borrow.
+        fn child_exits(&self) {
+            self.idle.notify_one();
+        }
+    }
+
+    #[async_trait]
+    impl StableDiffusionConfigRunnerOutPort for MockRunner {
+        async fn abort_all(&self) {
+            self.aborts.fetch_add(1, Ordering::SeqCst);
+        }
+        async fn run_job(
+            &self,
+            _job: StableDiffusionJob,
+        ) -> Result<mpsc::Receiver<StableDiffusionEvent>, StatusCode> {
+            self.jobs.fetch_add(1, Ordering::SeqCst);
+            let (tx, rx) = mpsc::channel(4);
+            self.keep.lock().unwrap().push(tx);
+            Ok(rx)
+        }
+        async fn await_job_idle(&self) {
+            self.idle.notified().await;
+        }
+    }
+
+    fn dto() -> StableDiffusionPromptDto {
+        StableDiffusionPromptDto {
+            prompt: "a test".into(),
+            width: 512,
+            height: 512,
+            ..Default::default()
+        }
+    }
+
+    /// §6b (a): a client that drops the response body keeps the pool borrowed until the child is
+    /// gone — this is the whole of B3/D78. Before it, dropping the body released the borrow while
+    /// `sd-cli` kept rendering (`docs/unreviewed-areas.md` §35.1).
+    #[tokio::test]
+    async fn a_dropped_body_keeps_the_pool_borrowed_until_the_child_is_gone() {
+        let (runner, mock) = MockRunner::new();
+        let service = DefaultStableDiffusionService::create_service(runner);
+
+        let lock = Arc::new(TokioMutex::new(()));
+        let borrow = PoolBorrow::new(lock.clone().lock_owned().await);
+
+        let response = service
+            .process_prompt("zimageturbo", dto(), borrow)
+            .await
+            .unwrap();
+        assert_eq!(mock.jobs.load(Ordering::SeqCst), 1);
+
+        // the client closes the tab: the SSE body goes away, the renderer does not
+        drop(response);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            lock.try_lock().is_err(),
+            "the pool must stay borrowed while the child is still rendering"
+        );
+
+        // the child finally exits
+        mock.child_exits();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            lock.try_lock().is_ok(),
+            "the borrow must be released once the child is gone"
+        );
+    }
+
+    /// §6b (b)/(c): a render that a `/stop` aborts also releases the borrow — and only after the
+    /// child is gone, exactly once.
+    #[tokio::test]
+    async fn an_aborted_render_releases_the_borrow_once_the_child_is_gone() {
+        let (runner, mock) = MockRunner::new();
+        let service = DefaultStableDiffusionService::create_service(runner.clone());
+
+        let lock = Arc::new(TokioMutex::new(()));
+        let borrow = PoolBorrow::new(lock.clone().lock_owned().await);
+
+        let response = service
+            .process_prompt("zimageturbo", dto(), borrow)
+            .await
+            .unwrap();
+        drop(response);
+
+        service.abort_all().await;
+        assert_eq!(
+            mock.aborts.load(Ordering::SeqCst),
+            1,
+            "/stop aborts the child"
+        );
+        assert!(
+            lock.try_lock().is_err(),
+            "an abort is not the release point - the child is still exiting"
+        );
+
+        mock.child_exits();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let guard = lock.try_lock();
+        assert!(
+            guard.is_ok(),
+            "the borrow is released when the child is gone"
+        );
+        drop(guard);
+        assert!(
+            lock.try_lock().is_ok(),
+            "releasing is idempotent - the lock is free, not re-taken"
+        );
+    }
+
+    /// A render whose job cannot even start must not pin the pool: `run_job` failing returns the
+    /// error and the borrow dies with the call.
+    #[tokio::test]
+    async fn a_failed_job_start_releases_the_borrow() {
+        struct FailingRunner;
+        #[async_trait]
+        impl StableDiffusionConfigRunnerOutPort for FailingRunner {
+            async fn abort_all(&self) {}
+            async fn run_job(
+                &self,
+                _job: StableDiffusionJob,
+            ) -> Result<mpsc::Receiver<StableDiffusionEvent>, StatusCode> {
+                Err(StatusCode::INTERNAL_SERVER_ERROR)
+            }
+            async fn await_job_idle(&self) {}
+        }
+        let service = DefaultStableDiffusionService::create_service(Arc::new(FailingRunner));
+
+        let lock = Arc::new(TokioMutex::new(()));
+        let borrow = PoolBorrow::new(lock.clone().lock_owned().await);
+        let err = service.process_prompt("zimageturbo", dto(), borrow).await;
+        assert!(err.is_err());
+        drop(err);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            lock.try_lock().is_ok(),
+            "a job that never started must not leave the pool borrowed"
+        );
     }
 }

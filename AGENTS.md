@@ -172,9 +172,10 @@ fired.
   *consumes*; the same agents now read `bge-m3` 5, lowram 34, 27B 30, the 104 GiB `mlock` 108 at ctx
   65536 / 111 at 262144). Read `staticmodelconfig/static_config_files/*.json` for what is shipped and
   `docs/PLAN.md` D66/D67 for why.
-* **Decisions of 2026-11-16 (D70-D72, do not re-open without asking):** the SD borrow stays **B1**
-  (the guard travels into the response body) with the **B3** escape hatch written down in
-  `agentic-state/SD_POOL_BORROW_TASK.md` §6b — switch only on one of the three listed triggers;
+* **Decisions of 2026-11-16 (D70-D72, do not re-open without asking):** the SD borrow shipped as **B1**
+  (the guard travelled into the response body); on 2026-11-18 §29e measured that a dropped SSE body
+  leaves `sd-cli` rendering, so **D78 took the pre-written B3 escape hatch** (the guard now lives until
+  the child exits, `SD_POOL_BORROW_TASK.md` §6b) — do not put the borrow back into the response body;
   `slots.count` stays **S=1** (`--parallel` is not a switch, S>1 is a feature with its own step
   sequence); a stream-key registry, if built, is keyed by **profile**, never by slot or
   `X-Conversation-Id`. Plus: the whole catalogue's page cache is dropped before a cold-box start
@@ -302,12 +303,17 @@ unless the step is about loading a model on purpose.
   page cache is dropped before a cold-box start, §36), **D73** (the catalogue folds 99 files to 51
   aliases, §38), **D74** (12 gemma agents lost a `model-draft` that aborted the backend) and **P5.5**
   (the admin API is deleted, §3.1), and it recorded the operator's decisions **D70-D72**: the borrow
-  stays **B1** with the **B3 escape hatch** written down (`SD_POOL_BORROW_TASK.md` §6b),
+  shipped as **B1** with the **B3 escape hatch** written down (`SD_POOL_BORROW_TASK.md` §6b),
   `slots.count` stays **S=1**, and a stream-key registry, if built, is keyed by **profile**.
   **D75 closed the alias-reload question** (aliases of one group share the process; the answer's `model`
-  is rewritten for non-streaming bodies, §39). **What is actually next:** P3.3's cold-box arm, R5's blob
-  size (SWA checkpoints), P6.3's §29e set and P5.6 (persist the tracked chat model across restarts,
-  optional).
+  is rewritten for non-streaming bodies, §39). The 2026-11-17/18 session then closed **P5.6/D76** (the
+  tracked chat model persists in `<kv-dir>/chat_model.json`), **P3.3's cold-box arm** (`ngram-simple`
+  +62 % on structured text, shipped as **D77** on the mlock 104 GiB agent only), **R5** (the kolibri blob
+  is the KV to the byte; checkpoints cost a fixed 80.17 MiB) and **§29e → D78 (B3)** — a dropped SD body
+  used to leave `sd-cli` rendering while a chat load killed it; the borrow now lives until the child
+  exits, verified live with zero overlap samples. **What is actually next:** the remaining §29e item (a
+  *second* concurrent SD request on the same config), and measuring the catalogue's `memory-gib`
+  declarations per agent instead of deriving them.
 * **Node is 24.22.2 since 2026-11-09*** **Node is 24.22.2 since 2026-11-09**, so the context-mode hooks work again (`bash`, `ctx_execute`,
   large `read`): the `NODE_TOO_OLD` failure that *replaced tool output* with boilerplate is closed, and
   the AGENTS.md §4 gates are runnable normally. Checks U1-U9 for P5 were run after that and two of them

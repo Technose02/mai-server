@@ -18,7 +18,7 @@ pub async fn simple_generation(
     filename: impl Display,
     log_setting: LogSetting,
 ) -> StableDiffusionResult<()> {
-    let mut event_receiver = config
+    let (mut event_receiver, _job_idle) = config
         .run(job)
         .map_err(|e| StableDiffusionError::Custom(format!("error running job: {e}")))?;
 

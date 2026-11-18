@@ -126,8 +126,17 @@ StableDiffusionEvent::…: channel closed`); the borrow released at the drop, th
 25 GiB chat model at `MemAvailable 99.7 GiB - ok`, the chat answered **200 in 17.9 s**, and **the render
 died ~13 s into that load producing no output** (kernel: `amdgpu … VM memory stats for proc sd-cli(…):
 is non-zero when fini`; no OOM, no `amdgpu_vm_validate`). Same-size control alone: **96 s, complete**.
-So B1 is not "usually" enough here — it is a measured hole, and the three steps below are the fix
-(the operator's decision to take it; the trigger condition in D70 is satisfied).
+So B1 is not "usually" enough here — it is a measured hole, and the three steps below are the fix.
+
+**TAKEN 2026-11-18 — D78 (operator: "both: yes").** The three steps are implemented as written:
+`StableDiffusionCppConfig::run` now returns `(Receiver, JoinHandle<()>)` (the handle resolves when the
+child is gone), `StableDiffusionConfigRunnerOutPort::await_job_idle()` exists (adapter, next to the
+per-job config), and `DefaultStableDiffusionService::process_prompt` moves the `PoolBorrow` into a task
+that awaits it — **the response body no longer owns the borrow**. Acceptance tests live in
+`defaultstablediffusionservice.rs` (dropped body keeps the pool until the child exits; an abort releases
+it then, once; a job that never starts releases it with the error). Live re-measurement of the same
+collision: 97 samples, **0** with `sd-cli` + `llama-server` together, the chat waited 87.9 s (the
+render's remaining 82.4 s) and answered `200`, and the render completed instead of dying.
 
 **The change, in three steps, smallest first:**
 

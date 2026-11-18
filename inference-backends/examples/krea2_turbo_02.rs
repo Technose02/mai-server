@@ -19,7 +19,8 @@ async fn main() {
         StableDiffusionCppConfig::init_with_temp_dir(VALID_PATH_TO_EXECUTABLE, "/tmp").unwrap();
 
     // run job
-    let mut event_receiver = sdcfg.run(&StableDiffusionJob::krea2_turbo_job()).unwrap();
+    let (mut event_receiver, _job_idle) =
+        sdcfg.run(&StableDiffusionJob::krea2_turbo_job()).unwrap();
 
     // delayed async stop-request to sdcfg
     tokio::spawn(async move {

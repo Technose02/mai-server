@@ -7,8 +7,8 @@ Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measu
 Branch: **`chat-model-tracking`** (`branch-for-research-only` was fast-forwarded into it on 2026-11-14).
 **Status (2026-11-16): P0-P5 complete** (KV profiles, agents/aliases, the chat-route contract, the tracked
 chat model, the `/model` readout, **the admin API deleted**), **P3 closed and reviewed** (P3.1-P3.4
-measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow, shape **B1** with the B3 escape
-hatch), and the serving/memory layer is **D56-D77**:
+measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow; shape **B1** until
+**D78 took B3** on 2026-11-18), and the serving/memory layer is **D56-D78**:
 
 * guard on `MemAvailable` only, `memory-gib` = the `MemAvailable` a start consumes (D59/D67);
 * `mlock` everywhere it fits, `cpu-moe` for the 104 GiB window, **`mmap`+GPU-experts refused** (D60/D64);
@@ -23,10 +23,10 @@ hatch), and the serving/memory layer is **D56-D77**:
 **Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the live guide (state, the rules as
 implemented, the catalogue, open work in priority order, the traps, and a two-minute verification recipe).
 
-**Next:** B3, if the operator takes the switch — §29e measured on 2026-11-18 that a dropped SD body leaves
-`sd-cli` rendering while a chat load next to it kills it (`docs/unreviewed-areas.md` §35.1), which fires
-B3 triggers 1 and 3. P3.3's cold-box arm and R5 are closed (2026-11-18, §8-5 above). Every gate number
-lives in `docs/unreviewed-areas.md` §40 (159 + 13 + 43 + 24 [+1 ignored] + 13 since P5.6).
+**Next:** the one §29e item left (a *second* concurrent SD request on the same `sd_config`), then the
+catalogue-wide `memory-gib` declarations — still derived, not measured per agent. P3.3's cold-box arm,
+R5, §29e/B3 (D78) and P5.6 (D76) all closed 2026-11-17/18. Every gate number lives in
+`docs/unreviewed-areas.md` §40 (162 + 13 + 43 + 24 [+1 ignored] + 13 since D78).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
@@ -913,7 +913,27 @@ The trigger, the exact change, and the acceptance test are in
 `agentic-state/SD_POOL_BORROW_TASK.md` §6b ("the B3 escape hatch"); in one line: **B3 = the same borrow,
 held until the child reports idle instead of until the response body ends**, which needs
 `StableDiffusionServiceInPort` (or the config runner behind it) to signal "job done" — the one thing B1
-cannot see when a client drops its stream (§29e, unverified).
+cannot see when a client drops its stream (§29e).
+
+**D78 (2026-11-18, operator decision "both: yes") — B3 taken: the SD borrow now lives until `sd-cli` exits.**
+§29e was measured the same day and answered the open question the bad way: a dropped SSE body does **not**
+kill the child, so B1 released the pool while the renderer ran, a chat request loaded a 25 GiB model next
+to it and the **render died** with no output (§35.1 carries the numbers; same-size control alone: 96 s,
+complete). That is B3 triggers 1 and 3, so the escape hatch in `SD_POOL_BORROW_TASK.md` §6b was taken as
+written:
+1. `StableDiffusionCppConfig::run` returns `(Receiver<StableDiffusionEvent>, JoinHandle<()>)` — the handle
+   resolves when **the child is gone** (waited, killed, or failed), which is the job-idle signal;
+2. `StableDiffusionConfigRunnerOutPort` gained `await_job_idle()`, implemented in the adapter next to the
+   per-job config, and `DefaultStableDiffusionService::process_prompt` moves the `PoolBorrow` into a task
+   that awaits it — **the response body no longer owns the borrow**;
+3. acceptance tests (in `defaultstablediffusionservice.rs`): a dropped body keeps the pool borrowed until
+   the child exits, an aborted render releases it only then and exactly once, and a job that never starts
+   releases it with the error.
+Verified live with the same probe that killed the render under B1: 97 one-second samples, **0 in which
+`sd-cli` and `llama-server` were alive together**; the chat request that arrived mid-orphan waited
+**87.9 s** (the render's remaining 82.4 s) and then answered `200`, and the render **completed** instead
+of dying. What B3 does not fix: the `min_tokens` save gate (§35.2), the other configs (§35.3), two
+gateways sharing ports (AGENTS §1 rule A) and the `steps`/`cfg_scale`/`guidance` DTO defect (§35.3b).
 
 **D71 (2026-11-16, operator decision) — `slots.count` stays at S=1; S>1 is a feature, not a switch.**
 `--parallel` is `1_u8` (`main.rs`), save/restore is always `id_slot = 0`, and the profile table is

@@ -1538,7 +1538,12 @@ errors. What is still **not** verified, and what a next session should not assum
    * Pool recovery after the child exits is **immediate** (0 s: 96 → 121 GiB available).
    * This fires **B3 triggers 1 and 3** (`agentic-state/SD_POOL_BORROW_TASK.md` §6b): a dropped body
      leaves an orphan render that a chat load then kills, and §35.1's open question is answered
-     "a dropped body does not kill the child".
+     "a dropped body does not kill the child". **Fixed the same day: D78 took B3** — the `PoolBorrow`
+     now lives in a task that awaits the child (via `await_job_idle`), not in the response body.
+     Re-measured: 97 one-second samples, **0** with `sd-cli` and `llama-server` alive together; the chat
+     that used to be served in 17.9 s now **waits 87.9 s** (the render's remaining 82.4 s) and then
+     answers `200`, and the render **completes**. The hazard is therefore closed, the *silence* is not:
+     a client that drops its body still gets no report of a failed render, because its channel is gone.
 2. **The `min_tokens` gate is the reason nothing was lost in the test**: the probe needed a ≥2048-token
    context to make the save happen. A short conversation (under the gate) is *not* saved and dies with the
    stop — that is the operator's decision (D51 item 7), not a defect, but it is the first thing an operator
@@ -1732,20 +1737,20 @@ PLAN D73; this is what a later session should not assume.
    `stream: false`); the process is shared, so the only untested part is the chunk's `model` string,
    which item 1 already states.
 
-## 40. Current gate numbers (as of 2026-11-16, the close-out commit)
+## 40. Current gate numbers (as of 2026-11-18, after D78)
 
 `cargo test --release --workspace -- --test-threads=1` →
 
 | suite | count |
 | --- | --- |
-| `gw-server` lib | **156** |
+| `gw-server` lib | **162** |
 | `gw-server` bin (`main.rs`) | 13 |
 | `chat_ui_integration` | **43** |
 | `inference-backends` lib | **24** (+1 ignored) |
 | `managed-process` lib | 0 |
 | `staticmodelconfig` lib | **13** |
 
-All green; `cargo test -q -p gw-server --lib` is green in parallel too (156). `cargo fmt --all --check`
+All green; `cargo test -q -p gw-server --lib` is green in parallel too (162). `cargo fmt --all --check`
 is **empty** with the pinned toolchain (`rust-toolchain.toml`: `1.98.0`, `rustfmt 1.9.0-stable`).
 
 Every earlier count in this file is a *historical* observation and says so at the point of use; this

@@ -8,7 +8,7 @@ says "estimated". **The working tree is `/data0/dev/rust/mai-server-vibe`** (it 
 | | |
 |---|---|
 | branch / tip | **`chat-model-tracking`** — the session's commits are `761d29c` … `e6ffa6f` (+ the close-out commits). `branch-for-research-only` was fast-forwarded into it on 2026-11-14 |
-| gates | `cargo test --release --workspace -- --test-threads=1` → **159 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
+| gates | `cargo test --release --workspace -- --test-threads=1` → **162 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
 | catalogue | **49 files = 49 process groups**, **106 names** (49 agent names + 57 aliases), **589 `/v1/models` entries**; 47 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts (renamed 2026-11-17, §3) |
 | binary | `target/release/gw-server` — **rebuild after any move of the checkout** (§7.1) |
 | box | nothing of the session's left running; two *foreign* gateways were live during it (see §7.9) |
@@ -95,9 +95,12 @@ the only backend a cold-box `mmap` agent could run on.
 
 * **Embeddings are lazy and evicted** (D65): no backend at boot, lazy load on the first
   `/api/v1/embeddings`, and every LLM activation stops them before the guard runs.
-* **SD borrows the pool** (P6.1, D51, B1/D70): one route `POST /api/sd/{config}` (root only), one render
-  at a time; save → stop both backends → render → *lazy* restore by the next chat. The `PoolBorrow` (an
-  `OwnedMutexGuard`) travels into the response body, so a chat request during a render waits.
+* **SD borrows the pool** (P6.1, D51; **B3 since D78, 2026-11-18**): one route `POST /api/sd/{config}`
+  (root only), one render at a time; save → stop both backends → render → *lazy* restore by the next chat.
+  The `PoolBorrow` (an `OwnedMutexGuard`) is held by a task that awaits the **child's exit**
+  (`await_job_idle`), *not* by the response body — a client that drops its SSE body must not free the
+  pool while `sd-cli` is still rendering (measured: it does not die, and a chat load next to it killed
+  the render, §35.1). Do not move the borrow back into the body.
 * **`slots.count` is 1** (D71). `--kv-cache-profiles N` enables N *persisted identities*, not N slots.
 
 ## 3. The catalogue (49 files, 106 names, 589 ids)
@@ -124,12 +127,11 @@ the only backend a cold-box `mmap` agent could run on.
 
 ## 4. Open work, in priority order
 
-1. **B3, if the operator takes it** — §29e was measured 2026-11-18 and fires B3 triggers 1 and 3: a
-   dropped SD body leaves `sd-cli` rendering, a chat load next to it is admitted and the **render dies**
-   (control at the same size: 96 s, complete). Steps + acceptance tests: `SD_POOL_BORROW_TASK.md` §6b.
-2. **P3.3, R5 — DONE 2026-11-18** (cold-box arm: `ngram-simple` +62 % structured, ±0 prose, acceptance
-   0.88; R5: the blob is the KV, checkpoints a fixed 80.17 MiB, keep the default). Both recorded in
-   `docs/PLAN.md` (P3.3, the R5 row) with evidence in `archive/evidence/`.
+1. **§29e's last item** — a *second* concurrent SD request against the same `sd_config` (serialization
+   is verified for two HTTP requests, not for one that retries while the first still streams).
+2. **DONE 2026-11-17/18:** P5.6/D76 (persisted chat model), P3.3's cold-box arm (+62 % structured on the
+   104 GiB agent, shipped as D77 on the mlock agent only — cpu-moe measured *worse*), R5 (the blob is the
+   KV; checkpoints a fixed 80.17 MiB), §29e → **D78/B3** (verified live, 0 overlap samples).
 3. **Not-work, but worth a session**: the catalogue-wide `memory-gib` declarations are still *derived*
    (validated to ~6 %), not measured per agent — only the anchors are measured. (The 2026-11-17
    re-validation after the rename found exactly one real fix — `qwen3.8-27b-ud-q4-k-xl` 30→38 — and
@@ -141,7 +143,7 @@ the only backend a cold-box `mmap` agent could run on.
 
 ```bash
 cd /data0/dev/rust/mai-server-vibe
-cargo test --release --workspace -- --test-threads=1   # 159+13+43+24(+1)+13, every line green
+cargo test --release --workspace -- --test-threads=1   # 162+13+43+24(+1)+13, every line green
 cargo fmt --all --check                                # empty
 ./run_rocm.sh &                                        # ROCm, reserve 6, lazy embeddings
 curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8443/chat/   # 200

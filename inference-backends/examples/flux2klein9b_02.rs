@@ -35,7 +35,7 @@ high quality photo of a boreal owl sitting on a table inside a stylish coffee sh
 "#,
         );
 
-        let mut event_receiver = sdcfg
+        let (mut event_receiver, _job_idle) = sdcfg
             .run(&generation_job)
             .expect("failed to run generation job");
 
@@ -83,7 +83,7 @@ there are no talons, claws, fingers, hands or paws are shown in the image.
 
     sdcfg.stop().await;
 
-    let mut event_receiver = sdcfg.run(&edit_job).expect("failed to run edit job");
+    let (mut event_receiver, _job_idle) = sdcfg.run(&edit_job).expect("failed to run edit job");
     while let Some(event) = event_receiver.recv().await {
         match event {
             StableDiffusionEvent::GenerationFinished {

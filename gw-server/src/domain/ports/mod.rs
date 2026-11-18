@@ -143,8 +143,10 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
 #[async_trait]
 pub trait StableDiffusionServiceInPort: Send + Sync + 'static {
     /// Renders one prompt and streams the result. `borrow` is the pool claim from
-    /// [`ModelsServiceInPort::borrow_pool_for_render`]: the render **owns** the LLM slot until its body
-    /// ends, so it is moved into the stream rather than dropped when this returns (P6.1, D51).
+    /// [`ModelsServiceInPort::borrow_pool_for_render`]: the render **owns** the LLM slot until its
+    /// `sd-cli` child exits (B3/D78), so it is moved into a task that awaits the job's idle signal
+    /// rather than into the response body — a client that drops its body must not free the pool while
+    /// the renderer is still running (§35.1).
     async fn process_prompt(
         &self,
         sd_config: &str,
@@ -215,9 +217,10 @@ pub enum ActivationError {
 ///
 /// Holding the D40 activation lock is not enough on its own: `process_prompt` returns while the job is
 /// still streaming through the response body (§29b), so a guard taken in the handler would be released
-/// before the render even starts. The value is therefore **moved into the response stream** and lives
-/// exactly as long as the render's body — a chat request arriving mid-render waits for it instead of
-/// loading a second model next to a live `sd-cli` (§29d). Dropping it is the whole API.
+/// before the render even starts. **Since B3/D78 the borrow is released when the `sd-cli` child exits**
+/// — `DefaultStableDiffusionService` hands it to a task that awaits
+/// [`StableDiffusionConfigRunnerOutPort::await_job_idle`], not to the response body: a body that a
+/// client drops must not free the pool while the renderer still holds it.
 pub struct PoolBorrow(#[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>);
 
 impl PoolBorrow {
@@ -254,4 +257,13 @@ pub trait StableDiffusionConfigRunnerOutPort: Send + Sync + 'static {
         &self,
         job: StableDiffusionJob,
     ) -> Result<Receiver<StableDiffusionEvent>, StatusCode>;
+
+    /// **B3 (D78):** resolves when the `sd-cli` child of the current (or last) job is **gone** — not
+    /// when its event channel closed. Returns immediately when no job is running.
+    ///
+    /// This is the signal B1 lacks: a client that drops its SSE body closes the event channel while
+    /// `sd-cli` keeps rendering (measured 2026-11-18, `docs/unreviewed-areas.md` §35.1), so a borrow
+    /// released on body-drop lets a chat request load a model next to a live renderer — which then
+    /// dies. Holding the borrow until *this* resolves turns that into "the chat waits".
+    async fn await_job_idle(&self);
 }

@@ -109,11 +109,17 @@ impl StableDiffusionCppConfig {
         Ok(s)
     }
 
+    /// Starts one `sd-cli` job. The second half of the return value is a handle that resolves **when
+    /// the child process is gone** — after `child.wait()` (success, failure) and after the kill path.
+    /// It is the "job idle" signal B3 needs: the job is over when the child exits, *not* when the
+    /// last event was sent, because a dropped event channel (a client that closed its SSE body) does
+    /// not stop the renderer (measured 2026-11-18, `docs/unreviewed-areas.md` §35.1).
     pub fn run(
         &mut self,
         job: &StableDiffusionJob,
         //        event_sender: mpsc::Sender<StableDiffusionEvent>,
-    ) -> Result<Receiver<StableDiffusionEvent>, StableDiffusionError> {
+    ) -> Result<(Receiver<StableDiffusionEvent>, tokio::task::JoinHandle<()>), StableDiffusionError>
+    {
         let mut cmd = tokio::process::Command::new(&self.path_to_executable);
 
         let (event_sender, event_receiver) = channel::<StableDiffusionEvent>(1);
@@ -479,8 +485,9 @@ impl StableDiffusionCppConfig {
         let (kill_sender, kill_receiver) = oneshot_channel::<OneShotSender<()>>();
         self.active_process_killer = Some((kill_sender, killed_sender, killed_receiver));
 
-        // Task Warten auf Fertigstellung
-        tokio::spawn(async move {
+        // Task Warten auf Fertigstellung — the handle is the job-idle signal (B3): it resolves when
+        // the child is gone, whatever happened to its event channel
+        let job_idle = tokio::spawn(async move {
             if let Err(e) = event_sender
                 .send(StableDiffusionEvent::GenerationStarted { seed, started_at })
                 .await
@@ -574,7 +581,7 @@ impl StableDiffusionCppConfig {
             drop(lora_dir);
         });
 
-        Ok(event_receiver)
+        Ok((event_receiver, job_idle))
     }
 
     pub async fn stop(&mut self) {
@@ -626,7 +633,7 @@ mod test {
             .with_flash_attention_mode(FlashAttentionMode::Full)
             .with_prompt("a cute little owl drinking coffee");
 
-        let mut event_receiver = sdcfg.run(&job).unwrap();
+        let (mut event_receiver, _job_idle) = sdcfg.run(&job).unwrap();
 
         while let Some(event) = event_receiver.recv().await {
             match event {
