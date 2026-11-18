@@ -285,7 +285,7 @@ policy line):
 | --- | --- | --- |
 | `MAI_SERVER_APIKEY` / `MAI_SERVER_NO_APIKEY` | client key (`.env`) | — |
 | `LLAMACPP_EXECDIR_LLM` | directory containing `build-vulkan/` / `build-rocm/` | `/data0/inference/llama.cpp` |
-| `DEFAULT_CHAT_LLM` | model served when the chat UI opens | `qwen3.8-27b-thinking-swift15-…` |
+| `DEFAULT_CHAT_LLM` | model served when the chat UI opens | `qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max` |
 | `LLAMACPP_LLM_PORT` / `LLAMACPP_EMBEDDINGS_PORT` | backend ports | 11440 / 11441 |
 | `LLAMACPP_THREADS` / `LLAMACPP_THREADS_BATCH` | CPU threads for tokenization and host-side ops | physical core count (16 here) |
 

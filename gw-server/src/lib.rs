@@ -33,7 +33,7 @@ const DEFAULT_CHAT_LLM_ENV: &str = "DEFAULT_CHAT_LLM";
 /// (`amdgpu_vm_validate() failed`, `vk::Queue::submit: ErrorDeviceLost`) and the machine froze.
 /// The 27B (18 GiB, 18.2 t/s with its MTP head) leaves the desktop room. The big agents stay
 /// available by name for a deliberate switch on a cold box. Keep this and `.env` in step.
-const DEFAULT_CHAT_LLM: &str = "qwen3.8-27b-thinking-ud-q4-k-xl-cq8";
+const DEFAULT_CHAT_LLM: &str = "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max";
 
 pub const LLAMACPP_EXECDIR_LLM_ENV: &str = "LLAMACPP_EXECDIR_LLM";
 pub const LLAMACPP_EXECDIR_LLM: &str = "/data0/inference/llama.cpp"; // "/data0/inference/llama-cpp-kolibri-1/llama.cpp"
