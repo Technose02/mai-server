@@ -124,18 +124,18 @@ the only backend a cold-box `mmap` agent could run on.
 
 ## 4. Open work, in priority order
 
-1. **P3.3's cold-box arm** — `ngram-simple` speculation on the 104 GiB agent at 262144; needs a cold box.
-2. **R5 / PLAN §8-5 — real blob size per agent with SWA checkpoints** (`kolibri` is the subject:
-   `--slot-save-path` + `POST /slots/0?action=save`, then `--ctx-checkpoints 0`).
-3. **P6.3's §29e set** — a dropped SSE body vs a running `sd-cli`; unmeasured, and the trigger list for the
-   B3 escape hatch (`SD_POOL_BORROW_TASK.md` §6b) keys off it.
-4. **P5.6 — DONE 2026-11-17 (D76)**: the tracked chat model persists as `<kv-dir>/chat_model.json`
-   (written on activation, removed on forget, restored at startup only while the name resolves; the
-   §12 sweep provably ignores it — a test plants it next to the blobs).
-5. **Not-work, but worth a session**: the catalogue-wide `memory-gib` declarations are still *derived*
+1. **B3, if the operator takes it** — §29e was measured 2026-11-18 and fires B3 triggers 1 and 3: a
+   dropped SD body leaves `sd-cli` rendering, a chat load next to it is admitted and the **render dies**
+   (control at the same size: 96 s, complete). Steps + acceptance tests: `SD_POOL_BORROW_TASK.md` §6b.
+2. **P3.3, R5 — DONE 2026-11-18** (cold-box arm: `ngram-simple` +62 % structured, ±0 prose, acceptance
+   0.88; R5: the blob is the KV, checkpoints a fixed 80.17 MiB, keep the default). Both recorded in
+   `docs/PLAN.md` (P3.3, the R5 row) with evidence in `archive/evidence/`.
+3. **Not-work, but worth a session**: the catalogue-wide `memory-gib` declarations are still *derived*
    (validated to ~6 %), not measured per agent — only the anchors are measured. (The 2026-11-17
    re-validation after the rename found exactly one real fix — `qwen3.8-27b-ud-q4-k-xl` 30→38 — and
    the audit/applier now share the measured tables, so a re-run reports 0 changes.)
+4. **A small real defect found on the way**: `StableDiffusionPromptDto`'s `steps`/`cfg_scale`/`guidance`
+   are accepted and ignored by `process_prompt` (`docs/unreviewed-areas.md` §35.3b).
 
 ## 5. Verify in two minutes
 
@@ -151,7 +151,9 @@ pgrep -a llama-server | grep -- --alias                # one line, always true
 
 For a probe **never** use 8443/11440/11441: spare ports are `--no-https --port 18443` +
 `--llamacpp-llm-port 11999 --llamacpp-embeddings-port 11998`, with `--no-chatui-model-ensure`
-(and `--kv-cache-persistence-location none` if you do not want the store touched). A `/model` request is
+(and `--kv-cache-persistence-location none` if you do not want the store touched). A **weights-loading**
+probe also needs the operator's serving stopped (2026-11-18: done inside one sanctioned window, jobs in
+`tmp/p33-coldbox.py`, `tmp/r5-kolibri.py`, `tmp/p63-clean.py`). A `/model` request is
 the cheapest way to see the guard line and the refusal path:
 
 ```bash
@@ -162,6 +164,13 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
 
 ## 6. Traps that cost sessions (do not re-learn)
 
+0. **The cold-box measurements of 2026-11-18 (P3.3's arm, R5, §29e) were run with the operator's own
+   serving stopped** and every job bounded: detached `setsid nohup timeout …`, a captured production
+   argv, `kill` by the PID the job spawned, `CLEAN` + a post-run sweep. Two traps bit inside them:
+   `pgrep -n -x gw-server` returned the *operator's* gateway when the probe had already exited (kill by
+   the PID you spawned, never by lookup); and an SD render at 2048² fails at the end even with nothing
+   else running (`exited with status -1`) — 1024² is the size that completes (96 s), use it as the
+   control.
 1. **A moved checkout needs a rebuild, and `cargo build` will not notice.** `env!("CARGO_MANIFEST_DIR")`
    is baked into the binary: the old `target/release/gw-server` panicked at startup with a bare
    `IoError(NotFound)` (`main.rs:770`, the catalogue load). `touch gw-server/src/main.rs && cargo build

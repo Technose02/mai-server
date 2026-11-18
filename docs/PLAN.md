@@ -23,9 +23,10 @@ hatch), and the serving/memory layer is **D56-D76**:
 **Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the live guide (state, the rules as
 implemented, the catalogue, open work in priority order, the traps, and a two-minute verification recipe).
 
-**Next:** P3.3's cold-box arm, R5's blob size (SWA checkpoints) and P6.3's §29e set — all three need
-the stop-serving window, so they run together at the end. Every gate number lives in
-`docs/unreviewed-areas.md` §40 (159 + 13 + 43 + 24 [+1 ignored] + 13 since P5.6).
+**Next:** B3, if the operator takes the switch — §29e measured on 2026-11-18 that a dropped SD body leaves
+`sd-cli` rendering while a chat load next to it kills it (`docs/unreviewed-areas.md` §35.1), which fires
+B3 triggers 1 and 3. P3.3's cold-box arm and R5 are closed (2026-11-18, §8-5 above). Every gate number
+lives in `docs/unreviewed-areas.md` §40 (159 + 13 + 43 + 24 [+1 ignored] + 13 since P5.6).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
@@ -517,9 +518,18 @@ Measured live on the spare ports (`zimageturbo`, 512×512, 8 steps; 27B chat mod
 reloaded the model and logged `kv-restore: restored 4487 tokens (802491508 bytes) from
 'p0__af15cee8e0d03df9.slot'`, re-prefilling only **517** tokens (`cache_n` 3964). Two renders started 2 s
 apart were **serialized**: the second borrow was logged 0.7 s after the first render ended. 0
-`amdgpu_vm_validate`/`ErrorDeviceLost` lines, clean teardown. Still open: P6.3's §29e set (a dropped SSE
-body vs the child, and what a second request on the *same* `sd_config` does beyond serialization) —
-`docs/unreviewed-areas.md` §35.
+`amdgpu_vm_validate`/`ErrorDeviceLost` lines, clean teardown. **P6.3's §29e was measured 2026-11-18 and
+the answer is the bad one**: a dropped SSE body does **not** kill the child — `sd-cli` kept rendering
+(185 s observed, flat 7.7 GiB RSS, `kill_on_drop: false`, the log full of
+`error sending StableDiffusionEvent::…: channel closed`) — so the borrow releases at the drop and a chat
+request arriving then is served (`200` in 17.9 s) with the guard reading `MemAvailable 99.7 GiB - ok`
+next to the live render, **which dies ~13 s into that load and produces no output** (kernel:
+`amdgpu … VM memory stats for proc sd-cli(…): is non-zero when fini`; no OOM, no `amdgpu_vm_validate`).
+Same-size control with nothing else running: **96 s, complete**. Pool recovery after an `sd-cli` exit is
+immediate. That is **B3 trigger 1 and 3**; the switch is the operator's, and §6b of
+`agentic-state/SD_POOL_BORROW_TASK.md` carries the three steps and their acceptance tests. Also measured
+there: `StableDiffusionPromptDto`'s `steps`/`cfg_scale`/`guidance` are accepted and ignored (only
+width/height/prompt/init_png/ref_png reach the job) — `docs/unreviewed-areas.md` §35.1/§35.3b.
 
 **D52 (2026-11-13) — backend policy: Vulkan only for LLM serving on this box; `mmap` everywhere.**
 Measured, same build, same flags: the 104 GiB MoE decodes 22.1 t/s on Vulkan vs 16.9 on ROCm, and
@@ -1232,8 +1242,22 @@ Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
       for `swift15` only if it beats greedy.
       **DONE 2026-11-13 — see `agentic-state/P3.3-NGRAM-FINDINGS.md`:** complementary, the
       prompt decides — `ngram-simple` 3.3x on structured text and nothing on prose *and needs
-      no draft model*; `draft-mtp` +80 % on prose. The reference model's own arm is deferred to
-      a cold window (it is mmap-only; a live desktop + 88 GiB userptr froze the box twice).
+      no draft model*; `draft-mtp` +80 % on prose.
+      **The cold-box arm is DONE 2026-11-18** — the 104 GiB reference model itself
+      (`qwen3.8-flash-next-ud-q4-k-xl-262k-cq8`, mlock, ctx 262144, q8_0 KV, `per_layer_token_embd=CPU`,
+      Vulkan, argv captured from a real gateway spawn), 200 tokens, median of 2, temperature 0:
+
+      | arm | prose | structured | prefill | acceptance |
+      | --- | --- | --- | --- | --- |
+      | no speculation | 21.87 | 21.85 | 135.5 | — |
+      | `--spec-type ngram-simple` | 21.84 | **35.49** | 137.3 | 0.8798 (161 accepted) |
+
+      **+62 % on structured/repetitive traffic, −0.1 % (noise) on prose, prefill unchanged** — the same
+      shape as the 27B and gemma proxies, now on the agent the operator actually serves. It is lossless
+      (drafted tokens are verified), and the model has no loadable MTP head, so `ngram-simple` is the
+      only speculative lever for it. Not shipped in the config yet: flipping it is the operator's call
+      (it would put a non-default `spec-type` in one agent file). Evidence: `archive/evidence/p33.csv`
+      rows `coldbox-*`, argv in `archive/evidence/p33_coldbox_argv.txt`.
 - [x] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
       without `--mmproj` (mmproj silently disables `cache-reuse`).
       **DONE 2026-11-13 — measurements and the reasoning: `agentic-state/P3.4-CACHE-RAM-FINDINGS.md`.**
@@ -1302,7 +1326,7 @@ save/restore test shares the window with P3.
 | R2 | Save/kill race loses an agent's context | awaited save with timeout; crash → skip |
 | R3 | Group explosion (ctx treated as agent-level) → reload per switch | D2 |
 | R4 | Reload thrash between two big groups | one group per model; slots within the group |
-| R5 | Blob growth on SWA models via checkpoints | measure in P3.4, then `--ctx-checkpoints 0` |
+| R5 | Blob growth on SWA models via checkpoints | **CLOSED 2026-11-18 — keep the default.** Measured on `kolibri-1-q8` (the SWA subject: 50 layers, window 513, every 5th layer full) at two contexts, on the production argv: 7 171 tok → 260.4 MiB blob with checkpoints / 180.2 MiB with `--ctx-checkpoints 0`; 35 141 tok → 807.1 / 727.0 MiB. The checkpoint overhead is a **fixed 80.17 MiB (2 checkpoints)** at both sizes, not a growth term; the marginal rate is 20 496 B/token, exactly the 10 full-attention layers (10 × 4 kv heads × 128 × 2 × 2 B), and the fixed 42.1 MB SWA window region follows from 40 × 513 × 2048 B. Extrapolated to ctx 262 144: 5.04 GiB (0 checkpoints) vs 5.12 GiB (default) — **+1.6 %**, so `--ctx-checkpoints 0` is not worth a behaviour change. Saves took 76–206 ms. Evidence: `archive/evidence/r5-kolibri.txt` |
 | R6 | `S > 1` on the 90 GB class does not fit | `S = 1` there; sizing in the design doc |
 | R7 | Schema ships without configs | rollout rule 1 |
 | R8 | Cross-backend KV restore corrupts state | `allow-cross-backend: false` until P3.5 verifies; manifest records the backend |
@@ -1319,8 +1343,11 @@ save/restore test shares the window with P3.
    sizes are byte-identical with and without `--override-tensor per_layer_token_embd=CPU`
    (`CPU_Mapped 27465.95` / `Vulkan0 78056.39`), and decode is unchanged (21.13 vs 21.15 t/s). The
    override is now wired for explicitness, not because it changes placement.
-4. Does `ngram-simple` accept well on the real agentic prompt mix? (P3.3)
-5. Real blob size per agent on `kolibri` (SWA + checkpoints)? (P3.4)
+4. ~~Does `ngram-simple` accept well on the real agentic prompt mix? (P3.3)~~ **Answered 2026-11-18:**
+   acceptance 0.8798 on the structured prompt, +62 % decode, prose unchanged — see P3.3 above.
+5. ~~Real blob size per agent on `kolibri` (SWA + checkpoints)? (P3.4)~~ **Answered 2026-11-18** — R5:
+   the blob is the KV to the byte, checkpoints add a fixed 80.17 MiB (+1.6 % at full ctx), so the
+   shipped default stays.
 6. Which of the 27 model files are worth keeping? (3 in daily use)
 
 ---

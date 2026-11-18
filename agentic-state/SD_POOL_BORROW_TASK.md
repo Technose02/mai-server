@@ -120,6 +120,15 @@ Switch to B3 **if** any of these show up (any one is enough — do not wait for 
 3. §35.1 gets measured and the answer is "a dropped body does not kill the child" — that alone is the
    trigger, because it turns B1's "usually" into a known hole.
 
+**STATUS 2026-11-18: triggers 1 and 3 are both MEASURED** (docs/unreviewed-areas.md §35.1, §29e).
+A dropped body left `sd-cli` rendering (185 s observed, `kill_on_drop: false`, `error sending
+StableDiffusionEvent::…: channel closed`); the borrow released at the drop, the guard then admitted a
+25 GiB chat model at `MemAvailable 99.7 GiB - ok`, the chat answered **200 in 17.9 s**, and **the render
+died ~13 s into that load producing no output** (kernel: `amdgpu … VM memory stats for proc sd-cli(…):
+is non-zero when fini`; no OOM, no `amdgpu_vm_validate`). Same-size control alone: **96 s, complete**.
+So B1 is not "usually" enough here — it is a measured hole, and the three steps below are the fix
+(the operator's decision to take it; the trigger condition in D70 is satisfied).
+
 **The change, in three steps, smallest first:**
 
 1. **Widen the port with the one signal B1 lacks** — `StableDiffusionServiceInPort` gains

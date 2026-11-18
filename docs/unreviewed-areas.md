@@ -1330,11 +1330,15 @@ loading a 90 GB model **next to** a running `sd-cli`. Measured on this box: `sd-
 fatal at 17 GiB available (`AGENTS.md` §1) with no LLM resident. Holding the lock for the borrow is what
 turns that into "the chat request waits".
 
-**29e. Not verified.** Whether a dropped SSE body kills the `sd-cli` child or leaves it running (29c
-assumed the latter from the receiver/owner split, not from the runner code); what a *second* concurrent SD
-request does to the same config (the runner keys by `sd_config`); and how long the pool actually takes to
-come back after an `sd-cli` exit. P6 reads the runner and measures the last one before choosing any eager
-behaviour.
+**29e. MEASURED 2026-11-18 (§35.1 carries the numbers).** A dropped SSE body does **not** kill the
+`sd-cli` child: it kept rendering (185 s observed, flat 7.7 GiB RSS) with `kill_on_drop: false` and a log
+full of `error sending StableDiffusionEvent::…: channel closed`. The borrow is therefore released at the
+drop, and a chat request arriving then is *served* (`200`, 17.9 s) with the guard reading
+`MemAvailable 99.7 GiB - ok` next to the live render — which then **dies ~13 s into the model load and
+produces no output** (`amdgpu … VM memory stats for proc sd-cli(…): is non-zero when fini`; no OOM, no
+`amdgpu_vm_validate`). Clean control at the same size: 96 s and a complete render. Pool recovery after an
+`sd-cli` exit is immediate (0 s). This is B3 trigger 1 and 3 (`SD_POOL_BORROW_TASK.md` §6b). Still open:
+a *second* concurrent SD request against the same `sd_config` (the runner keys by it) — untested.
 
 ## Deliberately not changed (so nobody "fixes" them by accident)
 
@@ -1515,19 +1519,41 @@ language-model and embeddings `ensure_*` paths were exercised; the SD borrow (P6
 D51 is code + live-proven (PLAN §2 carries the numbers). Two renders, one conversation, no device
 errors. What is still **not** verified, and what a next session should not assume:
 
-1. **A dropped SSE body** (§29e, P6.3): the `PoolBorrow` is released when the response body ends *or is
-   dropped*, so a client that disconnects mid-render frees the pool — while `sd-cli` may still be running
-   (§29b: the child is driven by the body). In probe 1 `sd-cli` was still alive at the instant the stream
-   ended; in probe 2 both children were gone by teardown. Whether a *dropped* body kills the child was
-   not measured — do not claim either way. If it does not, a chat request can load a model next to a live
-   `sd-cli` (§29d) and the borrow is "usually" enough, not "always".
+1. **A dropped SSE body — MEASURED 2026-11-18, and the answer is the bad one.** The `PoolBorrow` is
+   released when the response body ends *or is dropped*, while `sd-cli` keeps running:
+   * **The child is not killed by the drop.** After the client socket closed 5 s into a render,
+     `sd-cli` kept sampling with a flat 7.7 GiB RSS for as long as it was watched (185 s in one run,
+     and in a second run until something else stopped it). The gateway's own `Command` carries
+     `kill_on_drop: false`, and its log fills with `error sending StableDiffusionEvent::StdOutLine:
+     channel closed` — the receiver is gone, the renderer is not.
+   * **So the borrow is released at the drop** and the guard admits a competing load: a chat request
+     arriving then was **served** (`200` in 17.9 s, 21.0 s in a second run) *next to* the live render
+     — `memory guard: … MemAvailable 99.7 GiB - ok`.
+   * **The render is the casualty, silently.** Clean causality at 1024² (zimageturbo): control render
+     alone = **96 s, success**; same render with the body dropped at 0 s and one chat at +35 s →
+     `sd-cli` gone ~13 s into the model load, **no output produced**. Kernel at that moment:
+     `amdgpu 0000:c4:00.0: VM memory stats for proc sd-cli(…): is non-zero when fini` (no
+     `amdgpu_vm_validate` error, no OOM kill). The client that dropped its body sees nothing, and the
+     gateway cannot report why the render died either — its stderr channel was closed with the body.
+   * Pool recovery after the child exits is **immediate** (0 s: 96 → 121 GiB available).
+   * This fires **B3 triggers 1 and 3** (`agentic-state/SD_POOL_BORROW_TASK.md` §6b): a dropped body
+     leaves an orphan render that a chat load then kills, and §35.1's open question is answered
+     "a dropped body does not kill the child".
 2. **The `min_tokens` gate is the reason nothing was lost in the test**: the probe needed a ≥2048-token
    context to make the save happen. A short conversation (under the gate) is *not* saved and dies with the
    stop — that is the operator's decision (D51 item 7), not a defect, but it is the first thing an operator
    notices ("my short context vanished").
 3. **Only `zimageturbo` was exercised** (12 GiB + 7.5 GiB text encoder + VAE, text encoder on CPU, 512×512,
    8 steps). `krea2turbo` is the one measured fatal at 17 GiB available (AGENTS §1: never probe it on a
-   busy box); the other configs were not run after the borrow landed.
+   busy box); the other configs were not run after the borrow landed. Measured 2026-11-18 at 1024²: a
+   complete render takes **96 s**; at 2048² the same job reached step 8/8 and then failed with
+   `stable-diffusion.cpp exited with status -1` — so 1024² is the size to use for render probes, and
+   2048² is a *known-failing* arm, not a control.
+3b. **The DTO's `steps`, `cfg_scale` and `guidance` are accepted and then ignored.**
+   `DefaultStableDiffusionService::process_prompt` applies only `width`, `height`, `prompt`,
+   `init_png` and `ref_png_*`; the job keeps its template's `steps: 8`. The fields are public API on
+   `StableDiffusionPromptDto`, so a client asking for 40 steps silently gets 8 (found 2026-11-18 while
+   trying to lengthen a render — it is why resolution, not `steps`, is the lever in these probes).
 4. **Serialization is verified for two concurrent HTTP requests on one gateway**, not for two gateways
    sharing ports (that is the AGENTS §1 rule-A hazard, unchanged) and not for a client that retries while
    its first render is still streaming.
