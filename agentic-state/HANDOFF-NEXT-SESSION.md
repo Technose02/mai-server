@@ -8,7 +8,7 @@ says "estimated". **The working tree is `/data0/dev/rust/mai-server-vibe`** (it 
 | | |
 |---|---|
 | branch / tip | **`chat-model-tracking`** — the session's commits are `761d29c` … `e6ffa6f` (+ the close-out commits). `branch-for-research-only` was fast-forwarded into it on 2026-11-14 |
-| gates | `cargo test --release --workspace -- --test-threads=1` → **156 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
+| gates | `cargo test --release --workspace -- --test-threads=1` → **159 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
 | catalogue | **49 files = 49 process groups**, **106 names** (49 agent names + 57 aliases), **589 `/v1/models` entries**; 47 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts (renamed 2026-11-17, §3) |
 | binary | `target/release/gw-server` — **rebuild after any move of the checkout** (§7.1) |
 | box | nothing of the session's left running; two *foreign* gateways were live during it (see §7.9) |
@@ -129,16 +129,19 @@ the only backend a cold-box `mmap` agent could run on.
    `--slot-save-path` + `POST /slots/0?action=save`, then `--ctx-checkpoints 0`).
 3. **P6.3's §29e set** — a dropped SSE body vs a running `sd-cli`; unmeasured, and the trigger list for the
    B3 escape hatch (`SD_POOL_BORROW_TASK.md` §6b) keys off it.
-4. **P5.6 (optional)** — persist the tracked chat model across restarts (`<kv-dir>/chat_model.json`; the
-   name must not collide with `*.slot`/`*.manifest.json`, and the §12 sweep must provably ignore it).
+4. **P5.6 — DONE 2026-11-17 (D76)**: the tracked chat model persists as `<kv-dir>/chat_model.json`
+   (written on activation, removed on forget, restored at startup only while the name resolves; the
+   §12 sweep provably ignores it — a test plants it next to the blobs).
 5. **Not-work, but worth a session**: the catalogue-wide `memory-gib` declarations are still *derived*
-   (validated to ~6 %), not measured per agent — only the anchors are measured.
+   (validated to ~6 %), not measured per agent — only the anchors are measured. (The 2026-11-17
+   re-validation after the rename found exactly one real fix — `qwen3.8-27b-ud-q4-k-xl` 30→38 — and
+   the audit/applier now share the measured tables, so a re-run reports 0 changes.)
 
 ## 5. Verify in two minutes
 
 ```bash
 cd /data0/dev/rust/mai-server-vibe
-cargo test --release --workspace -- --test-threads=1   # 156+13+43+24(+1)+13, every line green
+cargo test --release --workspace -- --test-threads=1   # 159+13+43+24(+1)+13, every line green
 cargo fmt --all --check                                # empty
 ./run_rocm.sh &                                        # ROCm, reserve 6, lazy embeddings
 curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8443/chat/   # 200

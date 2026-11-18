@@ -843,6 +843,10 @@ async fn create_app(
         kv_startup.current_build.clone(),
     );
 
+    // P5.6: the tracked chat model survives a restart — restore it before any request can read
+    // the (still empty) in-memory state
+    models_service.restore_persisted_chat_model().await;
+
     if !run_options.eager_embeddings {
         // D65: Lazy by default. An embeddings backend costs ~3 GiB (declared) plus its device buffers
         // and its file pages, and it is idle 99 % of the time - starting it at boot spends that pool

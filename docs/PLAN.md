@@ -8,7 +8,7 @@ Branch: **`chat-model-tracking`** (`branch-for-research-only` was fast-forwarded
 **Status (2026-11-16): P0-P5 complete** (KV profiles, agents/aliases, the chat-route contract, the tracked
 chat model, the `/model` readout, **the admin API deleted**), **P3 closed and reviewed** (P3.1-P3.4
 measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow, shape **B1** with the B3 escape
-hatch), and the serving/memory layer is **D56-D75**:
+hatch), and the serving/memory layer is **D56-D76**:
 
 * guard on `MemAvailable` only, `memory-gib` = the `MemAvailable` a start consumes (D59/D67);
 * `mlock` everywhere it fits, `cpu-moe` for the 104 GiB window, **`mmap`+GPU-experts refused** (D60/D64);
@@ -23,9 +23,9 @@ hatch), and the serving/memory layer is **D56-D75**:
 **Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the live guide (state, the rules as
 implemented, the catalogue, open work in priority order, the traps, and a two-minute verification recipe).
 
-**Next:** P3.3's cold-box arm, R5's blob size (SWA checkpoints), P6.3's §29e set, and optionally P5.6 —
-the handoff §4 has the order and the preconditions. Every gate number lives in
-`docs/unreviewed-areas.md` §40.
+**Next:** P3.3's cold-box arm, R5's blob size (SWA checkpoints) and P6.3's §29e set — all three need
+the stop-serving window, so they run together at the end. Every gate number lives in
+`docs/unreviewed-areas.md` §40 (159 + 13 + 43 + 24 [+1 ignored] + 13 since P5.6).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
@@ -992,6 +992,14 @@ non-streaming responses only**. The SSE body stays byte-for-byte upstream's (res
 `resumable_streams_are_not_byte_perturbed`), so a *streamed* answer still carries the process's first name
 in its chunks. That limit is stated in `docs/unreviewed-areas.md` §39; a per-chunk rewrite would trade a
 cosmetic field for that invariant.
+
+**D76 (2026-11-17) — the tracked chat model survives a restart (P5.6).** `KvSlotState.chat_model_alias`
+(D44) is persisted as `<kv-dir>/chat_model.json` — written on every successful chat-route activation,
+removed on the forget path (an alias that no longer resolves), restored at startup **only while the
+name still resolves** (a file left behind by a renamed/retired agent is ignored and overwritten by the
+first activation, never a pin). The name is one the §12 sweep structurally ignores — the sweep matches
+only `*.slot` / `*.manifest.json` byte-level, and a test plants `chat_model.json` next to the blobs and
+sweeps it away-less. Persistence follows D30: off for the run when the store is off.
 
 ## 3. Target architecture (one paragraph)
 

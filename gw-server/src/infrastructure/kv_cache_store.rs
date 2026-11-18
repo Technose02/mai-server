@@ -1781,6 +1781,29 @@ mod kv_cache_store_tests {
         );
     }
 
+    /// P5.6: the persisted chat model (`chat_model.json`) lives in the same directory as the
+    /// blobs — the sweep matches only `*.slot` / `*.manifest.json`, so it must leave it alone.
+    #[test]
+    fn the_sweep_ignores_the_persisted_chat_model_file() {
+        let base = TempPath::new("sweep-chat-model");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let chat_model = dir.join("chat_model.json");
+        fs::write(&chat_model, "{\"alias\": \"modelA\"}").unwrap();
+
+        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+
+        assert!(
+            chat_model.exists(),
+            "the sweep must not touch chat_model.json"
+        );
+        assert!(
+            !report.deleted.iter().any(|d| d.name == "chat_model.json"),
+            "{:?}",
+            report.deleted
+        );
+    }
+
     #[test]
     fn an_unparseable_or_unknown_format_manifest_takes_the_blob_and_its_sidecar() {
         let base = TempPath::new("sweep-bad-manifest");

@@ -134,7 +134,97 @@ pub struct DefaultModelsService {
     chat_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// P5.6: the on-disk form of the tracked chat model (`<kv-dir>/chat_model.json`).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChatModelFile {
+    alias: String,
+}
+
 impl DefaultModelsService {
+    /// P5.6: the on-disk form of the tracked chat model. It lives in the KV store directory
+    /// under a name the §12 sweep structurally ignores — the sweep matches only `*.slot` /
+    /// `*.manifest.json` (byte-level suffixes), never `chat_model.json`.
+    const CHAT_MODEL_FILE: &'static str = "chat_model.json";
+
+    /// P5.6: the tracked chat model survives a restart. Only a name that **still resolves** is
+    /// adopted: a file left behind by a renamed/retired agent must not pin the fallback — it is
+    /// left in place and overwritten by the first successful chat activation.
+    pub async fn restore_persisted_chat_model(&self) {
+        let Some(dir) = self
+            .kv_store_dir
+            .as_ref()
+            .filter(|_| self.kv_persistence_enabled)
+        else {
+            return;
+        };
+        let path = dir.join(Self::CHAT_MODEL_FILE);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => return,
+        };
+        let alias: String = match serde_json::from_str::<ChatModelFile>(&raw) {
+            Ok(file) => file.alias,
+            Err(_) => {
+                warn!("persisted chat model file is not valid - ignoring it");
+                return;
+            }
+        };
+        if self
+            .model_loader
+            .get_model_configuration(&alias)
+            .await
+            .is_ok()
+        {
+            self.kv_state
+                .lock()
+                .unwrap()
+                .set_chat_model_alias(alias.clone());
+            info!("chat model restored from the persisted state: '{alias}'");
+        } else {
+            warn!("persisted chat model '{alias}' no longer resolves - starting from the default");
+        }
+    }
+
+    /// P5.6: write the tracked chat model so the next start restores it. tmp + rename, the same
+    /// durability pattern as the manifest sidecar. A failed write loses persistence for this
+    /// activation only — the in-memory state is already set.
+    fn persist_chat_model(&self, alias: &str) {
+        let Some(dir) = self
+            .kv_store_dir
+            .as_ref()
+            .filter(|_| self.kv_persistence_enabled)
+        else {
+            return;
+        };
+        let path = dir.join(Self::CHAT_MODEL_FILE);
+        let tmp = dir.join(format!("{}.tmp", Self::CHAT_MODEL_FILE));
+        match serde_json::to_vec_pretty(&ChatModelFile {
+            alias: alias.to_owned(),
+        }) {
+            Ok(bytes) => {
+                if let Err(e) =
+                    std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path))
+                {
+                    warn!("persisted chat model not written: {e}");
+                }
+            }
+            Err(e) => warn!("persisted chat model not serialized: {e}"),
+        }
+    }
+
+    /// P5.6: the tracked alias is gone (it no longer resolves) — the file must not outlive it,
+    /// or the next start would warn about a name this start already gave up.
+    fn forget_persisted_chat_model(&self) {
+        let Some(dir) = self
+            .kv_store_dir
+            .as_ref()
+            .filter(|_| self.kv_persistence_enabled)
+        else {
+            return;
+        };
+        let _ = std::fs::remove_file(dir.join(Self::CHAT_MODEL_FILE));
+    }
+
     /// Stops a running embeddings backend so an LLM request gets the whole pool (D65).
     ///
     /// Called from the LLM activation path *before* anything is started, which is the only order that
@@ -174,7 +264,7 @@ impl DefaultModelsService {
         kv_min_tokens: usize,
         kv_max_gb: u64,
         kv_llama_build: Option<String>,
-    ) -> Arc<dyn ModelsServiceInPort> {
+    ) -> Arc<DefaultModelsService> {
         Arc::new(Self {
             llamacpp_languagemodel_controller,
             llamacpp_embeddingmodel_controller,
@@ -214,6 +304,7 @@ impl DefaultModelsService {
                 "tracked chat model '{alias}' no longer resolves (agent removed or renamed) - dropping it and falling back to the default"
             );
             self.kv_state.lock().unwrap().forget_chat_model_alias();
+            self.forget_persisted_chat_model();
         }
         self.get_default_languagemodel_alias()
     }
@@ -991,6 +1082,7 @@ impl ModelsServiceInPort for DefaultModelsService {
             .lock()
             .unwrap()
             .set_chat_model_alias(alias.clone());
+        self.persist_chat_model(&alias);
         info!("chat model is '{alias}'");
         Ok(alias)
     }
@@ -4430,6 +4522,120 @@ mod kv_state_tests {
         assert!(
             kv.lock().unwrap().chat_model_alias.is_none(),
             "the unresolvable alias is dropped, not kept"
+        );
+    }
+
+    /// P5.6: the tracked chat model is restored from `<kv-dir>/chat_model.json` at startup —
+    /// but only while the name still resolves (a renamed/retired agent must not pin the
+    /// fallback; the file stays, to be overwritten by the first successful activation).
+    #[tokio::test]
+    async fn the_persisted_chat_model_is_restored_only_while_it_resolves() {
+        let dir = temp_store_dir("p56-restore");
+        let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
+        let mut configs = HashMap::from([("modelA".to_owned(), cfg_a.clone())]);
+        configs.insert(crate::DEFAULT_CHAT_LLM.to_owned(), cfg_a.clone());
+        let loader = Arc::new(TestLoader { configs });
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let service = build_persisted_service(
+            llm,
+            emb,
+            loader,
+            kv.clone(),
+            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            dir.clone(),
+            2048,
+            64,
+            Some(TEST_BUILD.to_owned()),
+        );
+
+        std::fs::write(dir.join("chat_model.json"), "{\"alias\": \"modelA\"}").unwrap();
+        service.restore_persisted_chat_model().await;
+        assert_eq!(
+            kv.lock().unwrap().chat_model_alias.as_deref(),
+            Some("modelA"),
+            "a resolvable persisted name is adopted"
+        );
+
+        kv.lock().unwrap().forget_chat_model_alias();
+        std::fs::write(dir.join("chat_model.json"), "{\"alias\": \"ghost-agent\"}").unwrap();
+        service.restore_persisted_chat_model().await;
+        assert!(
+            kv.lock().unwrap().chat_model_alias.is_none(),
+            "an unresolvable persisted name is not adopted"
+        );
+        assert!(
+            dir.join("chat_model.json").exists(),
+            "the stale file stays — the next activation overwrites it"
+        );
+    }
+
+    /// P5.6: a successful chat activation writes `<kv-dir>/chat_model.json`; the forget path
+    /// (an alias that no longer resolves) removes it, so the file never outlives its name.
+    #[tokio::test]
+    async fn a_chat_activation_persists_and_a_forget_removes_the_chat_model_file() {
+        let dir = temp_store_dir("p56-persist");
+        let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
+        let mut configs = HashMap::from([("modelA".to_owned(), cfg_a.clone())]);
+        configs.insert(crate::DEFAULT_CHAT_LLM.to_owned(), cfg_a.clone());
+        let loader = Arc::new(TestLoader { configs });
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(
+                run_config(&cfg_a),
+            ))),
+            None,
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let service = build_persisted_service(
+            llm,
+            emb,
+            loader,
+            kv.clone(),
+            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            dir.clone(),
+            2048,
+            64,
+            Some(TEST_BUILD.to_owned()),
+        );
+
+        service
+            .ensure_chat_model_is_served(Some("modelA".to_owned()), &no_cancel())
+            .await
+            .unwrap();
+        let path = dir.join("chat_model.json");
+        let file: ChatModelFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            file.alias, "modelA",
+            "the activation wrote the persisted name"
+        );
+
+        std::fs::write(&path, "{\"alias\": \"ghost-agent\"}").unwrap();
+        kv.lock()
+            .unwrap()
+            .set_chat_model_alias("ghost-agent".to_owned());
+        assert_eq!(
+            service.current_chat_model().await,
+            service.get_default_languagemodel_alias()
+        );
+        assert!(
+            !path.exists(),
+            "the forgotten alias must not outlive its file"
         );
     }
 
