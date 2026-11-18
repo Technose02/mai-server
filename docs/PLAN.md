@@ -8,7 +8,7 @@ Branch: **`chat-model-tracking`** (`branch-for-research-only` was fast-forwarded
 **Status (2026-11-16): P0-P5 complete** (KV profiles, agents/aliases, the chat-route contract, the tracked
 chat model, the `/model` readout, **the admin API deleted**), **P3 closed and reviewed** (P3.1-P3.4
 measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow, shape **B1** with the B3 escape
-hatch), and the serving/memory layer is **D56-D76**:
+hatch), and the serving/memory layer is **D56-D77**:
 
 * guard on `MemAvailable` only, `memory-gib` = the `MemAvailable` a start consumes (D59/D67);
 * `mlock` everywhere it fits, `cpu-moe` for the 104 GiB window, **`mmap`+GPU-experts refused** (D60/D64);
@@ -1011,6 +1011,25 @@ first activation, never a pin). The name is one the §12 sweep structurally igno
 only `*.slot` / `*.manifest.json` byte-level, and a test plants `chat_model.json` next to the blobs and
 sweeps it away-less. Persistence follows D30: off for the run when the store is off.
 
+**D77 (2026-11-18, operator decision) — `ngram-simple` is enabled on the mlock 104 GiB agent only.**
+`qwen3.8-flash-next-ud-q4-k-xl-262k-cq8` carries `spec-type: ngram-simple`; the two cpu-moe siblings do
+not, and that asymmetry is measured, not stylistic:
+
+| arm (104 GiB Flash-Next, ctx 262144, production argv) | prose | structured | prefill |
+| --- | --- | --- | --- |
+| mlock, Vulkan — no spec | 21.87 | 21.85 | 135.5 |
+| mlock, Vulkan — `ngram-simple` | 21.84 | **35.49** | 137.3 |
+| cpu-moe 16 GiB, ROCm — no spec | 15.90 | 16.68 | 79.0 |
+| cpu-moe 16 GiB, ROCm — `ngram-simple` | **13.79** | **13.81** | 77.2 |
+
+On the mlock arm the gain is +62 % on structured text at no cost on prose (acceptance 0.8798). On the
+cpu-moe arm the same flag **costs 13–17 % and never drafts** — the log carries no `draft acceptance`
+line at all, i.e. speculation did not engage, so the flag was pure overhead. It is lossless either way
+(drafted tokens are verified), so leaving it on would have been safe but slower. Consequence for anyone
+re-measuring: **Vulkan cannot run the 16 GiB cpu-moe cache at all** (`failed to allocate buffer for MoE
+cache`, `Requested buffer size exceeds device buffer size limit`, 4.5 GB) — the cpu-moe agent is a
+ROCm-desktop shape (KB §12.2), and that is where it was measured.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
@@ -1255,9 +1274,10 @@ Full analysis and the prerequisites: `agentic-state/SLOTS_VS_PROFILES.md`.
       **+62 % on structured/repetitive traffic, −0.1 % (noise) on prose, prefill unchanged** — the same
       shape as the 27B and gemma proxies, now on the agent the operator actually serves. It is lossless
       (drafted tokens are verified), and the model has no loadable MTP head, so `ngram-simple` is the
-      only speculative lever for it. Not shipped in the config yet: flipping it is the operator's call
-      (it would put a non-default `spec-type` in one agent file). Evidence: `archive/evidence/p33.csv`
-      rows `coldbox-*`, argv in `archive/evidence/p33_coldbox_argv.txt`.
+      only speculative lever for it. **Shipped 2026-11-18 as D77 on this agent only** — on the cpu-moe
+      sibling the same flag measured *worse* (15.90/16.68 → 13.79/13.81, no drafts at all), so it stays
+      off there. Evidence: `archive/evidence/p33.csv` rows `coldbox-*` and `cpumoe-rocm-*`, argv in
+      `archive/evidence/p33_coldbox_argv.txt`.
 - [x] **P3.4** `--cache-ram` 8192 vs 4096/2048 and on/off `--no-cache-idle-slots`; A/B with and
       without `--mmproj` (mmproj silently disables `cache-reuse`).
       **DONE 2026-11-13 — measurements and the reasoning: `agentic-state/P3.4-CACHE-RAM-FINDINGS.md`.**

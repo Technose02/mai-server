@@ -13,7 +13,8 @@
     "tensor-overrides": [
       "per_layer_token_embd=CPU"
     ],
-    "memory-gib": 111
+    "memory-gib": 111,
+    "spec-type": "ngram-simple"
   },
   "request-defaults": {
     "temperature": 1.0,
