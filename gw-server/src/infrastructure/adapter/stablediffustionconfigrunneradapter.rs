@@ -8,7 +8,11 @@ use tokio::sync::{Mutex, mpsc::Receiver};
 use tracing::error;
 
 pub struct StableDiffusionConfigRunnerAdapter {
-    path_to_sd_exe: PathBuf,
+    /// `None` = no `sd-cli` is configured for this deployment (`SD_CLI_EXECUTABLE` unset or not an
+    /// executable file). The SD route stays mounted and answers `503` with that reason: image
+    /// generation is *optional* at the deployment level, and a missing binary must not stop the
+    /// gateway or hide the route (D68's shape - a refusal says why).
+    path_to_sd_exe: Option<PathBuf>,
     config: Arc<Mutex<Option<StableDiffusionCppConfig>>>,
     /// B3/D78: resolves when the `sd-cli` child of the last job is gone. `None` before any job, so
     /// `await_job_idle` returns immediately for a call that arrives with nothing running.
@@ -17,10 +21,10 @@ pub struct StableDiffusionConfigRunnerAdapter {
 
 impl StableDiffusionConfigRunnerAdapter {
     pub fn create_adapter(
-        path_to_sd_exe: impl Into<PathBuf>,
+        path_to_sd_exe: Option<PathBuf>,
     ) -> Arc<dyn StableDiffusionConfigRunnerOutPort> {
         Arc::new(StableDiffusionConfigRunnerAdapter {
-            path_to_sd_exe: path_to_sd_exe.into(),
+            path_to_sd_exe,
             config: Arc::new(Mutex::new(None)),
             job_idle: Mutex::new(None),
         })
@@ -41,12 +45,18 @@ impl StableDiffusionConfigRunnerOutPort for StableDiffusionConfigRunnerAdapter {
     ) -> Result<Receiver<StableDiffusionEvent>, axum::http::StatusCode> {
         self.abort_all().await;
 
-        let mut sdcfg =
-            StableDiffusionCppConfig::init_with_temp_dir(self.path_to_sd_exe.clone(), "/tmp")
-                .map_err(|e| {
-                    error!("error creating StableDiffusionCppConfig: {e}");
-                    StatusCode::INTERNAL_SERVER_ERROR
-                })?;
+        let Some(path_to_sd_exe) = self.path_to_sd_exe.clone() else {
+            error!(
+                "no stable-diffusion executable configured - set SD_CLI_EXECUTABLE to the full path of sd-cli"
+            );
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        };
+
+        let mut sdcfg = StableDiffusionCppConfig::init_with_temp_dir(path_to_sd_exe, "/tmp")
+            .map_err(|e| {
+                error!("error creating StableDiffusionCppConfig: {e}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
 
         let res = sdcfg.run(&job).map_err(|e| {
             error!("error running z_image_turbo_job: {e}");
@@ -74,5 +84,26 @@ impl StableDiffusionConfigRunnerOutPort for StableDiffusionConfigRunnerAdapter {
             // its own result is not interesting here, only that it is over
             let _ = handle.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::model::StableDiffusionJobResolver;
+
+    /// A5: image generation is optional at the deployment level. Without `SD_CLI_EXECUTABLE` the
+    /// adapter answers `503` (so the route stays mounted and says *why*), and nothing is spawned.
+    #[tokio::test]
+    async fn without_an_executable_the_job_is_refused_with_503() {
+        let adapter = StableDiffusionConfigRunnerAdapter::create_adapter(None);
+        let job = StableDiffusionJobResolver::create_job("zimageturbo").expect("a known job");
+        let result = adapter.run_job(job).await;
+        assert!(
+            matches!(result, Err(StatusCode::SERVICE_UNAVAILABLE)),
+            "a deployment without sd-cli must answer 503, not 500 and not a spawn"
+        );
+        // and the idle signal is immediately idle, so a borrow is released at once
+        adapter.await_job_idle().await;
     }
 }

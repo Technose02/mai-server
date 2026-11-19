@@ -320,7 +320,7 @@ the local answers and the UI proxy live in `chat_router.rs`; `DEFAULT_CHAT_LLM` 
 
 ## 9. Implementation plan (one commit per numbered step, gates in every one)
 
-**State 2026-11-19 (end of session): A0 DONE (`09948e5`) and the vocabulary rename DONE
+**State 2026-11-19 (end of session): A0 DONE (`09948e5`), A5 DONE (`SD_CLI_EXECUTABLE`), and the vocabulary rename DONE
 (`4f12fce` agent→profile, `18924b7` Profile→Slot). Next: A5, then A1, A2, A3, B1, B2, B3, C.**
 Gate numbers after A0: **161 + 13 + 43 + 24 (+1 ignored) + 13** (the lib count fell by one because
 two slot tests were merged into `all_ten_slots_are_defined_and_every_one_routes`), `cargo fmt --all

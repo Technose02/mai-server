@@ -52,7 +52,36 @@ pub const LLAMACPP_LLM_PORT_ENV: &str = "LLAMACPP_LLM_PORT";
 pub const LLAMACPP_EMBEDDINGS_PORT: u16 = 11441;
 pub const LLAMACPP_EMBEDDINGS_PORT_ENV: &str = "LLAMACPP_EMBEDDINGS_PORT";
 const LLAMACPP_LLM_TIMEOUT_SECS: u16 = 60000;
-const STABLEDIFFUSIONCPP_EXEDIR: &str = "/data0/inference/stable-diffusion.cpp";
+const STABLEDIFFUSION_EXECUTABLE_ENV: &str = "SD_CLI_EXECUTABLE";
+
+/// The `sd-cli` binary this deployment renders with: a **full path** from `SD_CLI_EXECUTABLE`.
+///
+/// There is deliberately no default and no build-directory guess: which build (and therefore which
+/// graphics backend) is a property of the binary, and gw-server must not know the word "vulkan"
+/// (design §6c/§7). Unset or not-an-executable-file => `None` => image generation is off for this run.
+fn stable_diffusion_executable() -> Option<PathBuf> {
+    let value = std::env::var(STABLEDIFFUSION_EXECUTABLE_ENV).ok()?;
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(value);
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Some(path),
+        Ok(_) => {
+            warn!(
+                "{STABLEDIFFUSION_EXECUTABLE_ENV}='{value}' is not a file - image generation disabled"
+            );
+            None
+        }
+        Err(error) => {
+            warn!(
+                "{STABLEDIFFUSION_EXECUTABLE_ENV}='{value}' is not usable ({error}) - image generation disabled"
+            );
+            None
+        }
+    }
+}
 
 /// where the gateway expects (and starts) its two llama-server backends.
 /// every value is overridable via CLI-flag or environment-variable so a test
@@ -444,12 +473,6 @@ impl AcceleratorBackend {
         match self {
             AcceleratorBackend::RocM => "./build-rocm/bin/llama-server",
             AcceleratorBackend::Vulkan => "./build-vulkan/bin/llama-server",
-        }
-    }
-    pub fn stablediffusioncpp_command(&self) -> &'static str {
-        match self {
-            AcceleratorBackend::RocM => "build-rocm/bin/sd-cli",
-            AcceleratorBackend::Vulkan => "build-vulkan/bin/sd-cli",
         }
     }
     pub fn environment_args(&self) -> HashMap<String, String> {
@@ -851,8 +874,17 @@ async fn create_app(
     let embeddingmodelmanager_service =
         InferenceBackendModelManagerService::create_service(llamacpp_embeddings_backend_controller);
 
-    let path_to_stablediffusioncpp = PathBuf::from(STABLEDIFFUSIONCPP_EXEDIR)
-        .join(accelerator_backend.stablediffusioncpp_command());
+    // Image generation is not an engine (design §6c): one on-demand job, no supervised process, no
+    // slot. Its binary is deployment configuration, not a gw-server concept - so it is a full path in
+    // `SD_CLI_EXECUTABLE`, and *nothing* here knows about vulkan or rocm. Unset/unusable => the route
+    // stays mounted and answers 503 with that reason; the rest of the gateway is unaffected.
+    let path_to_stablediffusioncpp = stable_diffusion_executable();
+    match &path_to_stablediffusioncpp {
+        Some(path) => info!("stable diffusion: '{}'", path.display()),
+        None => info!(
+            "{STABLEDIFFUSION_EXECUTABLE_ENV} is not set to an executable file - the stable-diffusion route will answer 503"
+        ),
+    }
     let stable_diffusion_config_runner =
         StableDiffusionConfigRunnerAdapter::create_adapter(path_to_stablediffusioncpp);
     let stable_diffusion_service =

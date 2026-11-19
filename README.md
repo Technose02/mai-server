@@ -288,6 +288,7 @@ policy line):
 | `LLAMACPP_EXECDIR_LLM` | directory containing `build-vulkan/` / `build-rocm/` | `/data0/inference/llama.cpp` |
 | `DEFAULT_LLM` | the default language model (model-less requests; the chat route falls back to it) | `qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max` |
 | `DEFAULT_EMBEDDINGS` | the default embeddings model (model-less `/api/v1/embeddings`; what `--eager-embeddings` starts) | `bge-m3` |
+| `SD_CLI_EXECUTABLE` | full path of the `sd-cli` used by `POST /api/sd/{config}` — **no default, no build guess** (the path is what names vulkan/rocm). Unset/unusable → the route answers `503` with that reason | — |
 | `LLAMACPP_LLM_PORT` / `LLAMACPP_EMBEDDINGS_PORT` | backend ports | 11440 / 11441 |
 | `LLAMACPP_THREADS` / `LLAMACPP_THREADS_BATCH` | CPU threads for tokenization and host-side ops | physical core count (16 here) |
 
