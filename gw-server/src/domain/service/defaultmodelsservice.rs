@@ -1195,7 +1195,12 @@ impl ModelsServiceInPort for DefaultModelsService {
     }
 
     fn get_default_embeddingmodel_alias(&self) -> String {
-        "bge-m3".to_string()
+        // D79's sibling: env-else-constant, so a deployment can point the box at another embeddings
+        // agent without a rebuild (the alias must exist in the catalogue either way)
+        std::env::var(crate::DEFAULT_EMBEDDINGS_ENV)
+            .ok()
+            .filter(|alias| !alias.trim().is_empty())
+            .unwrap_or(crate::DEFAULT_EMBEDDINGS.into())
     }
 
     fn get_models(&self) -> Arc<ModelList> {

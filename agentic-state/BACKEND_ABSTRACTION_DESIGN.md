@@ -10,7 +10,7 @@ the plan; each is its own commit with gates.
 
 ```
 gw-server (higher abstraction)                    inference engine (per backend kind)
-  profile        p0…pN, --kv-cache-profiles        which file to restore for (slot, alias)
+  profile        p0…p9 (fixed ten, no flag)       which file to restore for (slot, alias)
   slot           u8, 0..=9                         how to start the process
   alias          the catalogue name                whether to persist, and where
   activation gate (one LLM at a time, D40)         stop() → persist → exit
@@ -44,8 +44,11 @@ Kept in gw-server: the activation gate, the stop→start ordering (one call each
 
 ## 3. Slots and profiles
 
-* **Profile stays gw-server's concept** (p0…pN, URL segments, `--kv-cache-profiles`).
-* The engine-facing parameter is `slot: u8`, **valid 0…=9**, and `slot = profile index`.
+* **Profile stays gw-server's concept** (p0…pN, URL segments). **There is no `--kv-cache-profiles`
+  any more** (operator decision §9b-7): the table is fixed at **ten** entries and all of them route.
+  `slot = profile index`, `0…=9`. This also retires D43's "the flag counts table entries, entry 0 has no
+  URL" footnote — with a fixed table there is nothing left to count. The `run_*.sh` launchers lose the
+  flag; `README`/`AGENTS.md` lose the sentence about it.
 * **10 slots means 10 saved states on the one live `id_slot 0`** (S=1, D71 untouched) — *not*
   `--parallel 10`. The type allows the latter later without redesign; it is not turned on.
 
@@ -166,25 +169,47 @@ behind the same port; nothing in gw-server would move.
 Known wart, unchanged by this plan: `get_default_embeddingmodel_alias()` returns the literal `"bge-m3"`.
 If we want symmetry with `DEFAULT_LLM` that is its own small change (see §9b-8).
 
-## 7. Configuration shape
+## 7. Configuration shape (operator decision, 2026-11-19)
 
-`ModelConfig` becomes the enum (newtype variants wrapping a struct — the shape serde supports with
-`#[serde(tag = "kind")]`):
+**Nothing engine-specific may sit next to the discriminator.** Different engines do not merely differ in
+argument names — they differ in *concepts*, so the only shared field is the tag that selects the variant
+struct. Adjacently tagged serde, i.e. `kind` and the engine's own object are separate keys:
 
 ```jsonc
-{ "kind": "llama-cpp", "model-path": "...", "executable": "/path/to/llama-server",
-  "env": { "GGML_VK_VISIBLE_DEVICES": "0" }, "runtime": { ... } }
+// an LLM agent
+{
+  "agent": "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max",
+  "model": { "model-path": "…" },
+  "runtime": { "ctx-size": 262144, "load-mode": "mlock", "memory-gib": 25 },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {                       // <- LlamaCppBackendConfig: everything llama.cpp-shaped
+      "executable": "/data0/inference/llama.cpp/build-rocm/bin/llama-server",
+      "env": { "GGML_VK_VISIBLE_DEVICES": "0" }
+    }
+  }
+}
 ```
 
-* `executable` + `env` are optional; absent → the global `--rocm/--vulkan` default (so the current 49
-  files keep working unchanged).
-* `executable` and `env` **must join `group_key()`** — otherwise two agents on different binaries share
-  a process (D75's alias grouping would silently reuse the wrong one).
-* The engine's cache identity (build + path) lives in its own header, not in gw-server.
+* `#[serde(tag = "kind", content = "config")] enum BackendConfig { LlamaCpp(LlamaCppBackendConfig), … }`
+  — a new engine is a new variant with its own struct, including whatever it wants to call its fields.
+  Deliberately **not** internally tagged: that would flatten `kind` next to `executable`, which is exactly
+  the coupling the operator rejected.
+* `backend` absent → the deployment default (see §9b-9).
+* `executable` and `env` live **inside** `LlamaCppBackendConfig`, because they differ per configuration of
+  the *same* engine kind (two agents, two builds).
+* `LlamaCppBackendConfig` and its `env` **must** join `group_key()` — otherwise two agents on different
+  binaries share a process (D75's alias grouping would silently reuse the wrong one).
 * `LlamaCppRequestDefaults` → **`RequestDefaults`** (OpenAI payload fields, applied where it is today);
   process flags stay engine-internal.
-* What crosses the port carries no llama.cpp type: gw-server reads `kind` to pick the registered
-  backend and hands back an opaque engine-side identity + capabilities.
+* What crosses the port carries no engine type: gw-server reads `kind` to pick the registered backend and
+  hands back an opaque engine-side identity + capabilities.
+
+**There is no `--vulkan` / `--rocm` in gw-server any more (operator decision).** The graphics backend is a
+property of the *binary*, not a concept the server knows: an agent's `executable` says which build it
+runs, and where the whole deployment needs a default that is a path (env var), never an enum. Likewise
+`AcceleratorBackend::environment_args()` disappears — `GGML_VK_VISIBLE_DEVICES` / `RADV_PERFTEST` are
+ordinary environment and belong in the launcher script (or an agent's `env`).
 
 ## 8. Chat is a llama.cpp thing, and it is leaving
 
@@ -274,14 +299,17 @@ acceptance. A step is done when its acceptance holds and the gate set is green.
   `none` disables it; the log line appears in both states (enabled/disabled).
 * Docs: README flags table, `docs/kv-cache-profiles.md` §10.
 
-### A4 — ten slots
+### A4 — ten slots, and no flag
 
-* `gw-server/src/domain/profile.rs`: append `p4…p9` / `slot-4…slot-9` to `PROFILES`
-  (`DEFAULT_ENABLED_PROFILES` stays 3; `--kv-cache-profiles` already clamps to the table size).
-  The URL-name/file-stem invariant is untouched: both are `&'static str` constants.
-* Tests: the table has 10 entries; `slot-9` routes at `--kv-cache-profiles 10` and 404s at 3;
-  `Profile::enabled` clamps 0 and 11.
-* Docs: `docs/kv-cache-profiles.md` §4-5, README's flag.
+* `gw-server/src/domain/profile.rs`: append `p4…p9` / `slot-4…slot-9` to `PROFILES`; **delete
+  `DEFAULT_ENABLED_PROFILES`, the `--kv-cache-profiles` / `KV_CACHE_PROFILES` plumbing and
+  `Profile::enabled(n)`** — all ten entries exist and all route (`Profile::has_url_segment` still
+  distinguishes the chat profile, which has no URL).
+* Same commit: the five `run_*.sh` launchers drop the flag, `README.md` + `AGENTS.md` drop the sentence
+  about "the flag counts table entries", `docs/kv-cache-profiles.md` §4-5 records the simplification.
+* Tests: the table has ten entries with unique url names and file stems; `slot-9` **routes**; `default`
+  and an unknown name still 404 with their distinct log lines (D46's three classes collapse to two).
+* Note: more routable surface means more KV files, which the age/cap policy bounds (§4).
 
 ### B1 — `SlotCacheOutPort`, and the store moves into the engine
 
@@ -336,24 +364,34 @@ acceptance. A step is done when its acceptance holds and the gate set is green.
 See §9b-6. The port is proven by fake engines in tests; wiring a *real* second engine (Strata,
 darkstar, …) is a separate decision with its own design (capabilities, argv mapping, cache identity).
 
-## 9b. Decisions needed before A1 (my recommendation in bold)
+## 9b. Decisions (answered 2026-11-19)
 
-1. **JSON shape**: top-level `"backend": { "kind", "executable", "env" }` next to `model`/`runtime`
-   (**recommended** — it describes the engine, not the model or its runtime) or inside `runtime`?
-2. **Env semantics**: agent `env` merges **over** the global accelerator defaults, and `executable`
-   overrides the `--vulkan/--rocm` default (**recommended**); the alternative is "agent env replaces
-   the global env entirely".
-3. **Slots**: add all ten table entries now (**recommended**) or only widen the type to `u8`?
-4. **`stop()` semantics**: `stop()` always persists when the engine is capable; the gateway never asks
-   for a save (**recommended**, and it deletes `save_current_before_stop` from the port). The
-   alternative keeps a `save_now()` on the port for `/stop` specifically.
-5. **No `$HOME`** (systemd unit, container): persistence disabled for the run with a warn
-   (**recommended**) rather than falling back to the executable's directory (today's behaviour, which
-   is what we are moving away from).
-6. **Step D**: wait for a real second engine (**recommended** — fake engines in tests prove the port);
-   or prove it early by modelling `stable-diffusion-cpp` as a second engine (bigger, because SD's
-   lifetime is a *render*, not a slot).
-7. **`--kv-cache-profiles` default** stays 3 even though 10 entries exist (**recommended**).
-8. **Embeddings default alias**: leave the hardcoded `"bge-m3"` in
-   `get_default_embeddingmodel_alias()` alone (**recommended** — it is a one-line wart, not a concept),
-   or give it `DEFAULT_EMBEDDINGS` + env like `DEFAULT_LLM`?
+| # | decision |
+|---|---|
+| 1 | **Nothing engine-specific next to the discriminator.** `backend = { kind, config }`; `executable`/`env` live inside `LlamaCppBackendConfig`. Engines may differ in concepts, not just names, so the variant payload is the engine's own struct. |
+| 2 | **No `--vulkan`/`--rocm` in gw-server.** The graphics backend is a property of the binary: an agent names its `executable`; a deployment-level default is a *path*, never an enum. `AcceleratorBackend::environment_args()` goes too — those env vars belong to the launcher or an agent's `env`. |
+| 3 | Ten slots (now fixed, see 7). |
+| 4 | `stop()` always persists when capable; the gateway never asks. `save_current_before_stop` leaves the port. |
+| 5 | No `$HOME` (systemd/container) → persistence off for the run, with a warn. |
+| 6 | Only llama.cpp for now; another engine is a later variant of the same port. |
+| 7 | **No `--kv-cache-profiles` at all.** The table is fixed at ten and all ten route. |
+| 8 | **`DEFAULT_EMBEDDINGS`** (const + env) replaces the hardcoded `"bge-m3"`, symmetric with `DEFAULT_LLM`. |
+
+### Still open (raised by answers 1-2; needed before A1/A2)
+
+9. **The deployment-wide default executable.** With `--vulkan/--rocm` gone, something must answer "which
+   binary does the agent that does not name one use?" Options: (a) an env var holding a **full path**
+   (`LLAMACPP_LLM_EXECUTABLE`, `LLAMACPP_EMBEDDINGS_EXECUTABLE`, `SD_CLI_EXECUTABLE`) — **recommended**:
+   one switch for the whole box, no graphics concept in code, and `run_rocm.sh` / `run_vulkan.sh` stay
+   one-liners; or (b) every agent file carries `executable` (49 edits now, and a wholesale switch means
+   editing all 49); or (c) a per-checkout default constant (least flexible).
+10. **`GGML_VK_VISIBLE_DEVICES` / `RADV_PERFTEST`**: move them into the launcher scripts (recommended —
+    they are environment, already set once per run) or repeat them in agents' `env`?
+11. **Stable diffusion has no config file** — its 17 jobs are Rust templates (`SDApi` →
+    `z_image_turbo_job()` …). "The backend moves into configuration" therefore needs a decision for SD:
+    (a) a `sd-cli` executable path from deployment env only (recommended for now — smallest change, and SD
+    stays llama.cpp-adjacent), or (b) a real JSON catalogue for SD jobs (bigger, and it changes the SD
+    route's config names).
+12. **Where does the ten-slot change land** — its own commit (as A4) before A1, or folded into A1? It is
+    independent of the backend work and touches launchers/docs; **recommended: its own commit, first**,
+    because it is the only piece that changes user-visible routing.
