@@ -144,6 +144,16 @@ impl ModelLoaderOutPort for StaticModelLoader {
 
         Ok(Arc::new(LlamaCppConfigArgs {
             alias,
+            // A1/A2: the profile names its own binary and env; the loader has already validated and
+            // canonicalized the path, so this is the identity that reaches the spawn and group_key.
+            executable: Some(
+                configuration
+                    .backend
+                    .executable()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            env: configuration.backend.env().clone(),
             api_key: self
                 .security_config
                 .get_apikey()

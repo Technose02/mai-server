@@ -177,6 +177,8 @@ impl LlamaCppRunConfigDto {
             threads_batch: self.threads_batch.unwrap_or(-1),
             args_handle: Arc::new(LlamaCppConfigArgs {
                 alias: self.alias.clone(),
+                executable: None,
+                env: Default::default(),
                 api_key: api_key.map(Into::<String>::into),
                 memory_gib: self.memory_gib,
                 cpu_moe: self.cpu_moe,

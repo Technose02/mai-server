@@ -313,9 +313,16 @@ impl DefaultModelsService {
         &self,
         llamacpp_config_args: Arc<LlamaCppConfigArgs>,
     ) -> LlamaCppRunConfig {
+        // A2: the deployment's environment first, the profile's `backend.config.env` over it key by
+        // key. The child therefore inherits everything the gateway has, plus whatever this one
+        // configuration needs (e.g. a device pin), without a merge policy anywhere else.
+        let mut env = (*self.environment_args).clone();
+        for (key, value) in &llamacpp_config_args.env {
+            env.insert(key.clone(), value.clone());
+        }
         LlamaCppRunConfig {
             args_handle: llamacpp_config_args.clone(),
-            env_handle: self.environment_args.clone(),
+            env_handle: std::sync::Arc::new(env),
             parallel: self.parallel,
             threads: self.threads,
             threads_batch: self.threads_batch,
@@ -1424,6 +1431,8 @@ mod kv_state_tests {
     ) -> Arc<LlamaCppConfigArgs> {
         Arc::new(LlamaCppConfigArgs {
             alias: alias.into(),
+            executable: None,
+            env: Default::default(),
             api_key: None,
             model_path: model.to_string_lossy().into_owned(),
             mmproj_path: None,

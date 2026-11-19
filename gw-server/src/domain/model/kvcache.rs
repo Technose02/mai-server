@@ -275,6 +275,8 @@ mod kvcache_tests {
     ) -> LlamaCppConfigArgs {
         LlamaCppConfigArgs {
             alias: "test".into(),
+            executable: None,
+            env: Default::default(),
             api_key: None,
             model_path: "/data0/models/m.gguf".into(),
             mmproj_path: None,

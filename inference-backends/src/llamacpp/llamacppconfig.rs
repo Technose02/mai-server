@@ -255,6 +255,15 @@ impl Serialize for ContextSize {
 #[derive(Debug, Clone)]
 pub struct LlamaCppConfigArgs {
     pub alias: String,
+
+    /// The binary this configuration runs (A1/A2). `None` = the backend's own default, which only
+    /// test fixtures rely on; every shipped profile names one, because the path is what selects the
+    /// build (and therefore the graphics backend).
+    pub executable: Option<String>,
+
+    /// Extra environment for this configuration's child, merged over the gateway's own env.
+    pub env: std::collections::BTreeMap<String, String>,
+
     pub api_key: Option<String>,
 
     pub model_path: String,
@@ -357,7 +366,7 @@ impl LlamaCppConfigArgs {
              |fit={:?}|b={:?}|ub={:?}|ctk={:?}|ctv={:?}|cram={:?}|creuse={:?}|spec={:?}\
              |specmax={:?}|cpumoe={}|moecache={:?}|moeshare={:?}|ot={:?}\
              |jinja={}|warmup={}|shift={}|contb={}|embd={}|prompt={}\
-             |reasoning={:?}|budget={:?}",
+             |reasoning={:?}|budget={:?}|exe={:?}|env={:?}",
             self.model_path,
             self.mmproj_path,
             self.model_draft,
@@ -387,6 +396,8 @@ impl LlamaCppConfigArgs {
             self.no_cache_prompt,
             self.reasoning,
             self.reasoning_budget,
+            self.executable,
+            self.env,
         );
         key
     }
@@ -612,6 +623,8 @@ mod group_key_tests {
     fn base() -> LlamaCppConfigArgs {
         LlamaCppConfigArgs {
             alias: "agent-a-max".into(),
+            executable: Some("/opt/llama.cpp/build-vulkan/bin/llama-server".into()),
+            env: std::collections::BTreeMap::new(),
             api_key: Some("secret".into()),
             model_path: "/models/a.gguf".into(),
             mmproj_path: None,
@@ -843,5 +856,27 @@ mod group_key_tests {
             Some(r#"{"enable_thinking":true}"#)
         );
         assert_eq!(defaults.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    /// A2: two configurations that differ only in the binary are **different processes**. If this
+    /// regressed, an alias switch could "reuse" a process built from another build - the exact trap
+    /// the per-profile executable exists to avoid.
+    #[test]
+    fn a_different_executable_is_a_different_group() {
+        let mut a = base();
+        let mut b = base();
+        a.executable = Some("/opt/llama.cpp/build-vulkan/bin/llama-server".into());
+        b.executable = Some("/opt/llama.cpp/build-rocm/bin/llama-server".into());
+        assert_ne!(a.group_key(), b.group_key());
+        assert_ne!(a, b);
+    }
+
+    /// ... and so is a different environment, because it changes what the child does.
+    #[test]
+    fn a_different_env_is_a_different_group() {
+        let mut a = base();
+        let b = base();
+        a.env.insert("GGML_VK_VISIBLE_DEVICES".into(), "0".into());
+        assert_ne!(a.group_key(), b.group_key());
     }
 }

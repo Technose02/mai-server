@@ -85,8 +85,15 @@ impl RunBackendProcess for LlamaCppBackend {
         cancel_receiver: tokio::sync::oneshot::Receiver<bool>,
         notifier: tokio::sync::mpsc::Sender<ProcessProtocol<Self::ProcessConfig>>,
     ) {
-        // prepare llama-cpp-command:
-        let mut cmd = Command::new(&self.llama_cpp_command);
+        // A2: the configuration names its binary (design §7). The backend's own command is only the
+        // kind's internal fallback, used by test fixtures and legacy entries - every shipped profile
+        // names one, because the path is what selects the build.
+        let llama_cpp_command = process_config
+            .args_handle
+            .executable
+            .clone()
+            .unwrap_or_else(|| self.llama_cpp_command.clone());
+        let mut cmd = Command::new(&llama_cpp_command);
         cmd.current_dir(&self.llama_cpp_execdir);
 
         // set environment variables
@@ -158,7 +165,7 @@ impl RunBackendProcess for LlamaCppBackend {
         // Refuse it here — a refusal with a reason beats a spin that ends in a timeout, and the same
         // agent still works on Vulkan or as `cpu-moe`.
         if rocm_hang_shape(
-            &self.llama_cpp_command,
+            &llama_cpp_command,
             process_config.args_handle.load_mode.as_ref(),
             process_config.args_handle.cpu_moe,
         ) {
