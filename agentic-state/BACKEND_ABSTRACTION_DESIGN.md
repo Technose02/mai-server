@@ -9,9 +9,9 @@ Used inconsistently in previous sessions; from here on they mean exactly this.
 
 | term | is | is **not** |
 | --- | --- | --- |
-| **profile** | one catalogue entry — one JSON file, one `AgentConfiguration`: a **fixed process configuration** (the `model` identity + `runtime` + `request-defaults` + `capabilities` + `backend`), reachable by exactly one **primary name** (the `profile` field, the routing key) and its **aliases**. One profile = one process group (D73). | a model file (several profiles may sit on the same GGUF with different `runtime` — mlock vs cpu-moe, 65 k vs 262 k), an engine (an profile *names* one), a profile/slot (orthogonal), a request |
-| **alias** | an additional **name** of an profile (`aliases[]`). Same process as its profile, may differ only in `request-defaults` (D75). | a second process, a model switch |
-| **model** | the weights: a GGUF shard set, optionally with `mmproj` and/or a draft head. Several profiles can share one. | an profile |
+| **profile** | one catalogue entry — one JSON file, one `Profile`: a **fixed process configuration** (the `model` identity + `runtime` + `request-defaults` + `capabilities` + `backend`), reachable by exactly one **primary name** (the `profile` field, the routing key) and its **aliases**. One profile = one process group (D73). | a model file (several profiles may sit on the same GGUF with different `runtime` — mlock vs cpu-moe, 65 k vs 262 k), an engine (a profile *names* one), a profile/slot (orthogonal), a request |
+| **alias** | an additional **name** of a profile (`aliases[]`). Same process as its profile, may differ only in `request-defaults` (D75). | a second process, a model switch |
+| **model** | the weights: a GGUF shard set, optionally with `mmproj` and/or a draft head. Several profiles can share one. | a profile |
 | **engine** (≡ **backend kind**) | the inference implementation that runs as a process and speaks OpenAI HTTP: `llama-cpp` today, `strata`/`darkstar` in theory. Selected by `backend.kind`. | a build or a graphics API |
 | **role** | which of the two engine instances: **completions** (slot-bearing) or **embeddings** (alias only, one process for all profiles). | a kind — both roles use the same kind today |
 | **executable** | one concrete binary of an engine kind, e.g. `build-rocm/bin/llama-server`. Lives inside the kind's config. | a graphics-backend enum; the *path* is the only thing that says vulkan or rocm |
@@ -210,6 +210,30 @@ One consequence of decision 2 (no `--vulkan/--rocm` in gw-server): SD needs its 
 else, so it takes a deployment env var (`SD_CLI_EXECUTABLE`, optional `SD_CLI_ENV`) — see step A5. Nothing
 else about SD changes.
 
+## 6d. What a profile is *for*, and where the maintenance is (operator, 2026-11-19)
+
+There is **no global "vulkan is better on this box"** — observation says the winner depends on the model
+architecture, the context size and the preference (decode rate vs prefill rate). Measured on this machine
+alone: the 104 GiB MoE decodes **21.87 t/s on Vulkan vs 15.90 on ROCm**, while the same model's
+`cpu-moe` shape **cannot even start on Vulkan** (the 16 GiB MoE cache hits
+`Requested buffer size exceeds device buffer size limit`). A single global switch is therefore not just
+inconvenient, it is *wrong* for at least one of those two profiles.
+
+So a profile states **what you get**, and its `backend` states **how it is produced**:
+
+> `qwen3.8-27b-q8-ultra-fast` — a name a client asks for. Behind it: this model, at this ctx, tuned for
+> this preference, implemented as `llama-cpp` + this executable (or one day a `strata` config).
+
+Two consequences worth writing down:
+
+* **Naming**: a profile name should describe the offer (model, quant, ctx, character), not the
+  implementation. `-swift15-gsq-rco-iq3` names a build artefact; `-q8-ultra-fast` names what a client
+  gets. Renaming existing profiles is *not* part of this plan — the convention applies to new ones.
+* **The maintenance is the mapping**: keeping "which profile works best on which backend kind + config"
+  true and measured. That belongs to the profile files (the `backend` block is the answer) and to the
+  catalogue README, not to a launcher flag. When a measurement changes the winner, exactly one profile's
+  `backend` block changes.
+
 ## 7. Configuration shape (operator decision, 2026-11-19)
 
 **Nothing engine-specific may sit next to the discriminator.** Different engines do not merely differ in
@@ -219,7 +243,8 @@ struct. Adjacently tagged serde, i.e. `kind` and the engine's own object are sep
 ```jsonc
 // an LLM profile
 {
-  "profile": "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max",
+  "profile": "qwen3.8-27b-q8-ultra-fast",
+  "aliases": [ { "name": "qwen3.8-27b-q8-ultra-fast-low", "request-defaults": { "reasoning-effort": "low" } } ],
   "model": { "model-path": "…" },
   "runtime": { "ctx-size": 262144, "load-mode": "mlock", "memory-gib": 25 },
   "backend": {
@@ -236,7 +261,11 @@ struct. Adjacently tagged serde, i.e. `kind` and the engine's own object are sep
   — a new engine is a new variant with its own struct, including whatever it wants to call its fields.
   Deliberately **not** internally tagged: that would flatten `kind` next to `executable`, which is exactly
   the coupling the operator rejected.
-* `backend` absent → the deployment default (see §9b-9).
+* `backend` is **required** — no defaulting, at any level (operator, 2026-11-19). A profile *is* a
+  binding to a backend kind plus that kind's configuration; a profile without one is a load error that
+  names the known kinds. Within a kind, `executable` is likewise **explicit**, like `model-path` and
+  `mmproj-path`: the file expected on disk is information the operator reads. A kind *may* offer an
+  internal fallback (llama.cpp does), but no profile relies on it.
 * `executable` and `env` live **inside** `LlamaCppBackendConfig`, because they differ per configuration of
   the *same* engine kind (two profiles, two builds).
 * `LlamaCppBackendConfig` and its `env` **must** join `group_key()` — otherwise two profiles on different
@@ -247,10 +276,10 @@ struct. Adjacently tagged serde, i.e. `kind` and the engine's own object are sep
   hands back an opaque engine-side identity + capabilities.
 
 **There is no `--vulkan` / `--rocm` in gw-server any more (operator decision).** The graphics backend is a
-property of the *binary*, not a concept the server knows: an profile's `executable` says which build it
+property of the *binary*, not a concept the server knows: a profile's `executable` says which build it
 runs, and where the whole deployment needs a default that is a path (env var), never an enum. Likewise
 `AcceleratorBackend::environment_args()` disappears — `GGML_VK_VISIBLE_DEVICES` / `RADV_PERFTEST` are
-ordinary environment and belong in the launcher script (or an profile's `env`).
+ordinary environment and belong in the launcher script (or a profile's `env`).
 
 ## 8. Chat is a llama.cpp thing, and it is leaving
 
@@ -311,12 +340,12 @@ Operator decision: first, because it is the only step that changes user-visible 
 * Note: more routable surface means more KV files, which the age/cap policy bounds (§4).
 
 
-### A1 — config: a `backend` block (`kind`, `executable`, `env`)
+### A1 — config: a required `backend` block (`kind`, `executable`, `env`)
 
 * `staticmodelconfig/src/model/profile.rs`
   * new `BackendSection { kind: String (default "llama-cpp"), executable: Option<PathBuf>,
     env: BTreeMap<String,String> }`, `#[serde(default)] pub backend: BackendSection` on
-    `AgentConfiguration` (siblings: `profile`, `aliases`, `model`, `runtime`, `capabilities`);
+    `Profile` (siblings: `profile`, `aliases`, `model`, `runtime`, `capabilities`, `backend`);
   * validation in the loader: `kind` must be known (an unknown `kind` is a load **error**, never a
     silent fallback), `executable` must exist and is `fs::canonicalize`d (D41's precedent), `env`
     keys must be UPPER_SNAKE;
@@ -423,7 +452,7 @@ darkstar, …) is a separate decision with its own design (capabilities, argv ma
 | # | decision |
 |---|---|
 | 1 | **Nothing engine-specific next to the discriminator.** `backend = { kind, config }`; `executable`/`env` live inside `LlamaCppBackendConfig`. Engines may differ in concepts, not just names, so the variant payload is the engine's own struct. |
-| 2 | **No `--vulkan`/`--rocm` in gw-server.** The graphics backend is a property of the binary: an profile names its `executable`; a deployment-level default is a *path*, never an enum. `AcceleratorBackend::environment_args()` goes too — those env vars belong to the launcher or an profile's `env`. |
+| 2 | **No `--vulkan`/`--rocm` in gw-server.** The graphics backend is a property of the binary: a profile names its `executable`; a deployment-level default is a *path*, never an enum. `AcceleratorBackend::environment_args()` goes too — those env vars belong to the launcher or a profile's `env`. |
 | 3 | Ten slots (now fixed, see 7). |
 | 4 | `stop()` always persists when capable; the gateway never asks. `save_current_before_stop` leaves the port. |
 | 5 | No `$HOME` (systemd/container) → persistence off for the run, with a warn. |
@@ -431,12 +460,13 @@ darkstar, …) is a separate decision with its own design (capabilities, argv ma
 | 7 | **No `--kv-cache-profiles` at all.** The table is fixed at ten and all ten route. |
 | 8 | **`DEFAULT_EMBEDDINGS`** (const + env) replaces the hardcoded `"bge-m3"`, symmetric with `DEFAULT_LLM`. |
 
-| 9 | *(proposed under the §0 definition of "profile")* `backend.config.executable` is **optional per profile**; when absent the **deployment** supplies a default **per role**: `LLAMACPP_LLM_EXECUTABLE`, `LLAMACPP_EMBEDDINGS_EXECUTABLE`. Per role, because they are two processes on two ports that may run different builds. Precedence: profile > env(role) > **a clear failure** (no compiled-in path, so gw-server holds no graphics knowledge). |
-| 10 | *(proposed)* The global env is just the gateway's process environment (the launcher sets `GGML_VK_VISIBLE_DEVICES`, `RADV_PERFTEST` — they are environment, and `run_rocm.sh`/`run_vulkan.sh` already exist to be that one place). An profile's `backend.config.env` **adds/overrides** per key for its child. No merge logic in gw-server beyond "child inherits, profile overlays". |
+| 9 | **No default engine, no default executable.** `backend` (kind + that kind's config) is required per profile; `executable` is explicit, validated at load and canonicalized, like `model-path`. A kind may keep an internal fallback; no profile depends on it. Deployment env vars for executables are cancelled. |
+| 10 | The launcher keeps only *environment* (`GGML_VK_VISIBLE_DEVICES`, `RADV_PERFTEST`); the executable comes from each profile. `--vulkan`/`--rocm` disappear entirely. |
 | 11 | **Image generation is not an engine** and is out of scope (§6c): on-demand *job*, no supervised process, no alternative in sight. It keeps its route+service pair **long-term** (unlike chat), and only gains `SD_CLI_EXECUTABLE` (step A5) so decision 2 can delete `AcceleratorBackend`. |
 | 12 | **Ten slots land first, as their own commit** (step A0). |
 
 ### Still open
 
-Nothing blocking. Two answers above (9, 10) are my reading of "see 9" under the new §0 definition and
-need one word of confirmation; everything else is decided.
+One item: **a bad `executable` path** — skip that profile with a warning (recommended, matches how a
+missing `model-path` is treated today) or hard-fail the whole load (a profile that cannot start is a
+broken deployment, but one typo would then take every model down)?

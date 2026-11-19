@@ -131,7 +131,7 @@ to the model's training context. The files advertise every hint up to the config
 so the models page lists one entry per context size — 529 entries for 95 profiles.
 
 Changing the context size restarts the process, because llama.cpp allocates the KV cache at
-load. It cannot grow afterwards; an profile fills the window up to its ceiling and stops there
+load. It cannot grow afterwards; a profile fills the window up to its ceiling and stops there
 (context shift is off by default in this llama.cpp build).
 
 ### What triggers a restart
@@ -248,16 +248,18 @@ The `run_*.sh` scripts write one log file per run to `logs/gateway-<timestamp>.l
 and set `LLAMA_SERVER_SLOTS_DEBUG=1` / `LLAMA_SERVER_SLOTS_N_DIFF=40`, so every KV prefix mismatch
 is printed at WARN into that file.
 
-The accelerator is a **startup flag** (`--vulkan` / `--rocm`), not an profile property: both
-builds must come from the same llama.cpp commit, because KV caches and the models payload refer
-to that build.
+The accelerator is a **startup flag** (`--vulkan` / `--rocm`) today, and it will become a
+**per-profile property** (`backend.config.executable` + that kind's env) — see
+`agentic-state/BACKEND_ABSTRACTION_DESIGN.md`. Whichever way it is expressed, both builds must come
+from the same llama.cpp commit while the KV manifest records one build identity per executable,
+because KV caches and the models payload refer to that build.
 
 ### Flags
 
 `--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
-`--memfree-reserve-gib <N>` (guard headroom above an profile's declared footprint, default 8; 6 in
+`--memfree-reserve-gib <N>` (guard headroom above a profile's declared footprint, default 8; 6 in
 `run_rocm.sh`) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
 D65** — it loads on the first embeddings request and is stopped again when an LLM request arrives) ·
 `--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
@@ -299,7 +301,7 @@ because every variable that used to be set there was a no-op or harmful (see the
 ## Operational behaviour worth knowing
 
 * **The memory guard is fail-closed and it decides by configuration first** (D58-D67):
-  * an profile declares `runtime.memory-gib` = **the `MemAvailable` its start consumes** (not the footprint
+  * a profile declares `runtime.memory-gib` = **the `MemAvailable` its start consumes** (not the footprint
     it ends up holding — for a fully resident model those differ by ~5 GiB, D67);
   * the start is refused with a `503` when `memory-gib + reserve > MemAvailable`; `MemFree` is reported
     but never used as the gate (it is dominated by reclaimable cache on this box and refused three

@@ -1,6 +1,6 @@
 # AGENTS.md — how to work in this repo
 
-Read this before touching anything. It exists because an profile twice OOM-killed the production
+Read this before touching anything. It exists because a profile twice OOM-killed the production
 `llama-server` from this tree, and because the work is done in small verifiable steps against a
 design doc, not ad hoc.
 
