@@ -318,6 +318,41 @@ Already done (so the list is honest about what is left): the chat *routes*, `/mo
 the local answers and the UI proxy live in `chat_router.rs`; `DEFAULT_CHAT_LLM` no longer exists — it is
 `DEFAULT_LLM` (D79) and the chat route falls back to it like any other caller.
 
+## 8c. Upgrading the engine without getting worse (operator question, 2026-11-19)
+
+Today's state, honestly: **build identity is recorded only where correctness needs it** — every KV blob's
+manifest carries `llama_build`, so a blob from another build is *refused* (never silently restored). The
+*performance* history is not keyed by build: `archive/evidence/*.csv` have no build column and the KB names
+one build in a preamble. So "did the new llama.cpp get slower for this profile?" is not answerable
+mechanically yet.
+
+What makes it answerable, cheap, and enabled by A1 (`executable` per profile):
+
+1. **A bench ledger** — `archive/evidence/bench.csv`, one row per
+   `date, build, executable, profile, arm, decode_prose, decode_structured, prefill_tps, note`.
+   Seeded 2026-11-19 with six `dd6b945be` rows (the Flash-Next profile on ROCm/Vulkan, with and without
+   speculation, plus the cpu-moe arm), so an upgrade has a baseline to diff against.
+2. **A bench runner** — fixed prompt set (temperature 0, fixed `n_predict`, `ignore_eos`,
+   `cache_prompt: false`), started through the *captured production argv* (the pattern `tmp/p33-coldbox.py`
+   already uses), taking an explicit `--executable` override so a **new build can be measured before a
+   single profile is changed**. Appends rows; `--baseline bench.csv` prints deltas and flags regressions.
+3. **Two build trees side by side** — `build-vulkan` / `build-rocm` stay as they are, the new commit goes to
+   `build-vulkan-next` / `build-rocm-next`. Both versions then exist on disk, which is exactly what A1's
+   per-profile executable allows (and A2's `group_key` keeps them two distinct process identities, so a
+   bench cannot accidentally reuse a stale process from the other build).
+4. **`expected-build` (optional, in `LlamaCppBackendConfig`)** — the loader runs `<executable> --version`
+   once (the same `llama_build_identity` probe the KV manifest uses) and compares. That turns "this profile
+   was measured with build X" into a check instead of a comment: a profile cannot silently run a different
+   binary than the one it was tuned on. Recommended shape: **warn** by default, not refuse — the bench is
+   the gate, and a hard refusal would block exactly the upgrade you want to try.
+5. **The swap routine** — bench the new binaries → compare → if not worse, `apply_profile_configs.py
+   --executable` stamps the profiles (one reviewable diff) → rebuild. KV blobs from the old build are
+   refused by the manifest, so the first requests re-prefill: expected, not a fault.
+
+Regression thresholds worth agreeing on: **> 5 % decode on any benched profile = do not swap** (and record
+the row anyway, so the ledger shows the loss); anything faster becomes the new baseline. Prefill is recorded
+but not gated — it varies more and matters less for the slot-switch workload.
+
 ## 9. Implementation plan (one commit per numbered step, gates in every one)
 
 **State 2026-11-19 (end of session): A0 DONE (`09948e5`), A5 DONE (`SD_CLI_EXECUTABLE`), and the vocabulary rename DONE
