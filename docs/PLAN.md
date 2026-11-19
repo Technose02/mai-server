@@ -29,7 +29,8 @@ persistence and its own file, capabilities are optional (`SlotCacheOutPort`), va
 which binary) live inside the engine's config, and **the chat surface is deliberately llama.cpp-shaped
 and on its way out**. The chat surface already lives in its own module (`application/chat_router.rs`,
 with the neutral plumbing in `application/completions.rs`), so removing it later leaves the API surface
-untouched. Steps A-D are in §9 of that note.
+untouched. **The executable plan is §9 (A1, A2, A3, A4, B1, B2, B3, C, D — each a commit with its own
+tests and acceptance), and §9b lists the seven decisions that must be answered before A1 starts.**
 
 **Next:** the one §29e item left (a *second* concurrent SD request on the same `sd_config`), then the
 catalogue-wide `memory-gib` declarations — still derived, not measured per agent. P3.3's cold-box arm,

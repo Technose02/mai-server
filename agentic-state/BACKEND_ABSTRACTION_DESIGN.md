@@ -177,16 +177,131 @@ Already done (so the list is honest about what is left): the chat *routes*, `/mo
 the local answers and the UI proxy live in `chat_router.rs`; `DEFAULT_CHAT_LLM` no longer exists — it is
 `DEFAULT_LLM` (D79) and the chat route falls back to it like any other caller.
 
-## 9. Migration (one commit each, gates in every one)
+## 9. Implementation plan (one commit per numbered step, gates in every one)
 
-| step | content |
-| --- | --- |
-| **A** | `kind` + `executable` + `env` in the config (defaults keep all 49 files valid), both in `group_key()`, `cache_root` (per-OS default + flag/env + always-logged line). Gives per-model binaries today — and makes "the 16 GiB cpu-moe agent cannot run on Vulkan" a config fact instead of a global flag. |
-| **B** | Extract `SlotCacheOutPort` (`capability/save/restore/usage/enforce`) and **move** `KvCacheStore`, the manifest, the sweep and `config_key_of` into the llama.cpp engine. The 32 store tests travel with the code; gw-server keeps the gate, the ordering and the numbers. |
-| **C** | Rename the ports on the final shape: `LlamaCppControllerOutPort` → `InferenceEngineControllerOutPort`, `LlamaCppProcessState` → `EngineProcessState`, `LlamaCppRunConfig` → `EngineRunConfig` (~165 references, one mechanical commit + doc pass). |
-| **D** | A second engine, only when one is wanted. `stable-diffusion-cpp` is the natural first proving ground (`no slot cache`, `has job idle`), because it already is a second engine with a different lifecycle. |
+Read §9b (decisions) first — four of the steps below change shape depending on those answers.
+Each step names the *real* touchpoints (verified 2026-11-19 by reading them), its tests, and its
+acceptance. A step is done when its acceptance holds and the gate set is green.
 
-## 10. Open items to decide in step A
+### A1 — config: a `backend` block (`kind`, `executable`, `env`)
+
+* `staticmodelconfig/src/model/agentconfiguration.rs`
+  * new `BackendSection { kind: String (default "llama-cpp"), executable: Option<PathBuf>,
+    env: BTreeMap<String,String> }`, `#[serde(default)] pub backend: BackendSection` on
+    `AgentConfiguration` (siblings: `agent`, `aliases`, `model`, `runtime`, `capabilities`);
+  * validation in the loader: `kind` must be known (an unknown `kind` is a load **error**, never a
+    silent fallback), `executable` must exist and is `fs::canonicalize`d (D41's precedent), `env`
+    keys must be UPPER_SNAKE;
+  * exposed through `LoadedAgent` so a caller can see `kind`/`executable`.
+* Catalogue tooling is unaffected — verified: `audit_agent_configs.py`, `apply_agent_configs.py`,
+  `fold_alias_configs.py` read only `agent`, `model.{model-path,mmproj-path}` and `runtime.*`.
+* Tests: an old file (no `backend`) still parses as `llama-cpp`; unknown `kind` fails loudly; a
+  missing `executable` fails loudly; `env` round-trips; two files that differ only in `backend`
+  do not collide in `load_agents`.
+
+### A2 — the run carries its own binary and environment
+
+* `inference-backends/src/llamacpp/llamacppconfig.rs`: `LlamaCppRunConfig` gains
+  `executable: String`; **`group_key()` gains `executable` + the sorted env** (otherwise D75's alias
+  grouping silently reuses the wrong binary).
+* `inference-backends/src/llamacpp/mod.rs`: `run_backend_process` uses `run_config.executable`
+  instead of `self.llama_cpp_command`; `is_rocm_backend` / `rocm_hang_shape` (D64/D60) keep taking the
+  effective command — they already do, so the policy follows the agent automatically.
+* `gw-server/src/main.rs`: `LlamaCppControllerAdapter::create_adapter` keeps the *default* command;
+  the per-run value comes from the agent. **Three per-executable ripple sites**:
+  `reap_orphaned_backends(command, ports)` → a set of commands (catalogue ∪ default);
+  `llama_build_identity(command, execdir)` → resolved and cached per executable;
+  `run_kv_cache_sweep(…, command, execdir)` → sweeps each build.
+* Tests: `group_key` differs when only `executable` differs (and when only `env` differs); the spawn
+  of a run uses the run's executable; env merge order documented and asserted (see §9b-2).
+
+### A3 — `cache_root` (user-scoped, always logged)
+
+* `gw-server/src/main.rs`: replace `default_kv_cache_location()` (today `<dir of exe>/persisted_kv_caches`)
+  with a per-OS resolver + `--kv-cache-root` / `MAI_KV_CACHE_ROOT`
+  (precedence: CLI > env > OS default). Keep `--kv-cache-persistence-location none`.
+* New line on **every** start, before the policy line:
+  `INFO using cache_root '<path>' (kv persistence: <on|off>, <cap> GiB, <age> days)`.
+* Totally ordered cache policy: delete unusable (alias not in the catalogue, unreadable header, other
+  build/kind) → aged → over the **one global** cap (oldest first).
+* Tests: the resolver is a pure function over injected env (`/a -> /a/mai-server`, macOS, Windows);
+  `none` disables it; the log line appears in both states (enabled/disabled).
+* Docs: README flags table, `docs/kv-cache-profiles.md` §10.
+
+### A4 — ten slots
+
+* `gw-server/src/domain/profile.rs`: append `p4…p9` / `slot-4…slot-9` to `PROFILES`
+  (`DEFAULT_ENABLED_PROFILES` stays 3; `--kv-cache-profiles` already clamps to the table size).
+  The URL-name/file-stem invariant is untouched: both are `&'static str` constants.
+* Tests: the table has 10 entries; `slot-9` routes at `--kv-cache-profiles 10` and 404s at 3;
+  `Profile::enabled` clamps 0 and 11.
+* Docs: `docs/kv-cache-profiles.md` §4-5, README's flag.
+
+### B1 — `SlotCacheOutPort`, and the store moves into the engine
+
+* New port: `capability() -> None|SaveRestore|SaveOnly`, `save(slot, path)`, `restore(slot, path)`,
+  `usage() -> Option<u64>`, `enforce(CachePolicy)`.
+* `gw-server/src/infrastructure/kv_cache_store.rs` + `gw-server/src/domain/model/kvcache.rs` move into
+  `inference-backends/src/llamacpp/slotcache/` — the 32 store tests travel with the code, and the
+  manifest's `llama_build` becomes the *engine's* header, not the gateway's.
+* Acceptance: `rg` over `gw-server/src` finds no `*.slot`, no `manifest.json`, no `config_key_of`;
+  the port is proven by the engine's own tests plus one gateway test with a fake engine that reports
+  `capability: None` (persistence simply absent, nothing deleted that it owns).
+
+### B2 — `start(slot, alias)` / `stop()` replace the case table
+
+* `gw-server/src/domain/service/defaultmodelsservice.rs`: `ensure_requested_languagemodel_is_served`
+  collapses to *is the engine running `(slot, alias)`? no → `stop()`, then `start(slot, alias)`*.
+  Deleted from `KvSlotState`: `last_known_cfg`, `dirty`, `last_n_prompt_tokens`
+  (`current_profile` becomes `engine.current_slot()`).
+* `/stop` and the graceful-shutdown hook both call `engine.stop()` (§9b-4 decides whether the gateway
+  can still ask for a save).
+* Tests: "a switch is stop-then-start in that order"; "same `(slot, alias)` issues no call"; "a
+  `capability: None` engine never touches the cache"; the D42/3.5 ordering tests are rewritten to the
+  engine contract, not deleted.
+* **Live acceptance** (the step is not done without it): the §19c scenario — profile-only switch saves
+  and returns with `kv-restore: restored N tokens`, re-prefilling only the delta.
+
+### B3 — policy plumbing
+
+* `CachePolicy { root, max_bytes, max_age_days, min_tokens }` handed to the engine at construction;
+  the engine enforces it on start (unknown alias, age, cap) and reports `usage()`.
+* Tests: unknown alias deleted; aged file deleted; over-cap deletes the oldest; a file written for a
+  different `kind` is deleted (the "cannot be used" rule, §4).
+
+### C — rename on the final shape (mechanical, its own commit)
+
+`LlamaCppControllerOutPort` → `InferenceEngineControllerOutPort` (4 files / 14 refs) ·
+`LlamaCppProcessState` → `EngineProcessState` (7 / 120) · `LlamaCppRunConfig` → `EngineRunConfig`
+(7 / 31) · port `KvSlotClient` → `SlotCacheOutPort` (`KvSlotClient` stays as the llama.cpp adapter) ·
+`normalize_chat_completions_payload` → `normalize_completions_payload` (shared, not chat). `rg` over
+`gw-server/src`, `gw-server/tests`, `docs/`, `README.md` is the checklist; doc pass in the same commit.
+
+### D — a second engine (only when one is wanted)
+
+See §9b-6. The port is proven by fake engines in tests; wiring a *real* second engine (Strata,
+darkstar, …) is a separate decision with its own design (capabilities, argv mapping, cache identity).
+
+## 9b. Decisions needed before A1 (my recommendation in bold)
+
+1. **JSON shape**: top-level `"backend": { "kind", "executable", "env" }` next to `model`/`runtime`
+   (**recommended** — it describes the engine, not the model or its runtime) or inside `runtime`?
+2. **Env semantics**: agent `env` merges **over** the global accelerator defaults, and `executable`
+   overrides the `--vulkan/--rocm` default (**recommended**); the alternative is "agent env replaces
+   the global env entirely".
+3. **Slots**: add all ten table entries now (**recommended**) or only widen the type to `u8`?
+4. **`stop()` semantics**: `stop()` always persists when the engine is capable; the gateway never asks
+   for a save (**recommended**, and it deletes `save_current_before_stop` from the port). The
+   alternative keeps a `save_now()` on the port for `/stop` specifically.
+5. **No `$HOME`** (systemd unit, container): persistence disabled for the run with a warn
+   (**recommended**) rather than falling back to the executable's directory (today's behaviour, which
+   is what we are moving away from).
+6. **Step D**: wait for a real second engine (**recommended** — fake engines in tests prove the port);
+   or prove it early by modelling `stable-diffusion-cpp` as a second engine (bigger, because SD's
+   lifetime is a *render*, not a slot).
+7. **`--kv-cache-profiles` default** stays 3 even though 10 entries exist (**recommended**).
+
+## 10. Superseded — see §9b
 
 1. Does `--kv-cache-profiles` grow to 10, or stay at 4 until someone asks? (slot accepts 0…=9 either way.)
 2. The global cap: keep 64 GiB / 6 days, or re-anchor it after the root moves under `$HOME`?
