@@ -2,7 +2,7 @@
 //!
 //! The flat layout (`alias`, `model-path`, `max-ctx-size`, `vocab-type`, `n-params`, …) that all
 //! files used before the agent rework. It is kept so that a checkout with old files still loads;
-//! `AgentConfiguration` converts it in memory.
+//! `Profile` converts it in memory.
 //!
 //! Do not add fields here. Anything that changes a process belongs in `runtime`, anything that
 //! changes one request belongs in `request-defaults`, and model metadata is derived from the
@@ -12,7 +12,7 @@
 //! `flash-attn`, `batch-size`, `ubatch-size`, `cache-reuse`; P1.5). Without them a legacy file that
 //! omits a key and a nested file that omits it produce *different* `RuntimeParams` — hence a
 //! different `group_key`, a different argv and two processes for one configuration. They are read
-//! from `agentconfiguration` so the two readers cannot drift apart again.
+//! from `profile` so the two readers cannot drift apart again.
 
 use crate::{Error, Result};
 use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
@@ -48,19 +48,19 @@ pub struct ModelConfiguration {
     pub n_gpu_layers: Option<i16>,
     #[serde(
         skip_serializing_if = "Option::is_none",
-        default = "super::agentconfiguration::default_flash_attn"
+        default = "super::profile::default_flash_attn"
     )]
     pub flash_attn: Option<OnOffAutoValue>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub fit: Option<OnOffAutoValue>,
     #[serde(
         skip_serializing_if = "Option::is_none",
-        default = "super::agentconfiguration::default_batch_size"
+        default = "super::profile::default_batch_size"
     )]
     pub batch_size: Option<u16>,
     #[serde(
         skip_serializing_if = "Option::is_none",
-        default = "super::agentconfiguration::default_ubatch_size"
+        default = "super::profile::default_ubatch_size"
     )]
     pub ubatch_size: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
@@ -69,7 +69,7 @@ pub struct ModelConfiguration {
     pub cache_ram: Option<i16>,
     #[serde(
         skip_serializing_if = "Option::is_none",
-        default = "super::agentconfiguration::default_cache_reuse"
+        default = "super::profile::default_cache_reuse"
     )]
     pub cache_reuse: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
@@ -99,7 +99,7 @@ pub struct ModelConfiguration {
 
     #[serde(
         skip_serializing_if = "std::ops::Not::not",
-        default = "super::agentconfiguration::default_true"
+        default = "super::profile::default_true"
     )]
     pub jinja: bool,
     #[serde(

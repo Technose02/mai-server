@@ -1,5 +1,5 @@
 {
-  "agent": "gemma-4-31b-it-mtp-ud-q8-k-xl",
+  "profile": "gemma-4-31b-it-mtp-ud-q8-k-xl",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/gemma-4-31B-it-UD-Q8_K_XL.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-31B-it-GGUF/mmproj-BF16.gguf"

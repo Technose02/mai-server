@@ -1,4 +1,4 @@
-//! The agent configuration: one file describes one agent's fixed configuration.
+//! The profile configuration: one file describes one profile's fixed serving configuration.
 //!
 //! Split by lifetime, which is the whole point of the rework:
 //!
@@ -198,7 +198,7 @@ pub struct RequestDefaults {
 /// process is built from are two models, and modelling them as aliases would only hide the reload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum AgentAlias {
+pub enum ProfileAlias {
     /// just another name for this exact configuration
     Name(String),
     /// a name plus payload defaults that apply only when it is used
@@ -213,18 +213,18 @@ pub enum AgentAlias {
     },
 }
 
-impl AgentAlias {
+impl ProfileAlias {
     pub fn name(&self) -> &str {
         match self {
-            AgentAlias::Name(name) => name,
-            AgentAlias::WithDefaults { name, .. } => name,
+            ProfileAlias::Name(name) => name,
+            ProfileAlias::WithDefaults { name, .. } => name,
         }
     }
 
     pub fn request_defaults(&self) -> Option<&RequestDefaults> {
         match self {
-            AgentAlias::Name(_) => None,
-            AgentAlias::WithDefaults {
+            ProfileAlias::Name(_) => None,
+            ProfileAlias::WithDefaults {
                 request_defaults, ..
             } => request_defaults.as_ref(),
         }
@@ -233,13 +233,14 @@ impl AgentAlias {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct AgentConfiguration {
-    /// Routing key. Also the name of the KV cache that belongs to this agent.
-    pub agent: String,
+pub struct Profile {
+    /// Routing key, and the primary **model id** clients use. Also the name of the KV cache
+    /// that belongs to this profile.
+    pub profile: String,
 
     /// Additional names for this agent; an alias may override `request-defaults` only (P5.3).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub aliases: Vec<AgentAlias>,
+    pub aliases: Vec<ProfileAlias>,
 
     pub model: ModelIdentity,
 
@@ -283,10 +284,10 @@ impl RequestDefaults {
     }
 }
 
-impl AgentConfiguration {
+impl Profile {
     /// Whether `name` is this agent's own name or one of its aliases.
     pub fn answers_to(&self, name: &str) -> bool {
-        self.agent == name || self.aliases.iter().any(|alias| alias.name() == name)
+        self.profile == name || self.aliases.iter().any(|alias| alias.name() == name)
     }
 
     /// The request defaults for `name`: the agent's own, with the alias' overrides on top (field by
@@ -325,7 +326,7 @@ impl AgentConfiguration {
                 if meta.n_ctx_train > 0 && Into::<u64>::into(&ctx) > meta.n_ctx_train {
                     warn!(
                         "agent '{}' requests ctx-size {} but the model was trained with {} - capping",
-                        self.agent,
+                        self.profile,
                         Into::<u64>::into(&ctx),
                         meta.n_ctx_train
                     );
@@ -370,10 +371,10 @@ impl AgentConfiguration {
     }
 }
 
-impl From<ModelConfiguration> for AgentConfiguration {
+impl From<ModelConfiguration> for Profile {
     fn from(legacy: ModelConfiguration) -> Self {
         Self {
-            agent: legacy.alias,
+            profile: legacy.alias,
             aliases: Vec::new(),
             model: ModelIdentity {
                 model_path: legacy.model_path,
@@ -451,14 +452,14 @@ fn warn_once_about_clamp(agent: &str, requested: u64, configured: u64) {
     }
 }
 
-/// An agent configuration together with the metadata read from its weights.
+/// A profile configuration together with the metadata read from its weights.
 #[derive(Debug, Clone)]
-pub struct LoadedAgent {
-    pub configuration: AgentConfiguration,
+pub struct LoadedProfile {
+    pub configuration: Profile,
     pub meta: GgufMeta,
 }
 
-impl LoadedAgent {
+impl LoadedProfile {
     pub fn ctx_size(&self) -> ContextSize {
         self.configuration.effective_ctx_size(&self.meta)
     }
@@ -476,7 +477,7 @@ impl LoadedAgent {
                 if Into::<u64>::into(&requested) > Into::<u64>::into(&configured) {
                     // called on every wait-loop iteration, so say it only once per name
                     warn_once_about_clamp(
-                        &self.configuration.agent,
+                        &self.configuration.profile,
                         Into::<u64>::into(&requested),
                         Into::<u64>::into(&configured),
                     );
@@ -493,8 +494,8 @@ impl LoadedAgent {
 /// Reads every `*.json` in `dir`. Files whose weights (or projector) are missing, or whose
 /// GGUF header cannot be read, are skipped with one warning line - an agent that cannot start
 /// must never be advertised.
-pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
-    let mut agents = Vec::new();
+pub fn load_profiles(dir: &Path) -> Result<(Vec<LoadedProfile>, Vec<PathBuf>)> {
+    let mut profiles = Vec::new();
     let mut json_files = Vec::new();
 
     let read_dir = dir.read_dir().map_err(Error::IoError)?;
@@ -512,7 +513,7 @@ pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
     paths.sort();
 
     for path in paths {
-        let mut configuration = match AgentConfiguration::load_from_json_file(&path) {
+        let mut configuration = match Profile::load_from_json_file(&path) {
             Ok(configuration) => configuration,
             Err(error) => {
                 warn!("skipping {}: {error}", path.display());
@@ -537,7 +538,7 @@ pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
                 if canonical.to_string_lossy() != configuration.model.model_path {
                     trace!(
                         "agent '{}': model path '{}' canonicalized to '{}'",
-                        configuration.agent,
+                        configuration.profile,
                         configuration.model.model_path,
                         canonical.display()
                     );
@@ -579,16 +580,16 @@ pub fn load_agents(dir: &Path) -> Result<(Vec<LoadedAgent>, Vec<PathBuf>)> {
         };
 
         json_files.push(path);
-        agents.push(LoadedAgent {
+        profiles.push(LoadedProfile {
             configuration,
             meta,
         });
     }
 
-    Ok((agents, json_files))
+    Ok((profiles, json_files))
 }
 
-/// Cached, process-wide lookup of the loaded agents is deliberately *not* provided here:
+/// Cached, process-wide lookup of the loaded profiles is deliberately *not* provided here:
 /// the loader adapter owns the vector, so tests and the update tool can load a different
 /// directory without fighting a global.
 
@@ -627,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn load_agents_canonicalizes_the_model_path() {
+    fn load_profiles_canonicalizes_the_model_path() {
         // D41: a symlink spelling and a `..` spelling of the same weights both load as the
         // canonical path, so the config key, the blob file name and the manifest all hash
         // one string for the same file
@@ -648,7 +649,7 @@ mod tests {
         std::fs::write(
             dir.join("canonical-link.json"),
             format!(
-                r#"{{ "agent": "canon-link", "model": {{ "model-path": "{}" }} }}"#,
+                r#"{{ "profile": "canon-link", "model": {{ "model-path": "{}" }} }}"#,
                 link.display()
             ),
         )
@@ -656,21 +657,21 @@ mod tests {
         std::fs::write(
             dir.join("canonical-dotted.json"),
             format!(
-                r#"{{ "agent": "canon-dotted", "model": {{ "model-path": "{}" }} }}"#,
+                r#"{{ "profile": "canon-dotted", "model": {{ "model-path": "{}" }} }}"#,
                 models.join("../canonical-models/m.gguf").display()
             ),
         )
         .unwrap();
 
-        let (agents, _files) = load_agents(&dir).unwrap();
+        let (profiles, _files) = load_profiles(&dir).unwrap();
         let canonical = std::fs::canonicalize(&real)
             .unwrap()
             .to_string_lossy()
             .to_string();
         for name in ["canon-link", "canon-dotted"] {
-            let agent = agents
+            let agent = profiles
                 .iter()
-                .find(|a| a.configuration.agent == name)
+                .find(|a| a.configuration.profile == name)
                 .unwrap();
             assert_eq!(agent.configuration.model.model_path, canonical, "'{name}'");
         }
@@ -698,8 +699,8 @@ mod tests {
             }"#,
         );
 
-        let config = AgentConfiguration::load_from_json_file(&path).unwrap();
-        assert_eq!(config.agent, "legacy-agent");
+        let config = Profile::load_from_json_file(&path).unwrap();
+        assert_eq!(config.profile, "legacy-agent");
         assert_eq!(config.model.model_path, "/nonexistent/model.gguf");
         assert_eq!(
             config.model.mmproj_path.as_deref(),
@@ -723,15 +724,15 @@ mod tests {
         let path = write_temp(
             "nested.json",
             r#"{
-                "agent": "coder",
+                "profile": "coder",
                 "model": { "model-path": "/nonexistent/m.gguf" },
                 "runtime": { "ctx-size": 131072, "cache-type-k": "q8_0", "slots": 2 },
                 "request-defaults": { "temperature": 1.0, "top_k": 20 }
             }"#,
         );
 
-        let config = AgentConfiguration::load_from_json_file(&path).unwrap();
-        assert_eq!(config.agent, "coder");
+        let config = Profile::load_from_json_file(&path).unwrap();
+        assert_eq!(config.profile, "coder");
         assert_eq!(config.runtime.ctx_size, Some(ContextSize::T131072));
         assert_eq!(config.runtime.slots, Some(2));
         assert_eq!(config.request_defaults.temperature, Some(1.0));
@@ -761,7 +762,7 @@ mod tests {
         let nested = write_temp(
             "pair-nested.json",
             r#"{
-                "agent": "pair",
+                "profile": "pair",
                 "model": { "model-path": "/m.gguf", "mmproj-path": "/mm.gguf" },
                 "runtime": { "ctx-size": 131072, "n-gpu-layers": 99, "load-mode": "mmap",
                              "cache-type-k": "q8_0" },
@@ -772,10 +773,10 @@ mod tests {
             }"#,
         );
 
-        let a = AgentConfiguration::load_from_json_file(&legacy).unwrap();
-        let b = AgentConfiguration::load_from_json_file(&nested).unwrap();
+        let a = Profile::load_from_json_file(&legacy).unwrap();
+        let b = Profile::load_from_json_file(&nested).unwrap();
 
-        assert_eq!(a.agent, b.agent);
+        assert_eq!(a.profile, b.profile);
         assert_eq!(a.model, b.model);
         assert_eq!(a.runtime, b.runtime);
         assert_eq!(a.request_defaults, b.request_defaults);
@@ -790,21 +791,21 @@ mod tests {
         let path = write_temp(
             "override.json",
             r#"{
-                "agent": "no-projector",
+                "profile": "no-projector",
                 "model": { "model-path": "/m.gguf" },
                 "capabilities": ["completion", "multimodal"],
                 "vocab-type": 3
             }"#,
         );
-        let config = AgentConfiguration::load_from_json_file(&path).unwrap();
+        let config = Profile::load_from_json_file(&path).unwrap();
         assert_eq!(config.capabilities(), vec!["completion", "multimodal"]);
         assert_eq!(config.vocab_type, Some(3));
     }
 
     #[test]
     fn alias_ctx_is_clamped_to_the_configured_maximum() {
-        let configuration = AgentConfiguration {
-            agent: "x".into(),
+        let configuration = Profile {
+            profile: "x".into(),
             aliases: Vec::new(),
             model: ModelIdentity {
                 model_path: "/m".into(),
@@ -829,7 +830,7 @@ mod tests {
             size: 1,
             split_count: 1,
         };
-        let agent = LoadedAgent {
+        let agent = LoadedProfile {
             configuration,
             meta,
         };
@@ -850,8 +851,8 @@ mod tests {
 
     #[test]
     fn ctx_is_capped_to_the_trained_context() {
-        let config = AgentConfiguration {
-            agent: "x".into(),
+        let config = Profile {
+            profile: "x".into(),
             aliases: Vec::new(),
             model: ModelIdentity {
                 model_path: "/m".into(),
@@ -880,12 +881,12 @@ mod tests {
     }
 
     // ---------------------------------------------------------------- P5.3: aliases
-    use super::{AgentAlias, AgentConfiguration, RequestDefaults};
+    use super::{Profile, ProfileAlias, RequestDefaults};
 
     /// An alias may carry request-defaults: they apply *on top of* the agent's, field by field.
-    fn two_name_agent() -> AgentConfiguration {
+    fn two_name_agent() -> Profile {
         let json = r#"{
-            "agent": "think",
+            "profile": "think",
             "model": { "model-path": "/models/a.gguf" },
             "runtime": { "ctx-size": 262144, "load-mode": "mmap" },
             "request-defaults": { "temperature": 1.0, "top-p": 0.95, "presence-penalty": 0.0 },
@@ -923,7 +924,7 @@ mod tests {
     #[test]
     fn a_bare_string_alias_and_a_spec_alias_coexist() {
         let agent = two_name_agent();
-        let names: Vec<&str> = agent.aliases.iter().map(AgentAlias::name).collect();
+        let names: Vec<&str> = agent.aliases.iter().map(ProfileAlias::name).collect();
         assert_eq!(names, ["think", "no-think"]);
     }
 }

@@ -1,5 +1,5 @@
 {
-  "agent": "gemma-4-e4b-non-thinking",
+  "profile": "gemma-4-e4b-non-thinking",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-BF16.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-E4B-it-GGUF/mmproj-BF16.gguf"

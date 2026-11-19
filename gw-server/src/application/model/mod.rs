@@ -341,7 +341,7 @@ pub fn normalize_chat_completions_payload(
     Ok(payload)
 }
 
-/// Applies an agent's request defaults to a chat payload, without overriding anything the
+/// Applies an profile's request defaults to a chat payload, without overriding anything the
 /// client sent. This is what keeps sampling and chat-template switches out of the process
 /// identity: they never restart a backend, they only change the body of this one request.
 pub fn apply_request_defaults(payload: &mut serde_json::Value, defaults: &LlamaCppRequestDefaults) {
@@ -383,8 +383,8 @@ pub fn apply_request_defaults(payload: &mut serde_json::Value, defaults: &LlamaC
         match serde_json::from_str::<serde_json::Value>(kwargs) {
             Ok(mut value) => {
                 // Per-key merge, mirroring llama.cpp's own merge of request kwargs over its
-                // defaults: the client's keys win, the agent's fill the rest. Replacing the
-                // whole object would drop the agent's other keys for this request only, which
+                // defaults: the client's keys win, the profile's fill the rest. Replacing the
+                // whole object would drop the profile's other keys for this request only, which
                 // re-renders the conversation and breaks the KV prefix (KV-LOSS-FINDINGS C2).
                 // A client value that is not an object is left alone.
                 match object
@@ -703,7 +703,7 @@ mod payload_normalisation_tests {
             payload["chat_template_kwargs"]["enable_thinking"],
             json!(true)
         );
-        // the agent's other key survives this request (no alternating renderings, C2)
+        // the profile's other key survives this request (no alternating renderings, C2)
         assert_eq!(
             payload["chat_template_kwargs"]["preserve_thinking"],
             json!("true")

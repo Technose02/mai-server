@@ -1,5 +1,5 @@
 {
-  "agent": "writer",
+  "profile": "writer",
   "model": {
     "path": "/model_data/huggingface/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
     "mmproj": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"

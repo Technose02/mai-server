@@ -82,7 +82,7 @@ fn existing(path: &Path) -> Option<PathBuf> {
 ///
 /// Read from `/proc/<pid>/maps`; unreadable processes (another user, a kernel thread) are skipped, and
 /// a path is reported only when it still resolves, so the comparison is against canonical paths — the
-/// same form `load_agents` (D41) puts into an agent's configuration.
+/// same form `load_profiles` (D41) puts into an agent's configuration.
 pub fn mapped_model_files() -> Vec<PathBuf> {
     let mut mapped: Vec<PathBuf> = Vec::new();
     let Ok(entries) = std::fs::read_dir("/proc") else {

@@ -34,7 +34,7 @@ Four consequences run through the whole codebase:
 
 | crate | owns |
 | --- | --- |
-| `staticmodelconfig` | agent configuration files, GGUF metadata, the models payload. No processes, no HTTP. |
+| `staticmodelconfig` | profile configuration files, GGUF metadata, the models payload. No processes, no HTTP. |
 | `inference-backends` | how a backend is turned into a child process: argv, env, readiness, the process identity (`group_key`) |
 | `managed-process` | the generic "one child process behind a state machine" helper (start/stop/restart, cancel channel) |
 | `gw-server` | the HTTP surface, routing, and the policy for which model is served when |
@@ -69,17 +69,17 @@ matches, because several names can share one process.
 
 ---
 
-## Configuration: one file per agent
+## Configuration: one file per profile
 
 Files live in `staticmodelconfig/static_config_files/*.json`. The path is compiled in
 (`env!("CARGO_MANIFEST_DIR")`), so **binary and configs must ship from the same tree**.
 
 ```jsonc
 {
-  "agent": "qwen3.8-flash-next-thinking-iq4-xs-cq8",   // routing key, also the KV cache name
+  "profile": "qwen3.8-flash-next-thinking-iq4-xs-cq8",   // routing key, also the KV cache name
   "model":  { "model-path": "…-00001-of-00003.gguf", "mmproj-path": "…mmproj-BF16.gguf" },
   "runtime": {
-    "ctx-size": 262144,                 // upper bound for this agent
+    "ctx-size": 262144,                 // upper bound for this profile
     "n-gpu-layers": 99, "load-mode": "mmap", "flash-attn": "on",
     "batch-size": 2048, "ubatch-size": 512,
     "cache-type-k": "q8_0", "cache-type-v": "q8_0", "cache-reuse": 256,
@@ -119,7 +119,7 @@ client sends:
 
 | alias | context | when to use |
 | --- | --- | --- |
-| `…-iq4-xs` | the agent's configured `ctx-size` | default |
+| `…-iq4-xs` | the profile's configured `ctx-size` | default |
 | `…-iq4-xs-max` | 262144 | full window |
 | `…-iq4-xs-large` | 131072 | half the KV cache |
 | `…-iq4-xs-small` | 32768 | small KV footprint |
@@ -128,10 +128,10 @@ client sends:
 Rules (`LoadedAgent::ctx_for`): a suffix can ask for **less** than the configured `ctx-size`,
 never more; a bare name means the configured maximum; the configured maximum itself is capped
 to the model's training context. The files advertise every hint up to the configured maximum,
-so the models page lists one entry per context size — 529 entries for 95 agents.
+so the models page lists one entry per context size — 529 entries for 95 profiles.
 
 Changing the context size restarts the process, because llama.cpp allocates the KV cache at
-load. It cannot grow afterwards; an agent fills the window up to its ceiling and stops there
+load. It cannot grow afterwards; an profile fills the window up to its ceiling and stops there
 (context shift is off by default in this llama.cpp build).
 
 ### What triggers a restart
@@ -149,7 +149,7 @@ between `…-iq4-xs` and `…-iq4-xs-max` when both mean 262144, costs nothing.
 ## HTTP surface
 
 The chat UI's API is **frozen**: routes, payloads and alias names must keep working.
-Agents are added beside it, never instead of it.
+Profiles are added beside it, never instead of it.
 
 > **Decided 2026-11-09 (D43-D50, `docs/PLAN.md` §2; design `docs/kv-cache-profiles.md` §21).** The
 > **routing half** landed in P5.1a/P5.1b (the bare host is the chat route, `/{profile}/chat…` and
@@ -187,7 +187,7 @@ Agents are added beside it, never instead of it.
 Why: a completion request that names no model currently falls back to **whatever the single process
 happens to serve**, so a browser chat interleaved with an MCP tool that asks for another model on
 `/slot-1/…` silently keeps talking to the tool's model — and, because the same resolved name also
-picks the agent's `chat-template-kwargs`/sampling and the `(profile, config key)` the KV dirty flag is
+picks the profile's `chat-template-kwargs`/sampling and the `(profile, config key)` the KV dirty flag is
 recorded under, it applies the wrong chat template and attributes `p0`'s context to the wrong blob.
 After the change **the running process never selects the model**, and the chat's model is the
 system-wide default. Consequences to know: `GET …/models` stays open and unfiltered; the chat UI's
@@ -221,7 +221,7 @@ that cannot be resolved is answered with `503`.
 # DESKTOP DEFAULT since D64 — ROCm, reserve 6 GiB, lazy embeddings
 ./run_rocm.sh            # 27B 19.7 t/s, cpu-moe 262144 14.7 t/s, everything mlock
 
-# full-GPU profile + the legacy `mmap` agents (cold box: 21-22 t/s, needs an empty machine)
+# full-GPU profile + the legacy `mmap` profiles (cold box: 21-22 t/s, needs an empty machine)
 ./run_vulkan.sh          # note: `mmap` + GPU experts is refused there above 60 GiB unless
                          #       ALLOW_LARGE_MMAP=1 — that shape lost the device three times
 
@@ -229,12 +229,12 @@ that cannot be resolved is answered with `503`.
 cargo run --release -p gw-server -- --api-key <key> --rocm
 ```
 
-**Why two launchers.** The accelerator is a startup flag, so it applies to every agent in the process.
+**Why two launchers.** The accelerator is a startup flag, so it applies to every profile in the process.
 ROCm owns the desktop profiles (`mlock`, `cpu-moe`) and is measurably faster there (27B 19.73 vs ~18.2
 t/s); Vulkan owns the full-GPU profile, which reaches 21.5-22.4 t/s but only from an essentially empty
-box, and it is the only backend a cold-box `mmap`-with-GPU-experts agent can run on at all (that shape
+box, and it is the only backend a cold-box `mmap`-with-GPU-experts profile can run on at all (that shape
 needs `ALLOW_LARGE_MMAP=1`; it is refused by default on both backends). The ROCm launcher passes
-`--memfree-reserve-gib 6` — the fully-resident 104 GiB agent (`…-cq8-262k`, 18 t/s at ctx 262144)
+`--memfree-reserve-gib 6` — the fully-resident 104 GiB profile (`…-cq8-262k`, 18 t/s at ctx 262144)
 consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
 Every `run_*.sh` also passes **`--kv-cache-profiles 4`**: the flag counts *table entries* and entry 0 is
 the chat profile, which has no URL (D43), so the flag's own default of 3 routes only `slot-1` and
@@ -248,7 +248,7 @@ The `run_*.sh` scripts write one log file per run to `logs/gateway-<timestamp>.l
 and set `LLAMA_SERVER_SLOTS_DEBUG=1` / `LLAMA_SERVER_SLOTS_N_DIFF=40`, so every KV prefix mismatch
 is printed at WARN into that file.
 
-The accelerator is a **startup flag** (`--vulkan` / `--rocm`), not an agent property: both
+The accelerator is a **startup flag** (`--vulkan` / `--rocm`), not an profile property: both
 builds must come from the same llama.cpp commit, because KV caches and the models payload refer
 to that build.
 
@@ -257,7 +257,7 @@ to that build.
 `--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
-`--memfree-reserve-gib <N>` (guard headroom above an agent's declared footprint, default 8; 6 in
+`--memfree-reserve-gib <N>` (guard headroom above an profile's declared footprint, default 8; 6 in
 `run_rocm.sh`) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
 D65** — it loads on the first embeddings request and is stopped again when an LLM request arrives) ·
 `--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
@@ -299,12 +299,12 @@ because every variable that used to be set there was a no-op or harmful (see the
 ## Operational behaviour worth knowing
 
 * **The memory guard is fail-closed and it decides by configuration first** (D58-D67):
-  * an agent declares `runtime.memory-gib` = **the `MemAvailable` its start consumes** (not the footprint
+  * an profile declares `runtime.memory-gib` = **the `MemAvailable` its start consumes** (not the footprint
     it ends up holding — for a fully resident model those differ by ~5 GiB, D67);
   * the start is refused with a `503` when `memory-gib + reserve > MemAvailable`; `MemFree` is reported
     but never used as the gate (it is dominated by reclaimable cache on this box and refused three
     correct starts, D59);
-  * before the check, for agents over ⅓ of RAM, the gateway **drops the page cache of the whole
+  * before the check, for profiles over ⅓ of RAM, the gateway **drops the page cache of the whole
     catalogue** — the target's files, the projector, and every other model the catalogue names
     (`posix_fadvise DONTNEED`, whole shard sets; D58 + D69). Measured: `MemFree 46.0 -> 107.7 GiB` in
     one sweep after a 27B turn. A file that some process has **mapped** is kept (read from
@@ -313,7 +313,7 @@ because every variable that used to be set there was a no-op or harmful (see the
   * **`load-mode: mmap` with the experts on the GPU is refused** — above 60 GiB on Vulkan (device loss,
     D60) and at any size on ROCm (it spins at ctx init, D64); `ALLOW_LARGE_MMAP=1` is the cold-box
     override; `mlock` and `cpu-moe` are the safe modes;
-  * a **fully resident** agent may not declare less than its GGUF shard-set size (D62);
+  * a **fully resident** profile may not declare less than its GGUF shard-set size (D62);
   * a refusal is **not a crash** (D68): it is attempted **once** (no retry loop) and the answer is a
     `503` whose JSON body carries the reason (`{"error":{"code":"model_refused",…}}`), so a wrong
     `memory-gib` reads as one sentence instead of a mystery `503`. An unresolvable name stays a bare
@@ -323,12 +323,12 @@ because every variable that used to be set there was a no-op or harmful (see the
   backend is never resident while a prompt is processed. A deliberate stop never restarts it. Cost: ~0.5 s
   reload per embeddings request that follows a chat turn.
 * **A ctx alias can only shrink the window** (D62): `…-max`, `…-min`, `…-<digits>` are clamped to the
-  agent's configured `ctx-size`, so no alias can ask for a context the configuration does not allow.
-* **One language model at a time.** Asking for another agent or model stops the current
+  profile's configured `ctx-size`, so no alias can ask for a context the configuration does not allow.
+* **One language model at a time.** Asking for another profile or model stops the current
   process and starts the next. Two concurrent requests for different models cannot both win;
   the later one wins and the earlier one waits for its turn.
 * **Names that differ only in payload defaults share the running process** (D75). Two aliases of one
-  agent (`…-thinking` vs `…-low-thinking`, i.e. a different `temperature`/`reasoning-effort`) switch with
+  profile (`…-thinking` vs `…-low-thinking`, i.e. a different `temperature`/`reasoning-effort`) switch with
   **no reload** — the gateway injects those per request. The answer's `model` names the alias that was
   asked for (non-streaming; a streamed answer carries the process's own `--alias` in its chunks, because
   the SSE body is proxied byte for byte). Names that differ in anything a *process* is built from —
@@ -373,7 +373,7 @@ because every variable that used to be set there was a no-op or harmful (see the
   and the GTT pool). The next start kills any `llama-server` that uses its own binary *and*
   one of its own ports, and refuses to start on a port that is still taken, with a clear
   message instead of a silent exit.
-* **Prompt cache** lives in host RAM (`--cache-ram 4096`, overridable per agent). `cache-reuse`
+* **Prompt cache** lives in host RAM (`--cache-ram 4096`, overridable per profile). `cache-reuse`
   is silently disabled by llama.cpp for multimodal models.
 * **`--timeout`** passed to `llama-server` is 60000 *seconds*: an idle read/write timeout, not a
   generation limit.
@@ -406,7 +406,7 @@ Documentation map:
 | [`AGENTS.md`](AGENTS.md) | **how to work in this tree**: what the free memory allows, the verification gates, step discipline |
 | [`docs/PLAN.md`](docs/PLAN.md) | decisions, phases, API compatibility contract, measured results |
 | [`docs/llamacpp-runtime-audit.md`](docs/llamacpp-runtime-audit.md) | the audit that started this: findings with evidence |
-| [`docs/kv-persistence-and-agents.md`](docs/kv-persistence-and-agents.md) | agent/group/slot design, KV persistence |
+| [`docs/kv-persistence-and-profiles.md`](docs/kv-persistence-and-profiles.md) | profile/group/slot design, KV persistence |
 | [`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) | **regions not yet examined in depth, and why they matter** |
 
 ---
@@ -421,7 +421,7 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    the UI's "stuck after 503" symptom lives there.
 2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
    can panic a task and leave the state machine wedged.
-3. `GET /agents` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
+3. `GET /profiles` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
 4. KV-cache persistence — **phases 1-3 are live and live-verified, phase 4 is closed**
    ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the
    flags/env and the enabled-subset routing gate, P2.2 the cache directory, its instance lock and
@@ -484,7 +484,7 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    it is an open decision, ask before fixing ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md)
    §16b, [`AGENTS.md`](AGENTS.md) §5).
 6. ~~The admin API can start a backend with arbitrary arguments …~~ **Closed 2026-11-16 (P5.5, D47):**
-   the admin API is deleted, so there is no longer a way to start a backend that bypasses the agent
+   the admin API is deleted, so there is no longer a way to start a backend that bypasses the profile
    policy, the activation lock, the §9 case table and the tracked chat model. `/model` (P5.4) is the
    read/write handle that replaced it.
 

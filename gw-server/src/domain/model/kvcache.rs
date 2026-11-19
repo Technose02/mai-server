@@ -538,7 +538,7 @@ mod kvcache_tests {
 
     #[test]
     fn two_spellings_of_the_same_file_hash_to_the_same_config_key() {
-        // D41: `load_agents` (`staticmodelconfig`) canonicalizes `model_path` at load time, so
+        // D41: `load_profiles` (`staticmodelconfig`) canonicalizes `model_path` at load time, so
         // a `..` spelling and a direct spelling converge on one string before it is hashed
         let dir = std::env::temp_dir().join(format!("mai-kvkey-canonical-{}", std::process::id()));
         let sub = dir.join("sub");

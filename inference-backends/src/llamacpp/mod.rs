@@ -43,7 +43,7 @@ pub struct LlamaCppBackend {
     /// to the **language-model** backend (the embeddings server gets no save path).
     pub slot_save_path: Option<String>,
     /// Headroom the memory guard insists on, in GiB, on top of an agent's declared footprint
-    /// (`runtime.memory-gib`). Only consulted for agents that declare one.
+    /// (`runtime.memory-gib`). Only consulted for profiles that declare one.
     ///
     /// **It has to cover the desktop and the other backend, not just slack.** Measured 2026-11-13: an
     /// 82 GiB agent passed a 8 GiB reserve at 115 GiB `MemFree`, and the 76 GiB upload then competed
@@ -134,7 +134,7 @@ impl RunBackendProcess for LlamaCppBackend {
             return;
         }
 
-        // Memory guard (fail closed) for agents that declare `runtime.memory-gib`: the gateway is the
+        // Memory guard (fail closed) for profiles that declare `runtime.memory-gib`: the gateway is the
         // only thing between a 104 GiB model and a box that will thrash for minutes before failing.
         //
         // **The gate is `MemAvailable`, for every agent (D59).** It used to be `MemFree` above 1/3 of
@@ -237,7 +237,7 @@ impl RunBackendProcess for LlamaCppBackend {
             );
         }
         info!(
-            "memory guard: agent '{}' declares {} GiB, reserve {} GiB",
+            "memory guard: profile '{}' declares {} GiB, reserve {} GiB",
             process_config.args_handle.alias,
             process_config
                 .args_handle

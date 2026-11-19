@@ -1,5 +1,5 @@
 {
-  "agent": "qwen3-embedding-0.6B",
+  "profile": "qwen3-embedding-0.6B",
   "model": {
     "model-path": "/model_data/huggingface/Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-f16.gguf"
   },

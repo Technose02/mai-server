@@ -440,9 +440,9 @@ pub struct RunOptions {
     /// off by default: when the ui is served under /chat, the worker's precache
     /// pins a stale document + bundle across llama.cpp rebuilds.
     pub chat_pwa: bool,
-    /// Headroom, in GiB, that the memory guard demands on top of an agent's declared
+    /// Headroom, in GiB, that the memory guard demands on top of an profile's declared
     /// `runtime.memory-gib` before it refuses to spawn the backend (`--memfree-reserve-gib`,
-    /// default 8). Only agents that declare a footprint are guarded.
+    /// default 8). Only profiles that declare a footprint are guarded.
     pub memfree_reserve_gib: u32,
 }
 
@@ -588,7 +588,7 @@ fn wait_for_free_ports(host: &str, ports: &[u16], timeout: std::time::Duration) 
 /// `cpu-moe` run), which is exactly the memory the next big start needs.
 fn catalogue_page_cache_paths(loader: &Arc<dyn ModelLoaderOutPort>) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
-    for agent in loader.get_loaded_agents() {
+    for agent in loader.get_loaded_profiles() {
         let model = &agent.configuration.model;
         for path in [
             Some(model.model_path.as_str()),
@@ -755,7 +755,7 @@ async fn create_app(
 
     // The catalogue is read **before** the backends are created: the cold-box page-cache sweep needs
     // every model file this box can serve, not just the one being started (handover §6.3).
-    let model_loader = StaticModelLoader::create_adapter_with_agents_dir(
+    let model_loader = StaticModelLoader::create_adapter_with_profiles_dir(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../staticmodelconfig/static_config_files"),
         // P1.3b: the operator's own short list, next to the catalogue. Optional — absent means
         // "catalogue only", which is how every existing checkout behaves.
@@ -763,7 +763,7 @@ async fn create_app(
             &std::env::var_os("MAISERVER_AGENTS_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../staticmodelconfig/agents")
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../staticmodelconfig/profiles")
                 }),
         ),
         security_config.clone(),
@@ -911,7 +911,7 @@ async fn create_app(
             security_config.clone(),
         ));
     // D47 (P5.5, 2026-11-16): the admin API is **gone**, not disabled. `PUT /admin/llamacpp/llm`
-    // accepted a full run config and started a backend with arbitrary argv, bypassing the agent
+    // accepted a full run config and started a backend with arbitrary argv, bypassing the profile
     // policy, the D40 activation lock, the §9 case table and the tracked chat alias — the one way to
     // make `current_profile` lie. Its read side lives at `POST /api/v1/chat/completions` with
     // `/model` (bare = state readout, P5.4) and its write side at `/model <alias>`. Deleting the
@@ -1039,7 +1039,7 @@ async fn main() {
         // 06:35 a start passed at 115 GiB MemFree with that 8 GiB reserve and the Vulkan device was lost
         // during the 76 GiB upload (`amdgpu_vm_validate() failed` / `vk::Queue::submit:
         // ErrorDeviceLost`) — a hard freeze. `7e3afc8` then set 24 GiB (desktop + `bge-m3`) so that
-        // "88 GiB mmap agent + live desktop" could not pass at all; that is what made the big agents
+        // "88 GiB mmap agent + live desktop" could not pass at all; that is what made the big profiles
         // cold-box-only (88 + 24 = 112 > any live-desktop MemFree).
         //
         // **Operator directive 2026-11-14: 24 -> 8** (D57), to be able to switch to the 104 GiB
@@ -1269,7 +1269,7 @@ async fn main() {
     // `--slot-save-path` (the embeddings backend gets none). `None` when persistence is off
     // for this run — no directory, no flag. The orphan reaping above the store open is what
     // makes the sweep below safe (D33).
-    // parsed above; the guard only consults it for agents that declare `runtime.memory-gib`
+    // parsed above; the guard only consults it for profiles that declare `runtime.memory-gib`
 
     let kv_startup = KvCacheStartup {
         slot_save_path: kv_store.store().and_then(|store| {

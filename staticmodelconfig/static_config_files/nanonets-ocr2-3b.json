@@ -1,5 +1,5 @@
 {
-  "agent": "nanonets-ocr2-3b",
+  "profile": "nanonets-ocr2-3b",
   "model": {
     "model-path": "/model_data/huggingface/mradermacher/Nanonets-OCR2-3B-GGUF/Nanonets-OCR2-3B.f16.gguf",
     "mmproj-path": "/model_data/huggingface/mradermacher/Nanonets-OCR2-3B-GGUF/Nanonets-OCR2-3B.mmproj-f16.gguf"

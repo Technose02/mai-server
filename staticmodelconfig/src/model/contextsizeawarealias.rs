@@ -10,7 +10,7 @@
 //! reads as "use the model's own context".
 //!
 //! This module only *decodes*. Whether a requested size is allowed is decided by
-//! `LoadedAgent::ctx_for`: a request may ask for less than the agent's configured maximum, never
+//! `LoadedProfile::ctx_for`: a request may ask for less than the agent's configured maximum, never
 //! more.
 
 use inference_backends::ContextSize;

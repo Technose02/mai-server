@@ -4,7 +4,7 @@
 //! the ids back verbatim. Keep the shape stable — additive fields are fine, renamed or removed
 //! ones are not (see `docs/PLAN.md` §3.1).
 //!
-//! Entries are produced from `LoadedAgent`s, so the metadata in them comes from the GGUF header
+//! Entries are produced from `LoadedProfile`s, so the metadata in them comes from the GGUF header
 //! while `capabilities` and `vocab_type` come from the agent file's overrides.
 
 use super::ggufmeta::GgufMeta;

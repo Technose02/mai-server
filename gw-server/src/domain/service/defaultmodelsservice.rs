@@ -1205,15 +1205,15 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     fn get_models(&self) -> Arc<ModelList> {
         let handle = self.cached_model_list.get_or_init(|| {
-            let loaded_agents = self.model_loader.get_loaded_agents();
+            let loaded_agents = self.model_loader.get_loaded_profiles();
             let mut model_list = ModelList::with_capacity(loaded_agents.len());
 
             for agent in loaded_agents.iter() {
                 let max_ctx_size = agent.ctx_size();
                 let capabilities = agent.configuration.capabilities();
-                // every name the agent answers to (its own + aliases, P5.3) is advertised with the
+                // every name the profile answers to (its own + aliases, P5.3) is advertised with the
                 // same context-size suffixes, so `/v1/models` keeps listing every id a client may send
-                let mut names = vec![agent.configuration.agent.clone()];
+                let mut names = vec![agent.configuration.profile.clone()];
                 names.extend(
                     agent
                         .configuration
@@ -1483,7 +1483,7 @@ mod kv_state_tests {
 
     #[async_trait]
     impl ModelLoaderOutPort for TestLoader {
-        fn get_loaded_agents(&self) -> Vec<staticmodelconfig::LoadedAgent> {
+        fn get_loaded_profiles(&self) -> Vec<staticmodelconfig::LoadedProfile> {
             Vec::new()
         }
         async fn get_model_configuration(

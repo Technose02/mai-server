@@ -1,5 +1,5 @@
 {
-  "agent": "qwen3.6-27b-uncensored-q8-k-p",
+  "profile": "qwen3.6-27b-uncensored-q8-k-p",
   "model": {
     "model-path": "/model_data/huggingface/HauhauCS/Qwen3.6-27B-Uncensored-HauhauCS-Aggressive/Qwen3.6-27B-Uncensored-HauhauCS-Aggressive-Q8_K_P.gguf",
     "mmproj-path": "/model_data/huggingface/HauhauCS/Qwen3.6-27B-Uncensored-HauhauCS-Aggressive/mmproj-Qwen3.6-27B-Uncensored-HauhauCS-Aggressive-f16.gguf"

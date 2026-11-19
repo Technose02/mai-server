@@ -1,4 +1,4 @@
-# `agents/` — the operator's short list
+# `profiles/` — the operator's short list
 
 Optional. Loaded **in addition to** `static_config_files/` (the catalogue of every model this box can
 serve), and a name may appear only once across both — a silent shadow would make "which configuration

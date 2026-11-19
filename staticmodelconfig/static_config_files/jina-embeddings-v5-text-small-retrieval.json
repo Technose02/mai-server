@@ -1,5 +1,5 @@
 {
-  "agent": "jina-embeddings-v5-text-small-retrieval",
+  "profile": "jina-embeddings-v5-text-small-retrieval",
   "model": {
     "model-path": "/model_data/huggingface/jinaai/jina-embeddings-v5-text-small-retrieval-GGUF/v5-small-retrieval-F16.gguf"
   },

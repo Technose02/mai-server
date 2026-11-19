@@ -35,7 +35,7 @@ pub const DEFAULT_LLM_ENV: &str = "DEFAULT_LLM";
 /// 104 GiB MoE as the default, opening the chat page started an 82 GiB device allocation; with the
 /// embeddings backend and the desktop on the same iGPU the Vulkan device was lost
 /// (`amdgpu_vm_validate() failed`, `vk::Queue::submit: ErrorDeviceLost`) and the machine froze.
-/// The 27B (18 GiB, 18.2 t/s with its MTP head) leaves the desktop room. The big agents stay
+/// The 27B (18 GiB, 18.2 t/s with its MTP head) leaves the desktop room. The big profiles stay
 /// available by name for a deliberate switch on a cold box. Keep this and `.env` in step.
 pub const DEFAULT_LLM: &str = "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max";
 

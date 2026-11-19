@@ -1,5 +1,5 @@
 {
-  "agent": "gpt-oss-120b-Q8_0",
+  "profile": "gpt-oss-120b-Q8_0",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/gpt-oss-120b-GGUF/Q8_0/gpt-oss-120b-Q8_0-00001-of-00002.gguf"
   },

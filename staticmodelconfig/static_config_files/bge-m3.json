@@ -1,5 +1,5 @@
 {
-  "agent": "bge-m3",
+  "profile": "bge-m3",
   "model": {
     "model-path": "/model_data/huggingface/lm-kit/bge-m3-gguf/bge-m3-F16.gguf"
   },

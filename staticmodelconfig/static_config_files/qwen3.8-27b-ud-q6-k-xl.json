@@ -1,5 +1,5 @@
 {
-  "agent": "qwen3.8-27b-ud-q6-k-xl",
+  "profile": "qwen3.8-27b-ud-q6-k-xl",
   "model": {
     "model-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q6_K_XL.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"

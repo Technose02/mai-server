@@ -162,7 +162,7 @@ pub(crate) async fn forward_completion(
         .abort_all()
         .await;
 
-    // the agent's sampling/template values are applied to this request instead of being baked
+    // the profile's sampling/template values are applied to this request instead of being baked
     // into the process: switching them must not reload a 90 GB model.
     if let Some(request_defaults) = application_config
         .models_service()

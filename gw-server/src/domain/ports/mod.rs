@@ -2,7 +2,7 @@
 //!
 //! [`ModelsServiceInPort`] is where model life-cycle policy lives conceptually: routers ask
 //! "make sure this is served" and never start a process themselves. That is what guarantees the
-//! single-language-model invariant across the frozen API and the agent surface.
+//! single-language-model invariant across the frozen API and the profile surface.
 //!
 //! [`ModelLoaderOutPort`] hides whether configurations come from disk, a database or a test
 //! double.
@@ -20,7 +20,7 @@ use inference_backends::{
     stablediffusioncpp::{StableDiffusionEvent, StableDiffusionJob},
 };
 use serde_json::Value;
-use staticmodelconfig::{LoadedAgent, ModelList};
+use staticmodelconfig::{LoadedProfile, ModelList};
 use std::sync::Arc;
 use tokio::sync::mpsc::Receiver;
 
@@ -246,7 +246,7 @@ pub trait LlamaCppControllerOutPort: Send + Sync + 'static {
 
 #[async_trait]
 pub trait ModelLoaderOutPort: Send + Sync + 'static {
-    fn get_loaded_agents(&self) -> Vec<LoadedAgent>;
+    fn get_loaded_profiles(&self) -> Vec<LoadedProfile>;
     async fn get_model_configuration(&self, alias: &str) -> Result<Arc<LlamaCppConfigArgs>, ()>;
 }
 

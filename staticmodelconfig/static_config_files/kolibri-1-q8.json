@@ -1,5 +1,5 @@
 {
-  "agent": "kolibri-1-q8",
+  "profile": "kolibri-1-q8",
   "model": {
     "model-path": "/model_data/converted_for_llamacpp/Kolibri-1-Q8_0.gguf"
   },

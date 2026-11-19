@@ -20,7 +20,7 @@ impl LlamaCppControllerAdapter {
         // The gateway passes the KV-cache store's canonical directory for the
         // language-model backend only; the embeddings backend gets `None`.
         slot_save_path: Option<String>,
-        // headroom the memory guard demands on top of an agent's declared `runtime.memory-gib`
+        // headroom the memory guard demands on top of an profile's declared `runtime.memory-gib`
         memfree_reserve_gib: u32,
         // every model file this box can serve (model, projector, draft) — the cold-box page-cache
         // sweep drops all of them, not just the target's (handover §6.3)

@@ -1,5 +1,5 @@
 {
-  "agent": "jina-embeddings-v3",
+  "profile": "jina-embeddings-v3",
   "model": {
     "model-path": "/model_data/huggingface/gaianet/jina-embeddings-v3-GGUF/jina-embeddings-v3-f16.gguf"
   },

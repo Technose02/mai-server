@@ -1,12 +1,12 @@
 use crate::{domain::ports::ModelLoaderOutPort, model::SecurityConfig};
 use async_trait::async_trait;
 use inference_backends::LlamaCppConfigArgs;
-use staticmodelconfig::{ContextSizeAwareAlias, LoadedAgent, load_agents};
+use staticmodelconfig::{ContextSizeAwareAlias, LoadedProfile, load_profiles};
 use std::{error::Error, path::Path, sync::Arc};
 use tracing::{error, info};
 
 pub struct StaticModelLoader {
-    loaded_agents: Vec<LoadedAgent>,
+    loaded_agents: Vec<LoadedProfile>,
     security_config: Arc<dyn SecurityConfig>,
 }
 
@@ -15,54 +15,54 @@ impl StaticModelLoader {
         configurations_dir: &Path,
         security_config: Arc<dyn SecurityConfig>,
     ) -> Result<Arc<dyn ModelLoaderOutPort>, Box<dyn Error>> {
-        Self::create_adapter_with_agents_dir(configurations_dir, None, security_config)
+        Self::create_adapter_with_profiles_dir(configurations_dir, None, security_config)
     }
 
-    /// Same, plus an optional **second** directory of operator-owned agents (P1.3b): the shipped
-    /// `static_config_files/` stays the catalogue of every model the box can serve, while `agents/`
-    /// is the operator's short list. Both are ordinary agent files; the second directory exists so
+    /// Same, plus an optional **second** directory of operator-owned profiles (P1.3b): the shipped
+    /// `static_config_files/` stays the catalogue of every model the box can serve, while `profiles/`
+    /// is the operator's short list. Both are ordinary profile files; the second directory exists so
     /// that a curated set survives regeneration of the catalogue.
     ///
     /// A name may appear only once across both directories — a silent shadow would make "which
     /// configuration is serving this alias" unanswerable, which is the bug class P5 exists to kill.
-    pub fn create_adapter_with_agents_dir(
+    pub fn create_adapter_with_profiles_dir(
         configurations_dir: &Path,
-        agents_dir: Option<&Path>,
+        profiles_dir: Option<&Path>,
         security_config: Arc<dyn SecurityConfig>,
     ) -> Result<Arc<dyn ModelLoaderOutPort>, Box<dyn Error>> {
-        // `load_agents` reads both the nested agent format and the legacy flat files, derives all
+        // `load_profiles` reads both the nested profile format and the legacy flat files, derives all
         // metadata from the GGUF headers, and skips anything that cannot start.
-        let (mut loaded_agents, _json_files) = load_agents(configurations_dir)?;
-        if let Some(agents_dir) = agents_dir {
-            if agents_dir.is_dir() {
-                let (extra, _) = load_agents(agents_dir)?;
+        let (mut loaded_agents, _json_files) = load_profiles(configurations_dir)?;
+        if let Some(profiles_dir) = profiles_dir {
+            if profiles_dir.is_dir() {
+                let (extra, _) = load_profiles(profiles_dir)?;
                 if let Err(message) = check_name_collisions(
                     &loaded_agents,
                     &extra,
                     &format!(
                         "{} (catalogue) vs {} (operator)",
                         configurations_dir.display(),
-                        agents_dir.display()
+                        profiles_dir.display()
                     ),
                 ) {
                     return Err(message.into());
                 }
                 info!(
-                    "loaded {} operator-owned agent(s) from '{}'",
+                    "loaded {} operator-owned profile(s) from '{}'",
                     extra.len(),
-                    agents_dir.display()
+                    profiles_dir.display()
                 );
                 loaded_agents.extend(extra);
             } else {
                 info!(
-                    "no operator agent directory at '{}' - using the shipped catalogue only",
-                    agents_dir.display()
+                    "no operator profile directory at '{}' - using the shipped catalogue only",
+                    profiles_dir.display()
                 );
             }
         }
 
         info!(
-            "loaded {} usable agent configuration(s) from '{}'",
+            "loaded {} usable profile configuration(s) from '{}'",
             loaded_agents.len(),
             configurations_dir.display()
         );
@@ -76,17 +76,17 @@ impl StaticModelLoader {
 
 /// Refuse a name that would resolve to more than one configuration (P1.3b).
 ///
-/// Pure on purpose: the rule is about names, so it is tested without model files. A name (agent or
+/// Pure on purpose: the rule is about names, so it is tested without model files. A name (profile or
 /// alias) may appear only once across the two directories — a silent shadow would make "which
 /// configuration is serving this alias" unanswerable, the bug class P5 exists to prevent.
 fn check_name_collisions(
-    catalogue: &[LoadedAgent],
-    extra: &[LoadedAgent],
+    catalogue: &[LoadedProfile],
+    extra: &[LoadedProfile],
     where_: &str,
 ) -> Result<(), String> {
     for agent in extra {
         for other in catalogue {
-            let clash = other.configuration.answers_to(&agent.configuration.agent)
+            let clash = other.configuration.answers_to(&agent.configuration.profile)
                 || agent
                     .configuration
                     .aliases
@@ -100,7 +100,7 @@ fn check_name_collisions(
             if clash {
                 return Err(format!(
                     "agent '{}' collides with a name already defined in {where_} - a name must resolve to exactly one configuration",
-                    agent.configuration.agent
+                    agent.configuration.profile
                 ));
             }
         }
@@ -110,7 +110,7 @@ fn check_name_collisions(
 
 #[async_trait]
 impl ModelLoaderOutPort for StaticModelLoader {
-    fn get_loaded_agents(&self) -> Vec<LoadedAgent> {
+    fn get_loaded_profiles(&self) -> Vec<LoadedProfile> {
         self.loaded_agents.clone()
     }
 
@@ -122,8 +122,8 @@ impl ModelLoaderOutPort for StaticModelLoader {
                 Err(_) => (alias.clone(), None),
             };
 
-        // `model_key` may be the agent's own name or one of its aliases (P5.3): an alias differs
-        // only in request-defaults, so the *process* configuration is the agent's either way.
+        // `model_key` may be the profile's own name or one of its aliases (P5.3): an alias differs
+        // only in request-defaults, so the *process* configuration is the profile's either way.
         let Some(agent) = self
             .loaded_agents
             .iter()
@@ -138,7 +138,7 @@ impl ModelLoaderOutPort for StaticModelLoader {
         // agent defaults + this alias' overrides (P5.3); `model_key` is the name that was requested
         let merged = configuration.request_defaults_for(&model_key);
 
-        // the alias carries the requested context size (`-max`, `-32768`, …); the agent's
+        // the alias carries the requested context size (`-max`, `-32768`, …); the profile's
         // configuration is the upper bound. A bare name means "the configured maximum".
         let ctx_size = agent.ctx_for(optional_context_size);
 
@@ -154,7 +154,7 @@ impl ModelLoaderOutPort for StaticModelLoader {
             prio: runtime.prio,
             n_gpu_layers: runtime.n_gpu_layers,
             jinja: runtime.jinja,
-            // the context size comes from the alias suffix, bounded by the agent's configuration
+            // the context size comes from the alias suffix, bounded by the profile's configuration
             ctx_size: Some(ctx_size),
             load_mode: runtime.load_mode,
             no_warmup: runtime.no_warmup,
@@ -193,13 +193,13 @@ impl ModelLoaderOutPort for StaticModelLoader {
 }
 
 #[cfg(test)]
-mod agents_dir_tests {
+mod profiles_dir_tests {
     use super::*;
     use std::io::Write;
     use std::path::PathBuf;
 
     /// Minimal agent file: a real model path is not needed to prove the *name* rules, and
-    /// `load_agents` skips what cannot start, so the model path must exist — use this binary's own
+    /// `load_profiles` skips what cannot start, so the model path must exist — use this binary's own
     /// file? No: use an existing small file from the repository instead.
     fn write_agent(dir: &Path, name: &str, alias: Option<&str>) -> std::path::PathBuf {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -208,7 +208,7 @@ mod agents_dir_tests {
             .map(|a| format!(r#", "aliases": ["{a}"]"#))
             .unwrap_or_default();
         let body = format!(
-            r#"{{ "agent": "{name}", "model": {{ "model-path": "{}" }}, "runtime": {{ "ctx-size": 8192 }}{aliases} }}"#,
+            r#"{{ "profile": "{name}", "model": {{ "model-path": "{}" }}, "runtime": {{ "ctx-size": 8192 }}{aliases} }}"#,
             model.display()
         );
         let path = dir.join(format!("{name}.json"));
@@ -218,7 +218,7 @@ mod agents_dir_tests {
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("mai-agents-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mai-profiles-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -231,18 +231,18 @@ mod agents_dir_tests {
         }
     }
 
-    fn loaded(dir_tag: &str, name: &str, aliases: &[&str]) -> LoadedAgent {
-        use staticmodelconfig::{AgentConfiguration, GgufMeta};
+    fn loaded(dir_tag: &str, name: &str, aliases: &[&str]) -> LoadedProfile {
+        use staticmodelconfig::{GgufMeta, Profile};
         let aliases = aliases
             .iter()
             .map(|a| format!(r#""{a}""#))
             .collect::<Vec<_>>()
             .join(",");
         let json = format!(
-            r#"{{ "agent": "{name}", "model": {{ "model-path": "/models/{dir_tag}.gguf" }}, "runtime": {{ "ctx-size": 8192 }}, "aliases": [{aliases}] }}"#
+            r#"{{ "profile": "{name}", "model": {{ "model-path": "/models/{dir_tag}.gguf" }}, "runtime": {{ "ctx-size": 8192 }}, "aliases": [{aliases}] }}"#
         );
-        LoadedAgent {
-            configuration: serde_json::from_str::<AgentConfiguration>(&json).unwrap(),
+        LoadedProfile {
+            configuration: serde_json::from_str::<Profile>(&json).unwrap(),
             meta: GgufMeta {
                 arch: "test".into(),
                 n_layer: 1,
@@ -292,10 +292,10 @@ mod agents_dir_tests {
     fn a_missing_operator_directory_is_fine() {
         let catalogue = temp_dir("cat3");
         write_agent(&catalogue, "only-agent", None);
-        let missing = std::env::temp_dir().join("mai-agents-does-not-exist");
+        let missing = std::env::temp_dir().join("mai-profiles-does-not-exist");
         let _ = std::fs::remove_dir_all(&missing);
 
-        StaticModelLoader::create_adapter_with_agents_dir(
+        StaticModelLoader::create_adapter_with_profiles_dir(
             &catalogue,
             Some(&missing),
             Arc::new(NoSecurity),
