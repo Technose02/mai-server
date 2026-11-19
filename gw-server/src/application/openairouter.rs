@@ -89,7 +89,7 @@ pub fn create_router(
 ///
 /// The answer stays a bare `404`, but it is logged: with the profile in the url
 /// path, a root-absolute call from the ui (the one thing the document-relative
-/// ui contract does not survive) or a mistyped profile segment is exactly the
+/// ui contract does not survive) or a mistyped slot segment is exactly the
 /// failure worth seeing, and axum's silent default would hide it.
 ///
 /// Requests *under* `/chat/…` never reach this - the ui catch-all claims them.
@@ -110,11 +110,10 @@ async fn unmatched_route(request: Request) -> StatusCode {
 /// the apikey.
 async fn profile_api_dispatch(
     State(state): State<SlotDispatchState>,
-    Path((profile_segment, api_path)): Path<(String, String)>,
+    Path((slot_segment, api_path)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let Some(profile) = Slot::from_url_segment_enabled(&profile_segment, state.config.slot_count())
-    else {
+    let Some(profile) = Slot::from_url_segment_routable(&slot_segment) else {
         // This wildcard route claims the path, so `unmatched_route` never runs for it and the
         // log is the only place the three 404 classes get told apart (D46): an unknown name, a
         // defined-but-disabled one (D28), and `default` - the chat profile, which has no url at
@@ -122,8 +121,8 @@ async fn profile_api_dispatch(
         // never into the response, which stays a bare 404: nothing may leak whether a name is
         // real (D13), and `403` would claim a route that does not exist.
         warn!(
-            "profile segment '{profile_segment}' does not route (unknown, disabled, or `default` \
-             - the chat route is the bare host) -> 404"
+            "slot segment '{slot_segment}' does not route (unknown, or `default` - the chat \
+             route is the bare host) -> 404"
         );
         return Err(StatusCode::NOT_FOUND);
     };

@@ -92,7 +92,7 @@ nested routers, which is the smaller diff: `/{slot}/chat`, `/{slot}/chat/`,
 slot route. Routing is now `Slot::has_url_segment()` (`index > 0`): entry 0 is the chat slot, which
 has no URL, so `from_url_segment_enabled` never returns it and `/default/…` is a `404` like an unknown
 name — while `from_url_segment("default")` and `default_profile()` still resolve it, because it is still
-the KV identity `p0` that the bare host persists to. `--kv-cache-profiles N` still enables the **first N
+the KV identity `p0` that the bare host persists to. `slots` are fixed at ten and all route; a `--kv-cache-profiles N` used to enable the **first N
 table entries** (so `3` → `default`, `slot-1`, `slot-2`, routing two); counting routable segments would
 silently make `slot-3` routable at today's default. The three 404 classes — no route claims the path, a
 slot name that does not route, an unexpected path under a live `v1` root — each get their own `warn`
@@ -136,7 +136,8 @@ pub const PROFILES: &[ProfileDef] = &[
 
 * `Slot::from_url_segment(&str) -> Option<Slot>`: exact match against `url_name` only.
   Unknown → `None` → `404` (no echo of the input into a path or a message that could be parsed).
-* How many are *enabled* is a CLI/env setting (`--kv-cache-profiles 3`), first N of the table.
+* ~~How many are *enabled* is a CLI/env setting~~ — **removed 2026-11-19**: the table is fixed at ten and
+  every slot routes (operator decision; there is nothing to count).
 * Adding a slot = one line in the table; enabling it = the flag.
 
 ## 6. Config key
@@ -292,7 +293,7 @@ ensure_served(slot, model_alias):
 > run**; the gateway starts regardless (D30). With phase 3 the flag acts end to end: saves
 > and restores run on slot/model switches (3.2-3.3), `min-tokens` gates the save (3.2c),
 > and `--kv-cache-max-gb` is the post-save eviction budget (3.4).
-> `--kv-cache-profiles` gates the `/{slot}/…` routes, a defined-but-disabled slot being a
+> ~~`--kv-cache-profiles` gates the `/{slot}/…` routes~~ — since 2026-11-19 every slot routes; a
 > `404` (D28). Relative locations resolve against the executable's directory, never the cwd.
 
 | flag | env | default | meaning |
@@ -301,7 +302,7 @@ ensure_served(slot, model_alias):
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | total budget (effective = `min(N, avail − reserve)`) |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | startup sweep: delete unused entries older than N days |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | do not persist contexts shorter than this |
-| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` (the shipped `run_*.sh` pass **4**, which is what routes `slot-3`) | how many entries of `PROFILES` are enabled |
+| ~~`--kv-cache-profiles <N>`~~ | ~~`KV_CACHE_PROFILES`~~ | — | **removed 2026-11-19**: the slot table is fixed at ten, all routable |
 
 Reserve: 10 GiB or 2 % of the filesystem, whichever is larger.
 
@@ -780,7 +781,7 @@ stays true: routing decides *which rule* picks the alias, never *which model*.
   in `axum-0.8.8/src/response/redirect.rs:54`; 308 is cacheable by default, exactly like 301) —
   trailing-slash normalization must not be cached. **Landed 2026-11-09**, both sites, with the two
   tests that pinned `PERMANENT_REDIRECT` moved to `TEMPORARY_REDIRECT` (D49).
-* `--kv-cache-profiles N` keeps counting **table entries** (entry 0 is the chat slot and is not
+* ~~`--kv-cache-profiles N` keeps counting **table entries**~~ — removed with the flag (2026-11-19); entry 0 is the chat slot and is not
   routable — `Slot::has_url_segment()`), so `3` routs `slot-1` and `slot-2` — today's set minus
   `default`. *(live, P5.1b; the wording is aligned in `slot.rs`, `model.rs`, the startup line and
   README — U9's four places.)*

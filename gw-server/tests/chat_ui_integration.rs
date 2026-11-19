@@ -1006,7 +1006,15 @@ async fn unknown_profile_is_a_404_and_touches_nothing() {
     // unknown names, case variants, file stems and traversal attempts: all 404. `default` joins the
     // list at D43 - the chat profile is not a segment, so `/default/…` is the same bare 404 (and
     // `Slot::from_url_segment("default")` still resolves it: `profile.rs` pins that half).
-    for segment in ["nope", "slot-9", "p1", "DEFAULT", "..%2Fdefault", "default"] {
+    for segment in [
+        "nope",
+        "slot-10",
+        "slot-0",
+        "p1",
+        "DEFAULT",
+        "..%2Fdefault",
+        "default",
+    ] {
         for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
             let uri = format!("/{segment}{suffix}");
             let mut response = app.get(&uri).await;
@@ -1039,23 +1047,20 @@ async fn unknown_profile_is_a_404_and_touches_nothing() {
     assert!(app.ensure_llm_profiles.lock().unwrap().is_empty());
 }
 
-/// The enabled subset gates the routes (P2.1, decision: 404 at route time, not
-/// route-and-forget-to-persist). With the default `--kv-cache-profiles 3` the table entry
-/// `slot-3` exists but is disabled, so it must not route at all - and since D43 the chat profile
-/// (`default`, entry 0) does not route either: the flag counts table entries, the url does not have one.
+/// The slot table is fixed at ten and **all nine routable slots route** (operator decision
+/// 2026-11-19: the count is not configurable). Only the chat slot (`default`, entry 0) has no url
+/// (D43), and an unknown name is a 404.
 #[tokio::test]
-async fn a_defined_but_disabled_profile_is_a_404() {
+async fn every_slot_but_the_chat_slot_routes() {
     let app = TestApp::new(Some(TEST_KEY), false);
     let body = json!({"model": "mock-alias", "messages": [{"role": "user", "content": "hi"}]});
 
-    // the enabled subset minus entry 0 routes; the 4th table entry does not, and neither does the
-    // chat profile - it has no url (D43)
-    for segment in ["slot-1", "slot-2"] {
-        let uri = format!("/{segment}/api/v1/models");
+    for n in 1..=9 {
+        let uri = format!("/slot-{n}/api/v1/models");
         assert_eq!(app.get(&uri).await.status(), StatusCode::OK, "{uri}");
     }
 
-    for segment in ["slot-3", "default"] {
+    for segment in ["default"] {
         for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
             let uri = format!("/{segment}{suffix}");
             assert_eq!(app.get(&uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
@@ -1199,11 +1204,11 @@ async fn unmatched_paths_answer_404_and_are_logged() {
         );
     }
 
-    // Class 2 - a first segment that is a profile name but does not route (unknown, disabled, or
-    // `default`). The wildcard claims the path, so `unmatched_route` never runs and only the
-    // dispatcher's own line separates this from class 1 (D46).
+    // Class 2 - a first segment that looks like a slot name but does not route (unknown, or
+    // `default`, which has no URL). The wildcard claims the path, so `unmatched_route` never runs
+    // and only the dispatcher's own line separates this from class 1 (D46).
     assert!(
-        logged.contains("profile segment 'default' does not route"),
+        logged.contains("slot segment 'default' does not route"),
         "no class-2 line for /default/api/v1/models, captured: {logged}"
     );
 

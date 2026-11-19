@@ -15,14 +15,4 @@ pub trait ApplicationConfig: Send + Sync + 'static {
     fn embeddingmodelmanager_service(&self) -> Arc<dyn ModelManagerServiceInPort>;
     fn models_service(&self) -> Arc<dyn ModelsServiceInPort>;
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort>;
-
-    /// How many entries of the profile table are enabled (`--kv-cache-profiles`, **the first N
-    /// table entries** — entry 0 is the chat profile and is not a URL, so the default of 3 routes
-    /// `slot-1` and `slot-2`; see `Slot::has_url_segment`). Gates the `/{profile}/api/v1/…` routes:
-    /// a defined but disabled profile is a `404`, so the URL surface and the set of profiles KV
-    /// persistence may write are always the same set (docs/kv-cache-profiles.md §4-5). Values
-    /// below 1 / above the table size are clamped by `Slot::enabled`.
-    fn slot_count(&self) -> usize {
-        crate::domain::slot::DEFAULT_ENABLED_SLOTS
-    }
 }

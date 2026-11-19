@@ -34,10 +34,6 @@
 /// the chat route is the bare host, so `default` is not a segment any request can use (D43).
 pub const DEFAULT_SLOT_URL_NAME: &str = "default";
 
-/// How many entries of [`SLOTS`] are enabled when nothing is configured
-/// (`--kv-cache-slots` / `KV_CACHE_PROFILES`).
-pub const DEFAULT_ENABLED_SLOTS: usize = 3;
-
 /// One slot of the closed set.
 ///
 /// Constructed only from [`SLOTS`]; there is deliberately no public constructor that takes a
@@ -49,8 +45,8 @@ pub struct Slot {
     file_stem: &'static str,
 }
 
-/// The closed set. Order matters: `--kv-cache-slots N` enables the first N entries, and the
-/// first entry is the default slot.
+/// The closed set — **ten slots, all of them routable** (operator decision 2026-11-19: the number is
+/// not configurable). The first entry is the default slot, which has no URL (D43).
 const SLOTS: &[Slot] = &[
     Slot {
         index: 0,
@@ -67,35 +63,60 @@ const SLOTS: &[Slot] = &[
         url_name: "slot-2",
         file_stem: "p2",
     },
-    // defined but not enabled by default; enable with --kv-cache-slots 4
     Slot {
         index: 3,
         url_name: "slot-3",
         file_stem: "p3",
     },
+    Slot {
+        index: 4,
+        url_name: "slot-4",
+        file_stem: "p4",
+    },
+    Slot {
+        index: 5,
+        url_name: "slot-5",
+        file_stem: "p5",
+    },
+    Slot {
+        index: 6,
+        url_name: "slot-6",
+        file_stem: "p6",
+    },
+    Slot {
+        index: 7,
+        url_name: "slot-7",
+        file_stem: "p7",
+    },
+    Slot {
+        index: 8,
+        url_name: "slot-8",
+        file_stem: "p8",
+    },
+    Slot {
+        index: 9,
+        url_name: "slot-9",
+        file_stem: "p9",
+    },
 ];
 
 impl Slot {
-    /// All defined slots, enabled or not. Used for diagnostics.
+    /// The whole table. Used for diagnostics.
     pub fn all() -> &'static [Slot] {
         SLOTS
     }
 
-    /// Resolves a name against the whole table, exact match only — for [`Slot::default_slot`]
-    /// and diagnostics, **not** for routing (that is [`Slot::from_url_segment_enabled`], which
-    /// also drops entry 0). File stems are never accepted from the outside (`p0` is not a name).
+    /// Resolves a name against the whole table, exact match only. File stems are never accepted from
+    /// the outside (`p0` is not a name), and `default` resolves here but never routes
+    /// ([`Slot::from_url_segment_routable`] drops it: the chat route is the bare host, D43).
     pub fn from_url_segment(segment: &str) -> Option<Self> {
         SLOTS.iter().copied().find(|p| p.url_name == segment)
     }
 
-    /// Resolves a URL path segment **within the enabled subset** (the first `enabled` entries,
-    /// same clamping as [`Slot::enabled`], so routing and persistence can never disagree about
-    /// what is enabled). A defined but disabled slot is `None` here — i.e. a `404` — and must
-    /// never route into a pipeline that would silently not persist its context. `default` is
-    /// `None` too, at every count: it is the chat slot and the chat route is the bare host, so
-    /// `/default/…` is a 404 exactly like an unknown name (D43).
-    pub fn from_url_segment_enabled(segment: &str, enabled: usize) -> Option<Self> {
-        Self::enabled(enabled).find(|p| p.url_name == segment && p.has_url_segment())
+    /// Resolves a URL path segment for **routing**: any of the ten slots, except `default`, which has
+    /// no URL (the chat route is the bare host, D43). An unknown name is `None` → `404`.
+    pub fn from_url_segment_routable(segment: &str) -> Option<Self> {
+        Self::from_url_segment(segment).filter(|slot| slot.has_url_segment())
     }
 
     /// The slot for requests without a slot segment. Always defined, because the first
@@ -103,11 +124,6 @@ impl Slot {
     pub fn default_slot() -> Self {
         Self::from_url_segment(DEFAULT_SLOT_URL_NAME)
             .expect("the slot table must contain the default slot")
-    }
-
-    /// The first `count` slots, at least one (the default) and never more than defined.
-    pub fn enabled(count: usize) -> impl Iterator<Item = Slot> {
-        SLOTS.iter().copied().take(count.clamp(1, SLOTS.len()))
     }
 
     pub fn url_name(self) -> &'static str {
@@ -177,8 +193,9 @@ mod tests {
             "Default",
             "p0", // file stems are internal, never URL names
             "p1",
-            "slot",   // prefix only
-            "slot-9", // not defined
+            "slot",    // prefix only
+            "slot-10", // beyond the fixed table
+            "slot-0",  // the chat slot is `default`, never `slot-0`
             "slot-1 ",
             "../default",
             "..",
@@ -193,71 +210,39 @@ mod tests {
         }
     }
 
+    /// The table is fixed at ten and **all of it routes** (operator decision 2026-11-19: the count
+    /// is not configurable, so there is no enabled subset and nothing to clamp).
     #[test]
-    fn enabled_respects_the_configured_count_and_never_drops_the_default() {
-        assert_eq!(Slot::enabled(3).count(), 3);
-        assert_eq!(Slot::enabled(1).count(), 1);
-        assert_eq!(Slot::enabled(0).count(), 1, "at least the default");
-        assert_eq!(
-            Slot::enabled(usize::MAX).count(),
-            Slot::all().len(),
-            "capped at the defined set"
-        );
-        assert_eq!(
-            Slot::enabled(2).map(|p| p.url_name()).collect::<Vec<_>>(),
-            ["default", "slot-1"]
-        );
-    }
-
-    #[test]
-    fn routing_only_accepts_the_enabled_subset() {
-        // default-enabled table entries: default, slot-1, slot-2. Routable: slot-1, slot-2.
-        for name in ["slot-1", "slot-2"] {
+    fn all_ten_slots_are_defined_and_every_one_routes() {
+        assert_eq!(Slot::all().len(), 10);
+        for slot in Slot::all() {
+            let by_name = Slot::from_url_segment(slot.url_name());
             assert_eq!(
-                Slot::from_url_segment_enabled(name, 3).map(|p| p.url_name()),
-                Some(name),
-                "{name} must route when 3 slots are enabled"
+                by_name,
+                Some(*slot),
+                "{:?} must resolve by name",
+                slot.url_name()
             );
+            if slot.has_url_segment() {
+                assert_eq!(
+                    Slot::from_url_segment_routable(slot.url_name()),
+                    Some(*slot),
+                    "{} must route - the whole table routers now",
+                    slot.url_name()
+                );
+            }
         }
-        // defined but disabled -> no slot, i.e. a 404 at route time. The two halves are pinned
-        // separately because the first one *looks* like it should route: `slot-3` does have a URL
-        // segment (`has_url_segment() == true`), it is simply not in the enabled subset.
+        // the chat slot is defined, resolves, and never routes (D43)
         assert_eq!(
-            Slot::from_url_segment("slot-3").map(|p| p.has_url_segment()),
-            Some(true),
-            "slot-3 has a segment ..."
-        );
-        assert_eq!(
-            Slot::from_url_segment_enabled("slot-3", 3),
+            Slot::from_url_segment_routable("default"),
             None,
-            "... but the default of 3 *table entries* enables default/slot-1/slot-2 only"
+            "`default` never routes - the chat route is the bare host"
         );
-        assert_eq!(Slot::from_url_segment_enabled("slot-2", 2), None);
-        // enabling more entries makes the same segment route again, no code change
+        // nine routable segments, one chat slot
         assert_eq!(
-            Slot::from_url_segment_enabled("slot-3", 4).map(|p| p.file_stem()),
-            Some("p3")
+            Slot::all().iter().filter(|s| s.has_url_segment()).count(),
+            9
         );
-        // routing is the enabled subset minus entry 0, at every count including the clamped ones
-        for count in [0usize, 1, 2, 3, 4, 9, usize::MAX] {
-            let routed: Vec<&str> = Slot::all()
-                .iter()
-                .filter(|p| Slot::from_url_segment_enabled(p.url_name(), count).is_some())
-                .map(|p| p.url_name())
-                .collect();
-            assert_eq!(
-                routed,
-                Slot::enabled(count)
-                    .filter(|p| p.has_url_segment())
-                    .map(|p| p.url_name())
-                    .collect::<Vec<_>>(),
-                "count {count}: routing must be the enabled subset minus the chat slot"
-            );
-            assert!(
-                !routed.contains(&"default"),
-                "count {count}: default never routes"
-            );
-        }
     }
 
     /// D43: the chat slot is a table entry and a KV identity, never a URL segment. The two
@@ -273,21 +258,13 @@ mod tests {
             "the table lookup must keep resolving the chat slot"
         );
 
-        for count in [0usize, 1, 2, 3, 4, 9, usize::MAX] {
-            assert_eq!(
-                Slot::from_url_segment_enabled("default", count),
-                None,
-                "`default` must not route at count {count} - the chat route is the bare host"
-            );
-        }
-
-        // entry 0 stays enabled for persistence at every count, it just has no url
         assert_eq!(
-            Slot::enabled(0).map(|p| p.url_name()).collect::<Vec<_>>(),
-            ["default"]
+            Slot::from_url_segment_routable("default"),
+            None,
+            "`default` must not route - the chat route is the bare host"
         );
-        assert!(Slot::enabled(3).any(|p| p.is_default()));
-        // and it is the only entry without a segment
+
+        // it is a persistence target like any other slot, and the only entry without a segment
         for slot in Slot::all() {
             assert_eq!(slot.has_url_segment(), !slot.is_default(), "{slot}");
         }

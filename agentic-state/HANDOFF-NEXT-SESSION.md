@@ -82,15 +82,13 @@ the only backend a cold-box `mmap` agent could run on.
 * **Refusals** (D68): one attempt for structural refusals, retried for transient ones, reason in the body.
 * **`/model`** (P5.4): bare = `chat model · serving · profile · kv` readout, loads nothing; command-only
   `/model X` switches and answers with the state; `/model X <prompt>` forwards the rest.
-* **The API routes are `/{slot}/api/v1/…`.** Vocabulary since 2026-11-19: a **profile** is a catalogue
-  entry (how one model is served), a **slot** is a KV identity (`p0…p9`, `/slot-N/…`). The slot count is
-  `--kv-cache-profiles N` — the *spelling* is pre-rename and step A0 removes the flag entirely (the table
-  becomes fixed at ten, all routable) — and it counts **table entries** with entry 0 = the chat slot
-  (no URL, D43). At the flag's default of 3 only `slot-1`/`slot-2` route; **every `run_*.sh` here passes
-  4** so `slot-3` routes too (the operator's pi agent uses it). Routing is `enabled ∧ has_url_segment` —
-  `Slot::has_url_segment` (renamed from `is_routable` on 2026-11-16) only says a slot *has* a segment,
-  which is why `slot-3` answering `true` there and `404` on the wire are both correct. `slot-3` is still
-  one KV identity on the single live slot (S=1, D71), not a third live context.
+* **The API routes are `/{slot}/api/v1/…`, and the slot table is fixed at ten** (2026-11-19): `slot-1` …
+  `slot-9` all route, entry 0 is the chat slot and has no URL (D43). The `--kv-cache-profiles` flag is
+  **gone** — there is no count to configure, so no launcher passes one. Vocabulary since the same day: a
+  **profile** is a catalogue entry (how one model is served), a **slot** is a KV identity (`p0…p9`).
+  Routing is `has_url_segment` (`Slot::has_url_segment`, renamed from `is_routable` on 2026-11-16), which
+  only says a slot *has* a segment. All nine are the same one KV identity on the single live slot
+  (S=1, D71), not nine live contexts.
 * **Admin API**: gone (P5.5/D47). Read side `/model`, write side `/model <alias>`, list `GET /v1/models`.
 
 ### 2.4 Embeddings, SD, slots
@@ -103,7 +101,8 @@ the only backend a cold-box `mmap` agent could run on.
   (`await_job_idle`), *not* by the response body — a client that drops its SSE body must not free the
   pool while `sd-cli` is still rendering (measured: it does not die, and a chat load next to it killed
   the render, §35.1). Do not move the borrow back into the body.
-* **`slots.count` is 1** (D71). `--kv-cache-profiles N` enables N *persisted identities*, not N slots.
+* **`slots.count` is 1** (D71, `--parallel 1`). The ten table entries are ten *persisted identities* for
+  that one live slot, not ten live contexts — `slot-1`…`slot-9` are the API routes onto it.
 
 ## 3. The catalogue (49 files, 106 names, 589 ids)
 

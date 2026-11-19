@@ -105,10 +105,9 @@ impl Default for LlamaCppBackendConfig {
 /// set, startup creates it, holds `flock(.lock)` for the life of the process, reports the
 /// filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
 /// before anything is spawned. The fields act: `max_age_days` bounds the sweep (2.3),
-/// `min_tokens` gates the save (3.2c), `max_gb` is the post-save eviction budget (3.4), and
-/// `slots` gates the `/{slot}/…` routes: a defined but disabled slot is a `404`, so
-/// the url surface and the set of slots persistence may write are the same set
-/// (unreviewed-areas §16c).
+/// `min_tokens` gates the save (3.2c) and `max_gb` is the post-save eviction budget (3.4). The slot
+/// table itself is **fixed** (ten entries, all routable, `domain::slot`), so there is no slot
+/// count here any more — the flag that used to carry it is gone (operator decision, 2026-11-19).
 #[derive(Clone, Debug)]
 pub struct KvCacheConfig {
     /// where the blobs will live; `None` = persistence disabled (`none`, or no default location).
@@ -123,15 +122,12 @@ pub struct KvCacheConfig {
     pub max_age_days: u64,
     /// contexts shorter than this are never persisted
     pub min_tokens: usize,
-    /// how many entries of the profile table are enabled (the first N, at least the default)
-    pub slots: usize,
 }
 
 pub const KV_CACHE_PERSISTENCE_LOCATION_ENV: &str = "KV_CACHE_PERSISTENCE_LOCATION";
 pub const KV_CACHE_MAX_GB_ENV: &str = "KV_CACHE_MAX_GB";
 pub const KV_CACHE_MAX_AGE_DAYS_ENV: &str = "KV_CACHE_MAX_AGE_DAYS";
 pub const KV_CACHE_MIN_TOKENS_ENV: &str = "KV_CACHE_MIN_TOKENS";
-pub const KV_CACHE_PROFILES_ENV: &str = "KV_CACHE_PROFILES";
 
 /// default sub-directory of the executable's directory (design §10)
 const KV_CACHE_DEFAULT_DIR_NAME: &str = "persisted_kv_caches";
@@ -250,29 +246,26 @@ impl Default for KvCacheConfig {
             max_gb: env_kv_number(KV_CACHE_MAX_GB_ENV, KV_CACHE_MAX_GB_DEFAULT),
             max_age_days: env_kv_number(KV_CACHE_MAX_AGE_DAYS_ENV, KV_CACHE_MAX_AGE_DAYS_DEFAULT),
             min_tokens: env_kv_number(KV_CACHE_MIN_TOKENS_ENV, KV_CACHE_MIN_TOKENS_DEFAULT),
-            slots: env_kv_number(
-                KV_CACHE_PROFILES_ENV,
-                gw_server::domain::slot::DEFAULT_ENABLED_SLOTS,
-            ),
         }
     }
 }
 
 /// Log the effective KV-cache policy once, after the flags and the store (`2.2`) have been
-/// resolved. Pure on purpose: the wording, the `disabled` spelling, the fs-bound budget and the
-/// `--kv-cache-profiles` clamping are then verified without starting the gateway.
+/// resolved. Pure on purpose: the wording, the `disabled` spelling and the fs-bound budget are then
+/// verified without starting the gateway. The slot table is fixed at ten and all of it routes
+/// (operator decision, 2026-11-19), so there is no count or clamp to report.
 ///
 /// `store` must be the outcome of opening `kv_cache.persistence_location` (which is how `main`
 /// builds them): the location in this line is the **store's verdict** about that path — the
 /// canonical directory it owns, the path it was refused, or `disabled`.
 fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) -> String {
-    let enabled: Vec<Slot> = Slot::enabled(kv_cache.slots).collect();
-    // entry 0 is the chat profile and has no url (D43): the line says which segments a request can
-    // actually put in a path, and keeps the flag's own number as what it is - table entries.
-    let routed: Vec<&str> = enabled
+    let slots: &[Slot] = Slot::all();
+    // entry 0 is the chat slot and has no url (D43): the line says which segments a request can
+    // actually put in a path
+    let routed: Vec<&str> = slots
         .iter()
-        .filter(|profile| profile.has_url_segment())
-        .map(|profile| profile.url_name())
+        .filter(|slot| slot.has_url_segment())
+        .map(|slot| slot.url_name())
         .collect();
     let routed = if routed.is_empty() {
         "none".to_owned()
@@ -295,20 +288,13 @@ fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus)
         Some(note) => format!("{} GiB{note}", kv_cache.max_gb),
         None => format!("{} GiB", kv_cache.max_gb),
     };
-    let mut summary = format!(
-        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, slots={} table entries, routed: {}",
+    let summary = format!(
+        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, slots={} table entries (fixed), routed: {}",
         kv_cache.max_age_days,
         kv_cache.min_tokens,
-        enabled.len(),
+        slots.len(),
         routed
     );
-    if enabled.len() != kv_cache.slots {
-        summary.push_str(&format!(
-            " (--kv-cache-profiles={} is outside the defined set 1..{} - clamped)",
-            kv_cache.slots,
-            Slot::all().len()
-        ));
-    }
     summary
 }
 
@@ -651,7 +637,6 @@ struct MyAppState {
     embeddingmodelmanager_service: Arc<dyn ModelManagerServiceInPort>,
     models_service: Arc<dyn ModelsServiceInPort>,
     stable_diffusion_service: Arc<dyn StableDiffusionServiceInPort>,
-    kv_cache: KvCacheConfig,
 }
 
 impl ApplicationConfig for MyAppState {
@@ -677,10 +662,6 @@ impl ApplicationConfig for MyAppState {
 
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort> {
         self.stable_diffusion_service.clone()
-    }
-
-    fn slot_count(&self) -> usize {
-        self.kv_cache.slots
     }
 }
 
@@ -885,7 +866,6 @@ async fn create_app(
         embeddingmodelmanager_service,
         models_service,
         stable_diffusion_service,
-        kv_cache: kv_startup.config.clone(),
     });
 
     let router = Router::new()
@@ -1138,15 +1118,6 @@ async fn main() {
                     .next()
                     .expect("no value for \"--kv-cache-min-tokens\" provided");
                 kv_cache.min_tokens = cli_number::<usize>("--kv-cache-min-tokens", &value);
-            }
-
-            // Spelling kept from before the 2026-11-19 rename: the concept is a *slot* now, and
-            // step A0 removes this flag entirely once the table is fixed at ten.
-            if a == "--kv-cache-profiles" {
-                let value = args
-                    .next()
-                    .expect("no value for \"--kv-cache-profiles\" provided");
-                kv_cache.slots = cli_number::<usize>("--kv-cache-profiles", &value);
             }
 
             if a == "--no-chatui-model-ensure" {
@@ -1445,13 +1416,12 @@ mod kv_flag_tests {
         }
     }
 
-    fn policy(location: Option<PathBuf>, slots: usize) -> KvCacheConfig {
+    fn policy(location: Option<PathBuf>) -> KvCacheConfig {
         KvCacheConfig {
             persistence_location: location,
             max_gb: 64,
             max_age_days: 6,
             min_tokens: 2048,
-            slots,
         }
     }
 
@@ -1480,7 +1450,7 @@ mod kv_flag_tests {
             .expect("a fresh temp path is usable")
             .dir()
             .to_path_buf();
-        let line = kv_cache_policy_summary(&policy(Some(location), 3), &store);
+        let line = kv_cache_policy_summary(&policy(Some(location)), &store);
         println!("{line}");
         assert!(
             line.starts_with(&format!("kv-cache policy: location='{}', ", dir.display())),
@@ -1491,7 +1461,10 @@ mod kv_flag_tests {
         assert!(budget.contains(" GiB available, "), "{budget}");
         assert!(budget.contains(" GiB reserve)"), "{budget}");
         assert!(
-            budget.contains(", max-age=6 days (from last use), min-tokens=2048, slots=3 table entries, routed: slot-1, slot-2"),
+            budget.contains(
+                ", max-age=6 days (from last use), min-tokens=2048, slots=10 table entries (fixed), \
+                 routed: slot-1, slot-2, slot-3, slot-4, slot-5, slot-6, slot-7, slot-8, slot-9"
+            ),
             "{budget}"
         );
         drop(store);
@@ -1507,7 +1480,7 @@ mod kv_flag_tests {
             .expect("a fresh temp path is usable")
             .dir()
             .to_path_buf();
-        let line = kv_cache_policy_summary(&policy(Some(location.clone()), 1), &store);
+        let line = kv_cache_policy_summary(&policy(Some(location.clone())), &store);
         println!("{line}");
         assert!(
             location.display().to_string().contains("./"),
@@ -1525,26 +1498,31 @@ mod kv_flag_tests {
     #[test]
     fn the_startup_line_says_disabled_without_a_location() {
         // `none` / no location: no directory, no lock, no filesystem - and the line says so in full
-        let line = kv_cache_policy_summary(&policy(None, 1), &KvCacheStoreStatus::NotConfigured);
+        let line = kv_cache_policy_summary(&policy(None), &KvCacheStoreStatus::NotConfigured);
         assert_eq!(
             line,
-            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, slots=1 table entries, routed: none"
+            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), \
+             min-tokens=2048, slots=10 table entries (fixed), routed: slot-1, slot-2, slot-3, \
+             slot-4, slot-5, slot-6, slot-7, slot-8, slot-9"
         );
     }
 
+    /// The slot table is fixed at ten and all of it routes, so the line has no count to clamp and no
+    /// `--kv-cache-profiles` to mention (operator decision 2026-11-19).
     #[test]
-    fn the_startup_line_names_a_clamped_profile_count() {
-        let store = KvCacheStoreStatus::NotConfigured;
-        let line = kv_cache_policy_summary(&policy(None, 99), &store);
-        assert!(line.contains("slots=4 table entries"), "{line}");
-        // slot 0 is the chat slot: the line names the routable segments and never lists it (D43)
-        assert!(line.contains("routed: slot-1, slot-2, slot-3"), "{line}");
+    fn the_startup_line_reports_the_fixed_slot_table() {
+        let line = kv_cache_policy_summary(&policy(None), &KvCacheStoreStatus::NotConfigured);
+        assert!(line.contains("slots=10 table entries (fixed)"), "{line}");
+        for n in 1..=9 {
+            assert!(
+                line.contains(&format!("slot-{n}")),
+                "slot-{n} must be routed: {line}"
+            );
+        }
+        // slot 0 is the chat slot: named never (D43)
         assert!(!line.contains("routed: default"), "{line}");
-        assert!(
-            line.contains("--kv-cache-profiles=99 is outside the defined set 1..4 - clamped"),
-            "{line}"
-        );
-        assert!(!kv_cache_policy_summary(&policy(None, 3), &store).contains("clamped"));
+        assert!(!line.contains("clamped"), "{line}");
+        assert!(!line.contains("--kv-cache-profiles"), "{line}");
     }
 
     #[test]
@@ -1556,7 +1534,7 @@ mod kv_flag_tests {
         let location = blocker.join("persisted_kv_caches");
         let store = KvCacheStoreStatus::open(Some(&location));
         assert!(store.store().is_none(), "{store:?}");
-        let line = kv_cache_policy_summary(&policy(Some(location.clone()), 1), &store);
+        let line = kv_cache_policy_summary(&policy(Some(location.clone())), &store);
         println!("{line}");
         assert!(
             line.contains(&format!(

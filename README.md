@@ -166,7 +166,7 @@ Profiles are added beside it, never instead of it.
 | `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, slot `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
 | `/model <name>` and `/stop` prompt commands | on the **chat route only** (D48/D50, live since P5.1b/P5.4). `/stop` **saves the current context before stopping** (3.5, design §14), stops **both** backends (D42) and also aborts stable-diffusion work; the embeddings backend restarts lazily on the next embeddings request. `/model <alias>` switches and, when the message is *only* the command, answers with the state instead of paying a generation for an empty prompt. **`/model` with no argument** answers locally, without loading anything: `chat model: <tracked> · serving: <loaded alias or "nothing"> · slot: default · kv: <on\|off>` — the read handle that replaces the withdrawn admin API (D47). Both answers honour `stream: true` (SSE) and arrive as a plain completion otherwise. Not detected: `/model` inside a **multimodal** content array (only string content is scanned) |
-| `/{slot}/api/v1/{*path}` | **live** (P1.4): the same routers, scoped to a slot; unknown slot → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Only the **enabled** subset routes (`--kv-cache-profiles`, default 3 = the first three **table entries** `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
+| `/{slot}/api/v1/{*path}` | **live** (P1.4): the same routers, scoped to a slot; unknown slot → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. The table is **fixed at ten and every slot routes** (`slot-1`…`slot-9`; the chat slot has no URL, D43) — nothing to enable since 2026-11-19 |
 | `/{slot}/chat…` | **removed** (P5.1b, D43) → `404`. One ui document, at `/chat/`; the trailing-slash redirect that used to live here (D49) went with it |
 | `/default/…` | **`404`** (P5.1b, D43), no redirect. `default` is the chat slot and is not a URL segment: entry 0 of the table has no url, the chat route is the bare host |
 | `/api/v2/…`, `/{slot}/api/v2/…` | `404` **by absence** (P5.1b, D46): no route claims a second version, so the root fallback answers and logs it. An unknown suffix *under* `v1` is still forwarded |
@@ -236,10 +236,9 @@ box, and it is the only backend a cold-box `mmap`-with-GPU-experts slot can run 
 needs `ALLOW_LARGE_MMAP=1`; it is refused by default on both backends). The ROCm launcher passes
 `--memfree-reserve-gib 6` — the fully-resident 104 GiB slot (`…-cq8-262k`, 18 t/s at ctx 262144)
 consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
-Every `run_*.sh` also passes **`--kv-cache-profiles 4`**: the flag counts *table entries* and entry 0 is
-the chat slot, which has no URL (D43), so the flag's own default of 3 routes only `slot-1` and
-`slot-2` — `slot-3` would answer `404`. 4 enables and routes all three (`slots=4 table entries,
-routed: slot-1, slot-2, slot-3`).
+The launchers pass no slot flag: the table is fixed at ten and all of it routes (2026-11-19). Before
+that a `--kv-cache-profiles N` counted table entries — entry 0 is the chat slot, which has no URL (D43),
+so its default of 3 routed only `slot-1`/`slot-2` and the scripts had to pass 4.
 Its ctx-65536 sibling (`…-cq8`) consumes 108 (measured 121.2 -> 13.5 GiB available, 2026-11-14) and
 holds ~110 resident.
 See `../LLAMA_STRIX_HALO_KB.md` §12.2 for every measured number.
@@ -279,7 +278,7 @@ policy line):
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | **live as of 3.4**: the post-save blob budget — the startup line prints the number the filesystem actually allows (`min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`), and after every successful save the oldest entries (never the one just written) are evicted until the directory total fits it, one `kv-budget: evicted …` log line each |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | **live as of P2.3**: the startup sweep deletes entries not used for N days — age measured from last use, `max(blob mtime, manifest last_used_at)`; a manifest-less, foreign-build, corrupt or weight-changed blob goes regardless of age |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | **live as of 3.2c**: contexts shorter than this are never persisted; a save is also skipped when the store filesystem has under 1 GiB free after the reserve (3.4) |
-| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many **entries of the slot table** are enabled — **this gates the `/{slot}/api/v1/…` routes**; out of range is clamped and named in the startup line. Entry 0 is the chat slot and is **not a URL** (D43), so the default `3` enables `default`, `slot-1`, `slot-2` and routes two of them; the startup line says `slots=3 table entries, routed: slot-1, slot-2`. Counting routable segments instead would silently make `slot-3` routable at today's default. **The shipped `run_*.sh` pass `4`**, so `slot-3` routes there |
+| ~~`--kv-cache-profiles <N>`~~ | ~~`KV_CACHE_PROFILES`~~ | — | **removed 2026-11-19.** The slot table is fixed at ten and every slot routes; the startup line says `slots=10 table entries (fixed), routed: slot-1, … slot-9` |
 
 ### Environment
 
