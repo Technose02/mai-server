@@ -353,6 +353,82 @@ Regression thresholds worth agreeing on: **> 5 % decode on any benched profile =
 the row anyway, so the ledger shows the loss); anything faster becomes the new baseline. Prefill is recorded
 but not gated — it varies more and matters less for the slot-switch workload.
 
+## 8d. Versioned build trees — the plan (operator question, 2026-11-19)
+
+**What the artefacts actually are.** `build-{vulkan,rocm}/bin/llama-server` is a **17 KB stub**; the code is
+in `libllama-server-impl.so` (7.9 MB) plus 29 shared libs beside it (`libggml-vulkan.so` 31.9 MB /
+`libggml-hip.so` 84 MB). Both trees are built with `BUILD_SHARED_LIBS=ON`, and **`RUNPATH` is the absolute
+build directory**, baked in at link time:
+
+```
+build-vulkan/bin/llama-server  NEEDED libllama-server-impl.so
+                               RUNPATH /data0/inference/llama.cpp/build-vulkan/bin:
+```
+
+So **copying the binary is not "keeping a build"** — it would silently load the libs that sit at the
+*original* path, i.e. whatever was last built there. The unit to keep and to pin is a **directory**.
+
+| tree | size |
+| --- | --- |
+| `build-vulkan/bin` | 74 MB |
+| `build-rocm/bin` | 126 MB |
+
+Disk is not a constraint (557 GB free), so the rule is: **one tree per upstream commit, never rebuilt in
+place, never renamed**.
+
+### Naming and retention
+
+```
+/data0/inference/llama.cpp/build-vulkan-<sha10>/     e.g. build-vulkan-dd6b945be/
+/data0/inference/llama.cpp/build-rocm-<sha10>/
+```
+`builds.csv` (next to `bench.csv`) records one row per tree: `date,sha,backend,path,llama_version,libs,bytes`.
+Retention: the pinned pair plus up to two newer per backend; `prune` deletes unpinned trees older than 30
+days. The two trees that exist today stay where they are (`build-vulkan`, `build-rocm`) — their binaries
+carry those paths in `RUNPATH`, and they are the current pin; `builds.csv` records that they are `dd6b945be`.
+
+### The build scripts (`build_vulkan.sh`, `build_rocm.sh`, rewritten)
+
+Signature: `./build_vulkan.sh [ref]` (default `HEAD`), output `build-vulkan-<sha10>`.
+
+1. resolve `ref` → `sha10`; if the target dir exists → exit 0 (idempotent, never `rm -rf` a good tree);
+2. `git worktree add --detach /tmp/llama-build-<sha10> <sha>` — the operator's checkout is never touched
+   (today's scripts do `git pull` + `rm -rf ./build-*`, which is exactly what loses a good tree);
+3. configure into the **final** directory (so `RUNPATH` is stable), same flags as today:
+   * Vulkan: `-DGGML_VULKAN=ON -DGGML_AVX512=ON -DGGML_NATIVE=ON -DVULKAN_AMD_COMPAT=ON -DCMAKE_BUILD_TYPE=Release`
+   * ROCm: `-DGGML_HIP=ON -DAMDGPU_TARGETS=gfx1151 -DGGML_HIP_ROCWMMA_FATTN=ON -DGGML_AVX512=ON -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release`
+     (`HIP_LAUNCH_BLOCKING=1` in today's script is a *debug* switch that serialises kernels; it only affects
+     the cmake invocation, but drop it — it has no business in a build that produces speed numbers.)
+4. build `-j16`;
+5. **guard** — no llama/ggml/mtmd lib may resolve outside the tree:
+   ```bash
+   ldd bin/llama-server | awk '$3 ~ /lib(llama|ggml|mtmd)/ {print $3}' |
+     while read -r lib; do case "$lib" in "$PWD"/*) ;; *) echo "FATAL: $lib is outside $PWD"; exit 1;; esac; done
+   ```
+6. record the identity (`bin/llama-server --version` → the same string the KV manifest hashes) + append the
+   `builds.csv` row;
+7. `git worktree remove`.
+
+`sudo apt …` moves out of the build script into a separate `deps_vulkan.sh` that is run by hand and rarely —
+a build script must not need root, and the driver stack is not rebuilt per commit.
+
+### Pin, measure, swap (the upgrade runbook)
+
+1. `git fetch` in `/data0/inference/llama.cpp`; note the target sha.
+2. `./build_vulkan.sh <sha>` and `./build_rocm.sh <sha>` → two new trees, `ldd` guard green, two `builds.csv` rows.
+3. **Bench against the new trees without touching a single profile** (`bench.py --executable build-*/bin/llama-server`)
+   → rows in `bench.csv`. This is what A1's per-profile `executable` bought: measuring a build no longer
+   requires changing the catalogue.
+4. Compare with the previous rows for the same `(profile, arm)`: **gate = no > 5 % decode loss**; prefill is
+   recorded, not gated.
+5. Pass → `apply_profile_configs.py --executable <new path>` (one reviewable diff) + bump `expected-build`;
+   restart. Old KV blobs are refused by build identity, so the first requests re-prefill — expected.
+6. Fail → profiles untouched; the trees stay for retest; the ledger keeps the loss so no one has to
+   rediscover it.
+
+`stable-diffusion.cpp` gets the same treatment (its `build_*/bin/sd-cli` has the same shape); its reference
+number is the 1024² `zimageturbo` render measured at **96 s** on 2026-11-17.
+
 ## 9. Implementation plan (one commit per numbered step, gates in every one)
 
 **State 2026-11-19 (end of session): A0 DONE (`09948e5`), A5 DONE (`SD_CLI_EXECUTABLE`), and the vocabulary rename DONE
