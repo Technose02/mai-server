@@ -3,6 +3,12 @@
   "model": {
     "model-path": "/model_data/huggingface/lm-kit/bge-m3-gguf/bge-m3-F16.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 8192,
     "embeddings": true,

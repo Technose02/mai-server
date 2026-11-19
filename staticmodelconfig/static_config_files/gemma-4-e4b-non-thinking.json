@@ -4,6 +4,12 @@
     "model-path": "/model_data/huggingface/unsloth/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-BF16.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/gemma-4-E4B-it-GGUF/mmproj-BF16.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 131072,
     "load-mode": "mlock",

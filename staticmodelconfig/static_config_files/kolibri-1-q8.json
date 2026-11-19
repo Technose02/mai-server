@@ -3,6 +3,12 @@
   "model": {
     "model-path": "/model_data/converted_for_llamacpp/Kolibri-1-Q8_0.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 262144,
     "load-mode": "mlock",

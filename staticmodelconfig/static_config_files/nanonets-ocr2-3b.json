@@ -4,6 +4,12 @@
     "model-path": "/model_data/huggingface/mradermacher/Nanonets-OCR2-3B-GGUF/Nanonets-OCR2-3B.f16.gguf",
     "mmproj-path": "/model_data/huggingface/mradermacher/Nanonets-OCR2-3B-GGUF/Nanonets-OCR2-3B.mmproj-f16.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 131072,
     "prio": 2,

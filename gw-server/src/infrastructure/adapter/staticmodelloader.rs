@@ -208,7 +208,7 @@ mod profiles_dir_tests {
             .map(|a| format!(r#", "aliases": ["{a}"]"#))
             .unwrap_or_default();
         let body = format!(
-            r#"{{ "profile": "{name}", "model": {{ "model-path": "{}" }}, "runtime": {{ "ctx-size": 8192 }}{aliases} }}"#,
+            r#"{{ "profile": "{name}", "backend": {{ "kind": "llama-cpp", "config": {{ "executable": "/usr/bin/true" }} }}, "model": {{ "model-path": "{}" }}, "runtime": {{ "ctx-size": 8192 }}{aliases} }}"#,
             model.display()
         );
         let path = dir.join(format!("{name}.json"));
@@ -239,7 +239,7 @@ mod profiles_dir_tests {
             .collect::<Vec<_>>()
             .join(",");
         let json = format!(
-            r#"{{ "profile": "{name}", "model": {{ "model-path": "/models/{dir_tag}.gguf" }}, "runtime": {{ "ctx-size": 8192 }}, "aliases": [{aliases}] }}"#
+            r#"{{ "profile": "{name}", "backend": {{ "kind": "llama-cpp", "config": {{ "executable": "/usr/bin/true" }} }}, "model": {{ "model-path": "/models/{dir_tag}.gguf" }}, "runtime": {{ "ctx-size": 8192 }}, "aliases": [{aliases}] }}"#
         );
         LoadedProfile {
             configuration: serde_json::from_str::<Profile>(&json).unwrap(),

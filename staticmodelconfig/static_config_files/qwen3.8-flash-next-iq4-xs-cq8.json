@@ -4,6 +4,12 @@
     "model-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 262144,
     "load-mode": "mlock",

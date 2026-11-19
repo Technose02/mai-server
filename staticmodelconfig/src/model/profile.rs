@@ -15,6 +15,7 @@ use super::modelconfiguration::ModelConfiguration;
 use crate::{Error, Result};
 use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tracing::{trace, warn};
 
@@ -231,6 +232,79 @@ impl ProfileAlias {
     }
 }
 
+/// The engine a profile is **bound to** (design §7, operator decision 2026-11-19).
+///
+/// Adjacently tagged on purpose: `kind` selects the variant, and the variant's own struct is the
+/// `config` object — so nothing engine-specific sits next to the discriminator, and a new engine is a
+/// new variant with its own concepts rather than a new field on a shared struct.
+///
+/// There is **no default**: a profile without a backend is invalid, and `kind` is never guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "config", rename_all = "kebab-case")]
+pub enum BackendConfig {
+    /// `llama.cpp`'s `llama-server`: a supervised process speaking OpenAI HTTP.
+    LlamaCpp(LlamaCppBackendConfig),
+}
+
+impl BackendConfig {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            BackendConfig::LlamaCpp(_) => "llama-cpp",
+        }
+    }
+
+    /// The binary this profile runs. Explicit by design: the path is what names the build (and
+    /// therefore the graphics backend); the gateway never knows the word "vulkan".
+    pub fn executable(&self) -> &Path {
+        match self {
+            BackendConfig::LlamaCpp(config) => &config.executable,
+        }
+    }
+
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        match self {
+            BackendConfig::LlamaCpp(config) => &config.env,
+        }
+    }
+
+    /// Replace the executable with its canonical path (called once, at load).
+    fn set_executable(&mut self, path: PathBuf) {
+        match self {
+            BackendConfig::LlamaCpp(config) => config.executable = path,
+        }
+    }
+}
+
+/// Is this a regular file the OS would execute? (`is_file()` alone would accept a non-executable
+/// drop-in and fail 90 GB later, at spawn time.)
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Everything llama.cpp-shaped about one profile. Two profiles of the same model may point at
+/// different builds — that is the point of pinning the binary per profile (design §6d).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct LlamaCppBackendConfig {
+    /// **Required.** Full path of `llama-server`, validated and canonicalized at load exactly like
+    /// `model-path`: what is expected on disk is information the operator reads.
+    pub executable: PathBuf,
+
+    /// Extra environment for this profile's child only (it inherits the gateway env, this overlays).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Profile {
@@ -243,6 +317,10 @@ pub struct Profile {
     pub aliases: Vec<ProfileAlias>,
 
     pub model: ModelIdentity,
+
+    /// The engine and its configuration. **Required** — a profile *is* a binding to a backend kind and
+    /// that kind's config; there is no default engine (design §7).
+    pub backend: BackendConfig,
 
     #[serde(default)]
     pub runtime: RuntimeParams,
@@ -381,6 +459,13 @@ impl From<ModelConfiguration> for Profile {
                 mmproj_path: legacy.mmproj_path,
                 model_draft: legacy.model_draft,
             },
+            // The legacy flat format predates the backend binding and therefore cannot name one. An
+            // empty path fails validation with a message that says what to add — a legacy file is
+            // readable but not servable, which is the honest outcome of "no default engine".
+            backend: BackendConfig::LlamaCpp(LlamaCppBackendConfig {
+                executable: PathBuf::new(),
+                env: BTreeMap::new(),
+            }),
             runtime: RuntimeParams {
                 ctx_size: Some(legacy.max_ctx_size),
                 slots: None,
@@ -521,6 +606,47 @@ pub fn load_profiles(dir: &Path) -> Result<(Vec<LoadedProfile>, Vec<PathBuf>)> {
             }
         };
 
+        // A1 (design §7): a profile *is* bound to a backend kind and that kind's configuration, so
+        // its executable is validated here, once, exactly like the model path: it must exist, be a
+        // file, be executable, and it is canonicalized so the process identity (and the KV header)
+        // hash one string for the same binary. No default, no build-directory guess.
+        let executable = configuration.backend.executable().to_path_buf();
+        if executable.as_os_str().is_empty() {
+            warn!(
+                "skipping {}: no backend executable - add \"backend\": {{\"kind\": \"llama-cpp\", \"config\": {{\"executable\": \"<path to llama-server>\"}}}} (legacy flat files cannot name one)",
+                path.display()
+            );
+            continue;
+        }
+        if !executable.is_file() {
+            warn!(
+                "skipping {}: backend executable '{}' is not a file",
+                path.display(),
+                executable.display()
+            );
+            continue;
+        }
+        if !is_executable_file(&executable) {
+            warn!(
+                "skipping {}: backend executable '{}' is not executable",
+                path.display(),
+                executable.display()
+            );
+            continue;
+        }
+        let executable = match std::fs::canonicalize(&executable) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                warn!(
+                    "skipping {}: cannot canonicalize backend executable '{}': {error}",
+                    path.display(),
+                    executable.display()
+                );
+                continue;
+            }
+        };
+        configuration.backend.set_executable(executable);
+
         let model_path = Path::new(&configuration.model.model_path);
         if !model_path.is_file() {
             warn!(
@@ -649,7 +775,7 @@ mod tests {
         std::fs::write(
             dir.join("canonical-link.json"),
             format!(
-                r#"{{ "profile": "canon-link", "model": {{ "model-path": "{}" }} }}"#,
+                r#"{{ "profile": "canon-link", "backend": {{ "kind": "llama-cpp", "config": {{ "executable": "/usr/bin/true" }} }}, "model": {{ "model-path": "{}" }} }}"#,
                 link.display()
             ),
         )
@@ -657,7 +783,7 @@ mod tests {
         std::fs::write(
             dir.join("canonical-dotted.json"),
             format!(
-                r#"{{ "profile": "canon-dotted", "model": {{ "model-path": "{}" }} }}"#,
+                r#"{{ "profile": "canon-dotted", "backend": {{ "kind": "llama-cpp", "config": {{ "executable": "/usr/bin/true" }} }}, "model": {{ "model-path": "{}" }} }}"#,
                 models.join("../canonical-models/m.gguf").display()
             ),
         )
@@ -725,7 +851,7 @@ mod tests {
             "nested.json",
             r#"{
                 "profile": "coder",
-                "model": { "model-path": "/nonexistent/m.gguf" },
+                "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } }, "model": { "model-path": "/nonexistent/m.gguf" },
                 "runtime": { "ctx-size": 131072, "cache-type-k": "q8_0", "slots": 2 },
                 "request-defaults": { "temperature": 1.0, "top_k": 20 }
             }"#,
@@ -763,7 +889,7 @@ mod tests {
             "pair-nested.json",
             r#"{
                 "profile": "pair",
-                "model": { "model-path": "/m.gguf", "mmproj-path": "/mm.gguf" },
+                "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } }, "model": { "model-path": "/m.gguf", "mmproj-path": "/mm.gguf" },
                 "runtime": { "ctx-size": 131072, "n-gpu-layers": 99, "load-mode": "mmap",
                              "cache-type-k": "q8_0" },
                 "request-defaults": { "temperature": 0.3, "top-k": 20,
@@ -792,7 +918,7 @@ mod tests {
             "override.json",
             r#"{
                 "profile": "no-projector",
-                "model": { "model-path": "/m.gguf" },
+                "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } }, "model": { "model-path": "/m.gguf" },
                 "capabilities": ["completion", "multimodal"],
                 "vocab-type": 3
             }"#,
@@ -812,6 +938,11 @@ mod tests {
                 mmproj_path: None,
                 model_draft: None,
             },
+            backend: BackendConfig::LlamaCpp(LlamaCppBackendConfig {
+                executable: PathBuf::from("/usr/bin/true"),
+                env: BTreeMap::new(),
+            }),
+
             runtime: RuntimeParams {
                 ctx_size: Some(ContextSize::T131072),
                 ..Default::default()
@@ -859,6 +990,11 @@ mod tests {
                 mmproj_path: None,
                 model_draft: None,
             },
+            backend: BackendConfig::LlamaCpp(LlamaCppBackendConfig {
+                executable: PathBuf::from("/usr/bin/true"),
+                env: BTreeMap::new(),
+            }),
+
             runtime: RuntimeParams {
                 ctx_size: Some(ContextSize::T262144),
                 ..Default::default()
@@ -887,7 +1023,7 @@ mod tests {
     fn two_name_agent() -> Profile {
         let json = r#"{
             "profile": "think",
-            "model": { "model-path": "/models/a.gguf" },
+            "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } }, "model": { "model-path": "/models/a.gguf" },
             "runtime": { "ctx-size": 262144, "load-mode": "mmap" },
             "request-defaults": { "temperature": 1.0, "top-p": 0.95, "presence-penalty": 0.0 },
             "aliases": [

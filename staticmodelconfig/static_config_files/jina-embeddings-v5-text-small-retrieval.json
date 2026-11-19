@@ -3,6 +3,12 @@
   "model": {
     "model-path": "/model_data/huggingface/jinaai/jina-embeddings-v5-text-small-retrieval-GGUF/v5-small-retrieval-F16.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 512,
     "embeddings": true,

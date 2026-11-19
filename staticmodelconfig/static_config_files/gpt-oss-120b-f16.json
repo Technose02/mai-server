@@ -3,6 +3,12 @@
   "model": {
     "model-path": "/model_data/huggingface/unsloth/gpt-oss-120b-GGUF/gpt-oss-120b-F16.gguf"
   },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan/bin/llama-server"
+    }
+  },
   "runtime": {
     "ctx-size": 32768,
     "load-mode": "mlock",
