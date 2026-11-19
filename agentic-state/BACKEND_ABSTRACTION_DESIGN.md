@@ -120,6 +120,52 @@ Do **not** write three full engines. Split:
 * **`EngineSpec` per engine**: `command(config)`, `environment(config)`, readiness probe, argv mapping,
   `capabilities`, optional `/slots` + `/props` hooks.
 
+## 6b. Roles: embeddings is the *same* engine with a different role
+
+gw-server runs **two engine instances**: one for completions (the slot-bearing one) and one for
+embeddings. They differ in role only — same trait, same implementation today (llama.cpp), and the
+difference is already a catalogue fact (`runtime.embeddings: true` on `bge-m3`, `jina-*`,
+`qwen3-embedding-*`).
+
+The role decides three things and nothing else:
+
+| | completions | embeddings |
+|---|---|---|
+target | `slot` + `alias` | `alias` only — **no slot distinction**, one process serves every profile |
+slot-cache capability | `SaveRestore` (step B) | **`None`** — today the controller is created with `slot_save_path: None` and that stays |
+argv | the agent's `runtime` | the same, plus `--embeddings` |
+
+One port, two targets (so the trait count stays 1 and the difference is in the type, not in a
+parallel hierarchy):
+
+```rust
+pub trait InferenceEngine: Send + Sync + 'static {
+    fn role(&self) -> EngineRole;                       // Completions | Embeddings
+    fn capabilities(&self) -> EngineCapabilities;       // slot_cache: None|SaveRestore|SaveOnly, job_idle, …
+    async fn start(&self, target: EngineTarget) -> Result<Serving, ActivationError>;
+    async fn stop(&self) -> Result<(), ActivationError>;
+    async fn current(&self) -> Option<EngineTarget>;
+}
+
+pub enum EngineTarget {
+    Completion { slot: u8, alias: String },
+    Embeddings { alias: String },
+}
+```
+
+**Pool arbitration stays gw-server's**, because it is about the pool and not about either engine:
+starting an LLM stops the embeddings instance first (D65, `stop_embeddings_for_llm`), the SD borrow
+stops both (D51/D78), and the memory guard sees what is actually running. Neither engine knows about
+the other.
+
+What this deliberately does **not** change: the embeddings port and its client (`LLAMACPP_EMBEDDINGS_PORT`,
+`openai_embeddings_service()`), the lazy start + eviction (D65), `--eager-embeddings`, and the fact that
+no KV cache is ever written for embeddings. A different embeddings engine would be a second `kind`
+behind the same port; nothing in gw-server would move.
+
+Known wart, unchanged by this plan: `get_default_embeddingmodel_alias()` returns the literal `"bge-m3"`.
+If we want symmetry with `DEFAULT_LLM` that is its own small change (see §9b-8).
+
 ## 7. Configuration shape
 
 `ModelConfig` becomes the enum (newtype variants wrapping a struct — the shape serde supports with
@@ -248,15 +294,21 @@ acceptance. A step is done when its acceptance holds and the gate set is green.
   the port is proven by the engine's own tests plus one gateway test with a fake engine that reports
   `capability: None` (persistence simply absent, nothing deleted that it owns).
 
-### B2 — `start(slot, alias)` / `stop()` replace the case table
+### B2 — `start(target)` / `stop()` replace the case table (both roles)
 
 * `gw-server/src/domain/service/defaultmodelsservice.rs`: `ensure_requested_languagemodel_is_served`
-  collapses to *is the engine running `(slot, alias)`? no → `stop()`, then `start(slot, alias)`*.
+  collapses to *is the engine running `(slot, alias)`? no → `stop()`, then
+  `start(EngineTarget::Completion { slot, alias })`*.
   Deleted from `KvSlotState`: `last_known_cfg`, `dirty`, `last_n_prompt_tokens`
   (`current_profile` becomes `engine.current_slot()`).
 * `/stop` and the graceful-shutdown hook both call `engine.stop()` (§9b-4 decides whether the gateway
   can still ask for a save).
-* Tests: "a switch is stop-then-start in that order"; "same `(slot, alias)` issues no call"; "a
+* **Embeddings**: `ensure_requested_embeddingmodel_is_served(alias, cancel)` becomes
+  `embeddings_engine.start(EngineTarget::Embeddings { alias })` — the slot is not in the type, so "no
+  slot distinction" cannot be forgotten. `stop_embeddings_for_llm` (D65) stays exactly where it is: in
+  gw-server, before an LLM start.
+* Tests: "an embeddings request starts by alias only and never touches a slot"; "an LLM start stops the
+  embeddings engine first (D65)"; "a switch is stop-then-start in that order"; "same `(slot, alias)` issues no call"; "a
   `capability: None` engine never touches the cache"; the D42/3.5 ordering tests are rewritten to the
   engine contract, not deleted.
 * **Live acceptance** (the step is not done without it): the §19c scenario — profile-only switch saves
@@ -264,6 +316,8 @@ acceptance. A step is done when its acceptance holds and the gate set is green.
 
 ### B3 — policy plumbing
 
+* The **embeddings instance is constructed with `slot_cache: None`** (today: `slot_save_path: None`), so
+  the policy never applies to it.
 * `CachePolicy { root, max_bytes, max_age_days, min_tokens }` handed to the engine at construction;
   the engine enforces it on start (unknown alias, age, cap) and reports `usage()`.
 * Tests: unknown alias deleted; aged file deleted; over-cap deletes the oldest; a file written for a
@@ -300,10 +354,6 @@ darkstar, …) is a separate decision with its own design (capabilities, argv ma
    or prove it early by modelling `stable-diffusion-cpp` as a second engine (bigger, because SD's
    lifetime is a *render*, not a slot).
 7. **`--kv-cache-profiles` default** stays 3 even though 10 entries exist (**recommended**).
-
-## 10. Superseded — see §9b
-
-1. Does `--kv-cache-profiles` grow to 10, or stay at 4 until someone asks? (slot accepts 0…=9 either way.)
-2. The global cap: keep 64 GiB / 6 days, or re-anchor it after the root moves under `$HOME`?
-3. Does the API route keep `/{profile}/api/v1/...`, or does the profile move into a header? (No reason
-   to change it now; recorded so it is a decision, not an accident.)
+8. **Embeddings default alias**: leave the hardcoded `"bge-m3"` in
+   `get_default_embeddingmodel_alias()` alone (**recommended** — it is a one-line wart, not a concept),
+   or give it `DEFAULT_EMBEDDINGS` + env like `DEFAULT_LLM`?
