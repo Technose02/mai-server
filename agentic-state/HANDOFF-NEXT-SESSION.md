@@ -82,13 +82,15 @@ the only backend a cold-box `mmap` agent could run on.
 * **Refusals** (D68): one attempt for structural refusals, retried for transient ones, reason in the body.
 * **`/model`** (P5.4): bare = `chat model · serving · profile · kv` readout, loads nothing; command-only
   `/model X` switches and answers with the state; `/model X <prompt>` forwards the rest.
-* **The API routes are `/{profile}/api/v1/…`** and the profile count is `--kv-cache-profiles N`, which
-  counts **table entries** with entry 0 = the chat profile (no URL, D43). The flag's default of 3 routes
-  only `slot-1`/`slot-2`; **every `run_*.sh` here passes 4** so `slot-3` routes too (the operator's pi
-  agent uses it). Routing is `enabled ∧ has_url_segment` — `Profile::has_url_segment` (renamed from
-  `is_routable` on 2026-11-16) only says a profile *has* a segment, which is why `slot-3` answering
-  `true` there and `404` on the wire are both correct. `slot-3` is still one KV identity on the single
-  slot (S=1, D71), not a third live context.
+* **The API routes are `/{slot}/api/v1/…`.** Vocabulary since 2026-11-19: a **profile** is a catalogue
+  entry (how one model is served), a **slot** is a KV identity (`p0…p9`, `/slot-N/…`). The slot count is
+  `--kv-cache-profiles N` — the *spelling* is pre-rename and step A0 removes the flag entirely (the table
+  becomes fixed at ten, all routable) — and it counts **table entries** with entry 0 = the chat slot
+  (no URL, D43). At the flag's default of 3 only `slot-1`/`slot-2` route; **every `run_*.sh` here passes
+  4** so `slot-3` routes too (the operator's pi agent uses it). Routing is `enabled ∧ has_url_segment` —
+  `Slot::has_url_segment` (renamed from `is_routable` on 2026-11-16) only says a slot *has* a segment,
+  which is why `slot-3` answering `true` there and `404` on the wire are both correct. `slot-3` is still
+  one KV identity on the single live slot (S=1, D71), not a third live context.
 * **Admin API**: gone (P5.5/D47). Read side `/model`, write side `/model <alias>`, list `GET /v1/models`.
 
 ### 2.4 Embeddings, SD, slots

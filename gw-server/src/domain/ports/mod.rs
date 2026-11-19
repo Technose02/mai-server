@@ -8,7 +8,7 @@
 //! double.
 
 use crate::application::model::StableDiffusionPromptDto;
-use crate::domain::profile::Profile;
+use crate::domain::slot::Slot;
 use async_trait::async_trait;
 use axum::{
     extract::Request,
@@ -64,13 +64,13 @@ pub trait ModelManagerServiceInPort: Send + Sync + 'static {
 pub trait ModelsServiceInPort: Send + Sync + 'static {
     async fn ensure_any_languagemodel_is_served(
         &self,
-        profile: Profile,
+        profile: Slot,
         default_model_alias: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError>;
     async fn ensure_requested_languagemodel_is_served(
         &self,
-        profile: Profile,
+        profile: Slot,
         requested_model_variant: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError>;
@@ -88,7 +88,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
     /// chat alias (D45) — an API request must not change what the chat converses with.
     async fn ensure_api_model_is_served(
         &self,
-        profile: Profile,
+        profile: Slot,
         alias: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError>;

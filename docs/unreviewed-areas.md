@@ -223,7 +223,7 @@ on the profile surface only. Fix (one route + one call, when it is wanted):
 `.route("/{profile}/chat/sw.js", get(profile_chat_service_worker))`.
 
 **b. Resumable streams are keyed by conversation id only — and there is no gateway-side
-registry.** The design (`docs/kv-cache-profiles.md` §4) assumed a gateway stream registry whose key
+registry.** The design (`docs/kv-cache-slots.md` §4) assumed a gateway stream registry whose key
 becomes `(profile, conversation_id)`. That registry does not exist: the profile routes forward the
 identity untouched and the key space belongs to llama.cpp's replay buffer
 (`tools/server/server-stream.cpp`, `g_stream_sessions.get(conv_id)`). Verified against the build we
@@ -279,7 +279,7 @@ answers `default`/`slot-1`/`slot-2` → 200, `slot-3` → 404, `nope` → 404, `
 `--kv-cache-profiles 4` turns `slot-3` into 200; `KV_CACHE_PROFILES=2` + `--kv-cache-profiles 4` →
 4 enabled (CLI wins, as the parse order in `main.rs` claims); `KV_CACHE_PROFILES=2` alone →
 `slot-2` 404. Production on 11434 was untouched throughout (200 before and after, both its
-`llama-server`s still resident). The startup lines themselves are in `docs/kv-cache-profiles.md` §11.
+`llama-server`s still resident). The startup lines themselves are in `docs/kv-cache-slots.md` §11.
 
 **d. Only `chat/completions` carries the profile into the pipeline.** `/api/v1/models`,
 `embeddings` and the `{*path}` fallback are profile-agnostic by design (stateless endpoints,
@@ -296,7 +296,7 @@ rather than measured, and what was assumed and then checked.
 **a. `statfs(2)`, not the `statvfs(2)` the design names.** glibc's `struct statvfs` has no `f_type`,
 and the mount type *is* the check, so the report reads `f_type`, `f_blocks`, `f_bavail` and
 `f_frsize` from `statfs(2)` — the same size numbers, plus the type. Deviation recorded in
-`docs/kv-cache-profiles.md` §11.
+`docs/kv-cache-slots.md` §11.
 
 **b. The filesystem-type table is only as good as the header it was copied from.** The magics are
 the `*_SUPER_MAGIC` values of the *installed* `/usr/include/linux/magic.h` (verified against every
@@ -417,7 +417,7 @@ construction is unit-tested in `inference-backends` (`slot_save_path_args`), and
 (`spawning llama-server with command: … --slot-save-path …`) is deferred to the operator. It will
 appear in the log of the next real LLM start of a gateway built from this tree.
 
-**b. The design's slot-endpoint shorthand is not the wire (D35).** `docs/kv-cache-profiles.md`
+**b. The design's slot-endpoint shorthand is not the wire (D35).** `docs/kv-cache-slots.md`
 §16 wrote `POST /slots?id_slot=0&action=save|restore` and §9 wrote that `GET /slots` "returns
 `n_past` per slot". Verified against the installed source (`/data0/inference/llama.cpp` @
 `184f65360`, `tools/server/server-context.cpp`): the route is `POST /slots/:id_slot` — `id_slot`
@@ -1047,7 +1047,7 @@ check; the checklist was U1-U9 in the P5 plan (now closed, `agentic-state/archiv
 **Closed later the same day**, with Node 24.22.2: U1-U9 ran (answers in §5 of the task file), the gate
 set ran green, and one item here was itself corrected — the redirect is `308` (axum's
 `Redirect::permanent`), not `301`, and it **landed** as `307`. **Decided as part of P5**
-(`docs/kv-cache-profiles.md` §21, `docs/PLAN.md` D43-D50); apart from that redirect, **no code
+(`docs/kv-cache-slots.md` §21, `docs/PLAN.md` D43-D50); apart from that redirect, **no code
 changed yet**. Verified since: `get_running_languagemodel_alias` really does have exactly one
 request-path caller (`openairouter.rs:514`).
 
@@ -1211,7 +1211,7 @@ detourer's context by design. At the shipped default (`min_tokens = 2048`) this 
 saved nothing; that is why the probe used `512` and a private store.
 
 **P5's premise is verified**: paying a model switch to keep a prefix is the right trade
-(`docs/kv-cache-profiles.md` §21.5), so P5.2's tracked-chat-model fallback does not silently cost a full
+(`docs/kv-cache-slots.md` §21.5), so P5.2's tracked-chat-model fallback does not silently cost a full
 re-prefill per tool turn. Risk R7 of the task file is closed.
 
 ### 28a. The C1b "prefix shrank" WARN fires on every restore-across-a-restart, and it is a false alarm
@@ -1351,7 +1351,7 @@ a *second* concurrent SD request against the same `sd_config` (the runner keys b
   surface is what the operator chose, not what an OpenAI client expects — `/default/…` and
   `/{profile}/chat…` go away and the bare host ignores the payload's `model`. The freeze now means
   "the UI keeps working and alias names keep resolving", not "every route behaves as an OpenAI
-  server would" — see `docs/PLAN.md` §3.1 and `docs/kv-cache-profiles.md` §21.)*
+  server would" — see `docs/PLAN.md` §3.1 and `docs/kv-cache-slots.md` §21.)*
 * `ensure_any` not overriding a starting backend.
 * No wall-clock timeout on model loading.
 

@@ -1,6 +1,6 @@
 # AGENTS.md — how to work in this repo
 
-Read this before touching anything. It exists because a profile twice OOM-killed the production
+Read this before touching anything. It exists because a slot twice OOM-killed the production
 `llama-server` from this tree, and because the work is done in small verifiable steps against a
 design doc, not ad hoc.
 
@@ -9,8 +9,8 @@ Authoritative documents, in reading order:
 | file | content |
 | --- | --- |
 | `agentic-state/PROGRESS.md` | task list, exact current step, resume recipe |
-| `docs/kv-cache-profiles.md` | KV-cache profile design (§4 routing, §5 profiles, §10-13 flags/policy, §17 phases) |
-| `docs/PLAN.md` | decision log D1-D35 (34 entries, no D34) + the OPEN lines, §3.1 API compatibility contract, measured results (§3's `/profile/…` paragraph is the pre-profile design — superseded by D23 and the status block's DROPPED line) |
+| `docs/kv-cache-slots.md` | KV-cache slot design (§4 routing, §5 slots, §10-13 flags/policy, §17 phases) |
+| `docs/PLAN.md` | decision log D1-D35 (34 entries, no D34) + the OPEN lines, §3.1 API compatibility contract, measured results (§3's `/slot/…` paragraph is the pre-slot design — superseded by D23 and the status block's DROPPED line) |
 | `docs/llamacpp-runtime-audit.md` | why the runtime looks the way it does (evidence) |
 | `docs/unreviewed-areas.md` | what is **not** verified |
 | `README.md` | operator-facing surface, flags, behaviour |
@@ -93,12 +93,12 @@ earlier. Standing rules (full analysis in §22):
 Optional hardening: `printf -- -900 > /proc/$!/oom_score_adj` in `run_*.sh`, so a process that
 overreaches kills itself instead of the model.
 
-**D. A live probe is a bounded dispatched job — never a background process the profile leaves running.**
+**D. A live probe is a bounded dispatched job — never a background process the slot leaves running.**
 Started inside one tool call, with its own `trap` that kills the gateway's process group and any
 `llama-server` serving the *probe* ports, and a `timeout` hard cap: **5 minutes maximum**, the tool call
 returns only after the job has printed `CLEAN` (no `gw-server`, no probe-port backend) and a post-call
 sweep has confirmed it. The reason is measured, not theoretical: on 2026-11-11 a probe gateway plus its
-12 GB backend were left running while the profile kept working, and the operator's own driving model
+12 GB backend were left running while the slot kept working, and the operator's own driving model
 starved to ~0.8 t/s. `free -g` says how much room there is; it says nothing about who is *using* it
 while you type. A fire drill of the teardown (gateway up, no request sent, group-killed) runs before
 any weights move. Working harness: `tmp/p5-0-job.sh` (untracked) — 133 s end to end, `timeout` never
@@ -133,13 +133,13 @@ fired.
 
 * Exactly one `llama-server` (`--parallel 1`, `id_slot 0`); a model switch is stop + start.
 * **The launchers pass `--kv-cache-profiles 4`** — the flag counts *table entries* and entry 0 is the
-  chat profile (no URL, D43), so its default of 3 routes only `slot-1`/`slot-2` and `/slot-3/…` is a
-  `404`. 4 enables and routes all three. `Profile::has_url_segment` (formerly `is_routable`) says only
-  that a profile *has* a segment; routing is the enabled subset (`from_url_segment_enabled`).
+  chat slot (no URL, D43), so its default of 3 routes only `slot-1`/`slot-2` and `/slot-3/…` is a
+  `404`. 4 enables and routes all three. `Slot::has_url_segment` (formerly `is_routable`) says only
+  that a slot *has* a segment; routing is the enabled subset (`from_url_segment_enabled`).
 * **Stable diffusion borrows the pool — P6.1/P6.2 landed 2026-11-14 (D51).** `/api/sd/{config}` (the only
   SD route, root-only) spawns `sd-cli` per request, which needs the whole pool, so the route **borrows**
   it: one `ModelsServiceInPort::borrow_pool_for_render` takes the D40 activation lock **as an owned guard
-  moved into the response body**, saves the running profile's KV, stops **both** backends and clears the
+  moved into the response body**, saves the running slot's KV, stops **both** backends and clears the
   KV claims. The restore is deliberately **lazy** — the next chat request reloads and restores through the
   §9 case table, because `process_prompt` returns while the job is still streaming (§29b). **Only one
   render at a time** and no LLM may load during one (a chat request waits on the same lock — §29d). Do
@@ -165,11 +165,11 @@ fired.
   backend hold device memory; (b) a >½-RAM model costs the desktop its GPU. Fixed by: default chat
   model = the 18 GiB 27B (`qwen3.8-27b-thinking-ud-q4-k-xl-cq8`), guard reserve 8 -> **24 GiB**
   (desktop + bge-m3), `bge-m3` declares `memory-gib: 3`, and the footprints restated to include
-  KV/compute/projector (Q4_K_XL 88, lowram 30, 27B 22). The 104 GiB profiles are now *cold-box only by
+  KV/compute/projector (Q4_K_XL 88, lowram 30, 27B 22). The 104 GiB slots are now *cold-box only by
   construction*: they refuse to spawn below 112 GiB free (verified: 503 at 58 GiB free).
   **Those numbers are history, not the current catalogue** (D57 lowered the reserve back to 8 and
   `run_rocm.sh` passes 6; D66/D67 re-derived every declaration as the `MemAvailable` a start
-  *consumes*; the same profiles now read `bge-m3` 5, lowram 34, 27B 30, the 104 GiB `mlock` 108 at ctx
+  *consumes*; the same slots now read `bge-m3` 5, lowram 34, 27B 30, the 104 GiB `mlock` 108 at ctx
   65536 / 111 at 262144). Read `staticmodelconfig/static_config_files/*.json` for what is shipped and
   `docs/PLAN.md` D66/D67 for why.
 * **Decisions of 2026-11-16 (D70-D72, do not re-open without asking):** the SD borrow shipped as **B1**
@@ -177,17 +177,17 @@ fired.
   leaves `sd-cli` rendering, so **D78 took the pre-written B3 escape hatch** (the guard now lives until
   the child exits, `SD_POOL_BORROW_TASK.md` §6b) — do not put the borrow back into the response body;
   `slots.count` stays **S=1** (`--parallel` is not a switch, S>1 is a feature with its own step
-  sequence); a stream-key registry, if built, is keyed by **profile**, never by slot or
+  sequence); a stream-key registry, if built, is keyed by **slot**, never by slot or
   `X-Conversation-Id`. Plus: the whole catalogue's page cache is dropped before a cold-box start
-  (D69) and `gw-server/http` is unmaintained territory the profile may rewrite (Q2 answered).
+  (D69) and `gw-server/http` is unmaintained territory the slot may rewrite (Q2 answered).
 * **Backend policy on this box: Vulkan for LLM serving; ROCm is not a candidate (D52, 2026-11-13).**
   Decode is the metric that matters at scale and Vulkan wins it consistently on every model measured
   (104 GiB MoE: 22.1 vs 16.9 t/s; and `MODE=gpu` on ROCm does not even complete the load — it spins in
   context init at any ctx, KB `LLAMA_STRIX_HALO_KB.md` §7.1). ROCm retains exactly one working fast
   path (`-lm none`, "pinned": 16.9 t/s but 111 GiB resident and the best prefill, 389 t/s); keep it in
   mind for prefill-heavy work, not for serving. `--rocm` stays in the binary (stable diffusion uses
-  `sd-cli` too), but no profile config should assume it.
-* **`mlock` is the default for GPU-offloaded profiles — `mmap` is the fragile path on Vulkan.**
+  `sd-cli` too), but no slot config should assume it.
+* **`mlock` is the default for GPU-offloaded slots — `mmap` is the fragile path on Vulkan.**
   Corrected 2026-11-13 after two freezes: `--load-mode mmap` places the weights in **`CPU_Mapped`**
   buffers, i.e. the model's *file pages registered with the GPU as userptr*; under desktop memory
   pressure the driver cannot keep those ranges validated (`amdgpu_vm_validate() failed`, `Not enough
@@ -195,17 +195,17 @@ fired.
   `--load-mode mlock` places the same weights in a **`Vulkan0` device buffer** (measured: 15718 MiB for
   the 27B) and is stable on the same box with the desktop running (0 such kernel lines, 16.64 t/s).
   Speed is identical (16.14 vs 16.05 t/s), so the only cost is pinned RAM. Rule:
-  `mlock` for profiles whose shard set fits pinned (≤ ~60 GiB) · `mmap` only above that (they cannot be
-  pinned and are cold-box-only anyway) and for `cpu-moe` profiles (the CPU must read the file pages).
+  `mlock` for slots whose shard set fits pinned (≤ ~60 GiB) · `mmap` only above that (they cannot be
+  pinned and are cold-box-only anyway) and for `cpu-moe` slots (the CPU must read the file pages).
   Beware the trap that caused this: **a split GGUF's shard 1 is ~10 MB** — size a model by its whole
   shard set, never by the file the config points at.
-* **A per-profile file states only what differs.** The knobs that were constant across every shipped
+* **A per-slot file states only what differs.** The knobs that were constant across every shipped
   config are serde defaults in `RuntimeParams` (`jinja`=true, `flash-attn`=on, `n-gpu-layers`=99,
   `batch-size`=2048, `ubatch-size`=512, `cache-reuse`=256) — see P1.5 in `docs/PLAN.md`. Do not paste
   them back into files; a file that sets one explicitly still wins, which is how a genuine exception
   (e.g. a 512/128 prefill experiment, P3.2) stays visible instead of drowning in boilerplate.
 * The ctx suffix in the alias **is** the transport for the context size (`…-max` = 262144),
-  bounded by the profile's `ctx-size` (D19). Keep it.
+  bounded by the slot's `ctx-size` (D19). Keep it.
 * Sampling / `chat_template_kwargs` / `reasoning_effort` are per-request payload defaults, never
   process identity. `reasoning` / `reasoning_budget` stay process flags (llama.cpp has no other way).
 * `LlamaCppConfigArgs::eq` **is** `group_key()` equality, and every input of `config_key_of` (model
@@ -221,7 +221,7 @@ fired.
 * Orphaned children re-parent to `systemd --user`, **not** pid 1; they are reaped at startup by
   binary + port, and a busy port is reported explicitly.
 * The chat UI is llama.cpp's own bundle proxied under `/chat`, document-relative — a
-  `/{profile}/chat/` prefix needs no UI change.
+  `/{slot}/chat/` prefix needs no UI change.
 * A slot save is **not atomic upstream and writes its destination in place**: `llama_context::state_seq_save_file`
   opens the final `<slot-save-path>/<name>` with `"wb"` (truncate) and the server then appends two
   more passes (`save_slot_checkpoints`, `save_slot_draft`, both `ios::app`) — verified in
@@ -236,7 +236,7 @@ fired.
   process. A second gateway that points at the same directory starts anyway and runs **without**
   persistence (D30) — that is what makes a probe instance safe; the hazard is only ever the backend
   *ports*. The default location is `<dir of the executable>/persisted_kv_caches`, i.e. per checkout
-  and per profile (`target/debug` vs `target/release`).
+  and per checkout (`target/debug` vs `target/release`).
 * Flags are a hand-rolled `args.next()` loop in `gw-server/src/main.rs` (no clap). Defaults come
   from `Default::default()` impls that read env and log the fallback; CLI wins over env.
 * Production runs from a **different checkout** (`/data0/dev/rust/mai-server`). Nothing here
@@ -274,7 +274,7 @@ For a live check, spare ports only (§1 rule A): `--no-https --port 18443` with
 `LLAMACPP_LLM_PORT=11450 LLAMACPP_EMBEDDINGS_PORT=11451`. Then `curl -s --compressed -o /dev/null -w
 '%{http_code}' http://127.0.0.1:18443/chat/` → **200**; without `--compressed` the same URL answers
 **415** (pre-existing header quirk, not a failure). A completion goes to **`/api/v1/chat/completions`**
-(the chat route) or `/{profile}/api/v1/…` — the root `/v1/chat/completions` is a deliberate `404`
+(the chat route) or `/{slot}/api/v1/…` — the root `/v1/chat/completions` is a deliberate `404`
 (D46), and on the chat route a payload `model` is ignored (D44).
 
 Commit only after those are green, and report what was verified. A step that needs a **second live
@@ -288,12 +288,12 @@ unless the step is about loading a model on purpose.
   serving/memory layer instead of a planned phase: **D56-D67** in `docs/PLAN.md` §2 — the memory guard
   (`MemAvailable` only; `memory-gib` is the MemAvailable a start *consumes*), the load-mode policy
   (`mlock` wherever it fits, `cpu-moe` for the 104 GiB 262144 window, `mmap`+GPU-experts refused),
-  **ROCm as the desktop backend** (`./run_rocm.sh`; Vulkan keeps the full-GPU profile), lazy+evicted
-  embeddings (D65), the page-cache preflight (D58), and a re-derivation of all 98 profile configs from their
+  **ROCm as the desktop backend** (`./run_rocm.sh`; Vulkan keeps the full-GPU slot), lazy+evicted
+  embeddings (D65), the page-cache preflight (D58), and a re-derivation of all 98 slot configs from their
   GGUF headers (D66: 96 `mlock`, 2 `cpu-moe`, no `mmap`+GPU-experts left). **The working guide for whoever
   continues is `agentic-state/HANDOFF-NEXT-SESSION.md`** — read it before this file's §5 history.
   **P5.4 landed 2026-11-14** (D50: bare `/model` answers locally with
-  `chat model · serving · profile · kv` and loads nothing; a command-only `/model X` switches and then
+  `chat model · serving · slot · kv` and loads nothing; a command-only `/model X` switches and then
   answers with the state instead of paying a generation for an empty prompt), after a review pass that
   re-verified D56-D67 and fixed five defects (`docs/unreviewed-areas.md` §32). **D68 landed too** (a
   refusal is attempted once and its reason reaches the client as a `503` body, §34), and so did
@@ -301,14 +301,14 @@ unless the step is about loading a model on purpose.
   restore; measured live, `docs/unreviewed-areas.md` §35). The 2026-11-16 session then closed: **D68**
   (a refusal is attempted once and its reason reaches the client, §34), **D69** (the whole catalogue's
   page cache is dropped before a cold-box start, §36), **D73** (the catalogue folds 99 files to 51
-  aliases, §38), **D74** (12 gemma profiles lost a `model-draft` that aborted the backend) and **P5.5**
+  aliases, §38), **D74** (12 gemma slots lost a `model-draft` that aborted the backend) and **P5.5**
   (the admin API is deleted, §3.1), and it recorded the operator's decisions **D70-D72**: the borrow
   shipped as **B1** with the **B3 escape hatch** written down (`SD_POOL_BORROW_TASK.md` §6b),
-  `slots.count` stays **S=1**, and a stream-key registry, if built, is keyed by **profile**.
+  `slots.count` stays **S=1**, and a stream-key registry, if built, is keyed by **slot**.
   **D75 closed the alias-reload question** (aliases of one group share the process; the answer's `model`
   is rewritten for non-streaming bodies, §39). The 2026-11-17/18 session then closed **P5.6/D76** (the
   tracked chat model persists in `<kv-dir>/chat_model.json`), **P3.3's cold-box arm** (`ngram-simple`
-  +62 % on structured text, shipped as **D77** on the mlock 104 GiB profile only), **R5** (the kolibri blob
+  +62 % on structured text, shipped as **D77** on the mlock 104 GiB slot only), **R5** (the kolibri blob
   is the KV to the byte; checkpoints cost a fixed 80.17 MiB) and **§29e → D78 (B3)** — a dropped SD body
   used to leave `sd-cli` rendering while a chat load killed it; the borrow now lives until the child
   exits, verified live with zero overlap samples. **What is actually next:** the remaining §29e item (a
@@ -320,17 +320,17 @@ unless the step is about loading a model on purpose.
   changed the plan (`unreviewed-areas.md` §27c/§27d, `PLAN.md` D49).
 
 * The persistence trigger is wired in the code (3.2a-d) and **verified live 2026-10-31**
-  (3.2e closeout: the manual swift15 scenario ran on the spare backend ports — profile-only
+  (3.2e closeout: the manual swift15 scenario ran on the spare backend ports — slot-only
   switch saved `p0__<key>.slot` with no restart, the switch back saved `p2__<key>.slot` and
   restored `p0__<key>.slot`, prompt-eval skipped the restored prefix; outcome in
   `unreviewed-areas.md` §19c). Phase 2
   built the plumbing (flags/env, directory + `flock` + filesystem report, the §12 sweep,
   `--slot-save-path` in the LLM spawn with reaping above the sweep (D33), the slot client on
   the verified wire (D35)) and **3.1 added the identity state**
-  (`current_profile`, `last_known_cfg`, per-`(profile, config key)` dirty flags) — reviewed, no
+  (`current_profile`, `last_known_cfg`, per-`(slot, config key)` dirty flags) — reviewed, no
   defect. 3.2a-d landed: the canonical model path (D41), the activation lock (D40),
   `save_kv`/`restore_kv` and the §9 case table wired into
-  `ensure_requested_languagemodel_is_served` — a profile-only switch does a save + restore with
+  `ensure_requested_languagemodel_is_served` — a slot-only switch does a save + restore with
   **no restart**, a model switch saves the running configuration *before* the stop and
   restores after the wait. Phase 3 is closed (3.3 manifest protocol, 3.4 budget eviction
   live-verified, 3.5 the `/stop` pre-stop save + D42 pin, all 2026-11). **3.2 is deep-reviewed
@@ -354,7 +354,7 @@ unless the step is about loading a model on purpose.
   `save_current_before_stop()` → both backends stopped → the server drains in-flight
   requests; `kill -9` documented, not fixed). **Phase 4 is complete** (4.2, the
 docs/README/unreviewed-areas final pass, 2026-11-05).
-  Two decisions were taken inside phase 2 and are closed: a **defined but disabled profile is a 404
+  Two decisions were taken inside phase 2 and are closed: a **defined but disabled slot is a 404
   at route time** (D28 — one gate for URL surface and persistence set), and an **unusable cache
   directory disables persistence for that run instead of stopping the gateway** (D30).
 * Resumable-stream isolation is **open, not to be fixed casually**: there is no gateway-side stream

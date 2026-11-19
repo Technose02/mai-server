@@ -21,7 +21,7 @@
 //! Rust versions, so a compiler upgrade would orphan every cache on disk. FNV-1a/64 is a fixed
 //! algorithm over fixed bytes — this function will return the same value forever, or it is a bug.
 
-use crate::domain::profile::Profile;
+use crate::domain::slot::Slot;
 use inference_backends::LlamaCppConfigArgs;
 use serde::{Deserialize, Serialize};
 
@@ -97,7 +97,7 @@ impl KvCacheManifest {
     /// use (§13).
     pub fn for_save(
         llama_build: &str,
-        profile: Profile,
+        profile: Slot,
         cfg: &LlamaCppConfigArgs,
         model_bytes: u64,
         model_mtime_ns: u64,
@@ -204,7 +204,7 @@ pub fn config_key_of(args: &LlamaCppConfigArgs) -> String {
 }
 
 /// The name a blob gets on disk: `<file_stem>__<config_key>.slot` (§7). `file_stem` must come
-/// from `Profile::file_stem` — a constant, never from request data.
+/// from `Slot::file_stem` — a constant, never from request data.
 pub fn slot_file_name(file_stem: &str, config_key: &str) -> String {
     format!("{file_stem}__{config_key}{KV_CACHE_SLOT_EXTENSION}")
 }
@@ -581,7 +581,7 @@ mod kvcache_tests {
         );
         let manifest = KvCacheManifest::for_save(
             "b11829-184f65360",
-            Profile::from_url_segment("slot-1").unwrap(),
+            Slot::from_url_segment("slot-1").unwrap(),
             &cfg,
             1234,
             5678,

@@ -184,7 +184,7 @@ struct MockModelsService {
 impl ModelsServiceInPort for MockModelsService {
     async fn ensure_any_languagemodel_is_served(
         &self,
-        profile: gw_server::domain::profile::Profile,
+        profile: gw_server::domain::slot::Slot,
         default_model_alias: &str,
         _cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError> {
@@ -200,7 +200,7 @@ impl ModelsServiceInPort for MockModelsService {
     }
     async fn ensure_requested_languagemodel_is_served(
         &self,
-        profile: gw_server::domain::profile::Profile,
+        profile: gw_server::domain::slot::Slot,
         requested_model_variant: &str,
         _cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError> {
@@ -222,7 +222,7 @@ impl ModelsServiceInPort for MockModelsService {
         let tracked = self.current_chat_model().await;
         let alias = command_alias.unwrap_or(tracked);
         self.ensure_requested_languagemodel_is_served(
-            gw_server::domain::profile::Profile::default_profile(),
+            gw_server::domain::slot::Slot::default_slot(),
             &alias,
             cancel,
         )
@@ -233,7 +233,7 @@ impl ModelsServiceInPort for MockModelsService {
 
     async fn ensure_api_model_is_served(
         &self,
-        profile: gw_server::domain::profile::Profile,
+        profile: gw_server::domain::slot::Slot,
         alias: &str,
         cancel: &std::sync::Arc<dyn gw_server::domain::ports::RequestCancel>,
     ) -> Result<(), ActivationError> {
@@ -1005,7 +1005,7 @@ async fn unknown_profile_is_a_404_and_touches_nothing() {
 
     // unknown names, case variants, file stems and traversal attempts: all 404. `default` joins the
     // list at D43 - the chat profile is not a segment, so `/default/…` is the same bare 404 (and
-    // `Profile::from_url_segment("default")` still resolves it: `profile.rs` pins that half).
+    // `Slot::from_url_segment("default")` still resolves it: `profile.rs` pins that half).
     for segment in ["nope", "slot-9", "p1", "DEFAULT", "..%2Fdefault", "default"] {
         for suffix in ["/chat", "/chat/", "/chat/v1/models", "/api/v1/models"] {
             let uri = format!("/{segment}{suffix}");
@@ -2041,7 +2041,7 @@ async fn a_bare_model_command_answers_locally_and_loads_nothing() {
         .to_owned();
     assert_eq!(
         content,
-        "chat model: mock-default-llm · serving: mock-running-llm · profile: default · kv: on"
+        "chat model: mock-default-llm · serving: mock-running-llm · slot: default · kv: on"
     );
     // no generation: nothing reached the backend, and no model was "ensured"
     assert!(

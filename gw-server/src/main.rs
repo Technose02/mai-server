@@ -22,11 +22,11 @@ use gw_server::{
             ModelLoaderOutPort, ModelManagerServiceInPort, ModelsServiceInPort, NeverCancelled,
             OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
         },
-        profile::Profile,
         service::{
             DefaultModelsService, DefaultStableDiffusionService,
             InferenceBackendModelManagerService, OpenAiClientRequestForwardService,
         },
+        slot::Slot,
     },
     infrastructure::adapter::{
         LlamaCppControllerAdapter, LocalLlamaCppClientAdapter, StableDiffusionConfigRunnerAdapter,
@@ -98,7 +98,7 @@ impl Default for LlamaCppBackendConfig {
     }
 }
 
-/// KV-cache persistence policy (`docs/kv-cache-profiles.md` §10).
+/// KV-cache persistence policy (`docs/kv-cache-slots.md` §10).
 ///
 /// **Phase 2.1 parsed and reported it; 2.2 gave it a directory; 2.3 gave it the startup sweep;**
 /// **2.4 hands the directory to the spawned LLM backend (`--slot-save-path`).** With a location
@@ -106,8 +106,8 @@ impl Default for LlamaCppBackendConfig {
 /// filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
 /// before anything is spawned. The fields act: `max_age_days` bounds the sweep (2.3),
 /// `min_tokens` gates the save (3.2c), `max_gb` is the post-save eviction budget (3.4), and
-/// `profiles` gates the `/{profile}/…` routes: a defined but disabled profile is a `404`, so
-/// the url surface and the set of profiles persistence may write are the same set
+/// `slots` gates the `/{slot}/…` routes: a defined but disabled slot is a `404`, so
+/// the url surface and the set of slots persistence may write are the same set
 /// (unreviewed-areas §16c).
 #[derive(Clone, Debug)]
 pub struct KvCacheConfig {
@@ -124,7 +124,7 @@ pub struct KvCacheConfig {
     /// contexts shorter than this are never persisted
     pub min_tokens: usize,
     /// how many entries of the profile table are enabled (the first N, at least the default)
-    pub profiles: usize,
+    pub slots: usize,
 }
 
 pub const KV_CACHE_PERSISTENCE_LOCATION_ENV: &str = "KV_CACHE_PERSISTENCE_LOCATION";
@@ -250,9 +250,9 @@ impl Default for KvCacheConfig {
             max_gb: env_kv_number(KV_CACHE_MAX_GB_ENV, KV_CACHE_MAX_GB_DEFAULT),
             max_age_days: env_kv_number(KV_CACHE_MAX_AGE_DAYS_ENV, KV_CACHE_MAX_AGE_DAYS_DEFAULT),
             min_tokens: env_kv_number(KV_CACHE_MIN_TOKENS_ENV, KV_CACHE_MIN_TOKENS_DEFAULT),
-            profiles: env_kv_number(
+            slots: env_kv_number(
                 KV_CACHE_PROFILES_ENV,
-                gw_server::domain::profile::DEFAULT_ENABLED_PROFILES,
+                gw_server::domain::slot::DEFAULT_ENABLED_SLOTS,
             ),
         }
     }
@@ -266,7 +266,7 @@ impl Default for KvCacheConfig {
 /// builds them): the location in this line is the **store's verdict** about that path — the
 /// canonical directory it owns, the path it was refused, or `disabled`.
 fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) -> String {
-    let enabled: Vec<Profile> = Profile::enabled(kv_cache.profiles).collect();
+    let enabled: Vec<Slot> = Slot::enabled(kv_cache.slots).collect();
     // entry 0 is the chat profile and has no url (D43): the line says which segments a request can
     // actually put in a path, and keeps the flag's own number as what it is - table entries.
     let routed: Vec<&str> = enabled
@@ -296,17 +296,17 @@ fn kv_cache_policy_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus)
         None => format!("{} GiB", kv_cache.max_gb),
     };
     let mut summary = format!(
-        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, profiles={} table entries, routed: {}",
+        "kv-cache policy: location={location}, budget={budget}, max-age={} days (from last use), min-tokens={}, slots={} table entries, routed: {}",
         kv_cache.max_age_days,
         kv_cache.min_tokens,
         enabled.len(),
         routed
     );
-    if enabled.len() != kv_cache.profiles {
+    if enabled.len() != kv_cache.slots {
         summary.push_str(&format!(
             " (--kv-cache-profiles={} is outside the defined set 1..{} - clamped)",
-            kv_cache.profiles,
-            Profile::all().len()
+            kv_cache.slots,
+            Slot::all().len()
         ));
     }
     summary
@@ -679,8 +679,8 @@ impl ApplicationConfig for MyAppState {
         self.stable_diffusion_service.clone()
     }
 
-    fn kv_cache_profile_count(&self) -> usize {
-        self.kv_cache.profiles
+    fn slot_count(&self) -> usize {
+        self.kv_cache.slots
     }
 }
 
@@ -913,7 +913,7 @@ async fn create_app(
     // D47 (P5.5, 2026-11-16): the admin API is **gone**, not disabled. `PUT /admin/llamacpp/llm`
     // accepted a full run config and started a backend with arbitrary argv, bypassing the profile
     // policy, the D40 activation lock, the §9 case table and the tracked chat alias — the one way to
-    // make `current_profile` lie. Its read side lives at `POST /api/v1/chat/completions` with
+    // make `current_slot` lie. Its read side lives at `POST /api/v1/chat/completions` with
     // `/model` (bare = state readout, P5.4) and its write side at `/model <alias>`. Deleting the
     // routes means an old client gets the router's own `404` (D46), which is the intended answer.
 
@@ -1140,11 +1140,13 @@ async fn main() {
                 kv_cache.min_tokens = cli_number::<usize>("--kv-cache-min-tokens", &value);
             }
 
+            // Spelling kept from before the 2026-11-19 rename: the concept is a *slot* now, and
+            // step A0 removes this flag entirely once the table is fixed at ten.
             if a == "--kv-cache-profiles" {
                 let value = args
                     .next()
                     .expect("no value for \"--kv-cache-profiles\" provided");
-                kv_cache.profiles = cli_number::<usize>("--kv-cache-profiles", &value);
+                kv_cache.slots = cli_number::<usize>("--kv-cache-profiles", &value);
             }
 
             if a == "--no-chatui-model-ensure" {
@@ -1443,13 +1445,13 @@ mod kv_flag_tests {
         }
     }
 
-    fn policy(location: Option<PathBuf>, profiles: usize) -> KvCacheConfig {
+    fn policy(location: Option<PathBuf>, slots: usize) -> KvCacheConfig {
         KvCacheConfig {
             persistence_location: location,
             max_gb: 64,
             max_age_days: 6,
             min_tokens: 2048,
-            profiles,
+            slots,
         }
     }
 
@@ -1489,7 +1491,7 @@ mod kv_flag_tests {
         assert!(budget.contains(" GiB available, "), "{budget}");
         assert!(budget.contains(" GiB reserve)"), "{budget}");
         assert!(
-            budget.contains(", max-age=6 days (from last use), min-tokens=2048, profiles=3 table entries, routed: slot-1, slot-2"),
+            budget.contains(", max-age=6 days (from last use), min-tokens=2048, slots=3 table entries, routed: slot-1, slot-2"),
             "{budget}"
         );
         drop(store);
@@ -1526,7 +1528,7 @@ mod kv_flag_tests {
         let line = kv_cache_policy_summary(&policy(None, 1), &KvCacheStoreStatus::NotConfigured);
         assert_eq!(
             line,
-            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, profiles=1 table entries, routed: none"
+            "kv-cache policy: location=disabled, budget=64 GiB, max-age=6 days (from last use), min-tokens=2048, slots=1 table entries, routed: none"
         );
     }
 
@@ -1534,8 +1536,8 @@ mod kv_flag_tests {
     fn the_startup_line_names_a_clamped_profile_count() {
         let store = KvCacheStoreStatus::NotConfigured;
         let line = kv_cache_policy_summary(&policy(None, 99), &store);
-        assert!(line.contains("profiles=4 table entries"), "{line}");
-        // entry 0 is the chat profile: the line names the routable segments and never lists it (D43)
+        assert!(line.contains("slots=4 table entries"), "{line}");
+        // slot 0 is the chat slot: the line names the routable segments and never lists it (D43)
         assert!(line.contains("routed: slot-1, slot-2, slot-3"), "{line}");
         assert!(!line.contains("routed: default"), "{line}");
         assert!(
@@ -1587,7 +1589,7 @@ mod shutdown_hook_tests {
         ActivationError, ModelManagerServiceInPort, ModelsServiceInPort,
         OpenAiRequestForwardPServiceInPort, RequestCancel, StableDiffusionServiceInPort,
     };
-    use gw_server::domain::profile::Profile;
+    use gw_server::domain::slot::Slot;
     use gw_server::model::ApplicationConfig;
     use inference_backends::{LlamaCppProcessState, LlamaCppRequestDefaults, LlamaCppRunConfig};
     use staticmodelconfig::ModelList;
@@ -1619,7 +1621,7 @@ mod shutdown_hook_tests {
     impl ModelsServiceInPort for RecordingModelsService {
         async fn ensure_any_languagemodel_is_served(
             &self,
-            _profile: Profile,
+            _profile: Slot,
             _default_model_alias: &str,
             _cancel: &Arc<dyn RequestCancel>,
         ) -> Result<(), ActivationError> {
@@ -1627,7 +1629,7 @@ mod shutdown_hook_tests {
         }
         async fn ensure_requested_languagemodel_is_served(
             &self,
-            _profile: Profile,
+            _profile: Slot,
             _requested_model_variant: &str,
             _cancel: &Arc<dyn RequestCancel>,
         ) -> Result<(), ActivationError> {
@@ -1645,7 +1647,7 @@ mod shutdown_hook_tests {
 
         async fn ensure_api_model_is_served(
             &self,
-            _profile: Profile,
+            _profile: Slot,
             _alias: &str,
             _cancel: &Arc<dyn RequestCancel>,
         ) -> Result<(), ActivationError> {

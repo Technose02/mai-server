@@ -3,7 +3,7 @@ use crate::domain::ports::{
     ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort,
     PoolBorrow, RequestCancel,
 };
-use crate::domain::profile::Profile;
+use crate::domain::slot::Slot;
 use crate::infrastructure::adapter::{KvSlotClient, SlotInfo};
 use async_trait::async_trait;
 use inference_backends::{
@@ -22,7 +22,7 @@ use tracing::{error, info, trace, warn};
 /// process state. **3.2d acts on it**: the §9 case table in
 /// `ensure_requested_languagemodel_is_served` reads these to save/restore:
 ///
-/// * `current_profile` — the profile whose context the running slot holds (`None` until the
+/// * `current_slot` — the profile whose context the running slot holds (`None` until the
 ///   first served request records one).
 /// * `last_known_cfg` — the configuration of a backend the process state no longer carries:
 ///   set when a model switch is about to stop the running backend, cleared once a requested
@@ -35,10 +35,10 @@ use tracing::{error, info, trace, warn};
 ///   a divergence (`seq_rm`) or an eviction discarded the prefix since the last request.
 #[derive(Debug, Default)]
 pub struct KvSlotState {
-    pub current_profile: Option<Profile>,
+    pub current_slot: Option<Slot>,
     pub last_known_cfg: Option<Arc<LlamaCppConfigArgs>>,
-    pub dirty: HashMap<(Profile, String), bool>,
-    pub last_n_prompt_tokens: HashMap<(Profile, String), u64>,
+    pub dirty: HashMap<(Slot, String), bool>,
+    pub last_n_prompt_tokens: HashMap<(Slot, String), u64>,
     /// The alias the **chat route** converses with (D44). `None` until the first chat request,
     /// which resolves to `DEFAULT_LLM`. Only the chat route writes it; API routes read it as
     /// their model-less fallback and never touch it (D45) — that is why the running process no
@@ -49,8 +49,8 @@ pub struct KvSlotState {
 impl KvSlotState {
     /// The profile whose context the running slot holds, from the moment its configuration is
     /// served.
-    fn set_current_profile(&mut self, profile: Profile) {
-        self.current_profile = Some(profile);
+    fn set_current_slot(&mut self, profile: Slot) {
+        self.current_slot = Some(profile);
     }
 
     /// Record the alias the chat route served (`None` never happens: the route resolves a value
@@ -80,7 +80,7 @@ impl KvSlotState {
 
     /// A chat request was forwarded to the slot under this profile and configuration key
     /// (§13). Idempotent — repeating requests keep the flag set until a save clears it (3.2).
-    fn mark_dirty(&mut self, profile: Profile, config_key: &str) {
+    fn mark_dirty(&mut self, profile: Slot, config_key: &str) {
         self.dirty.insert((profile, config_key.to_owned()), true);
     }
 
@@ -89,7 +89,7 @@ impl KvSlotState {
     /// slot holds, so a later request reloads and restores the blob from disk instead of re-saving a
     /// stale claim (D51 item 5, “clear the claims on the stop”).
     fn clear_claims(&mut self) {
-        self.current_profile = None;
+        self.current_slot = None;
         self.last_known_cfg = None;
     }
 }
@@ -478,7 +478,7 @@ impl DefaultModelsService {
     /// `n_bytes` before the manifest is written. On success the dirty flag is cleared; on
     /// failure the request is unaffected and the flag stays set (a failed save has already
     /// removed the sidecar — if the backend wrote anything, the blob is now manifest-less).
-    async fn save_kv(&self, profile: Option<Profile>, cfg: &Arc<LlamaCppConfigArgs>) {
+    async fn save_kv(&self, profile: Option<Slot>, cfg: &Arc<LlamaCppConfigArgs>) {
         if !self.kv_persistence_enabled {
             trace!("kv-save: persistence disabled for this run - no-op");
             return;
@@ -662,7 +662,7 @@ impl DefaultModelsService {
     /// Called from the `/stop` short-circuit *before* the two manager stops, so a manual
     /// stop does not silently drop the current context. Under the 3.2b activation lock:
     /// the process state is read, and for a `Running`/`Starting` configuration the slot is
-    /// handed to `save_kv(current_profile, cfg)` — inheriting the 3.2c no-op branches
+    /// handed to `save_kv(current_slot, cfg)` — inheriting the 3.2c no-op branches
     /// (persistence off, no profile, clean slot, below `min_tokens`). `Stopped`/nothing
     /// known → no-op. Best-effort: a failed save logs inside `save_kv` and the stop
     /// proceeds.
@@ -681,7 +681,7 @@ impl DefaultModelsService {
                 return;
             }
         };
-        let profile = self.kv_state.lock().unwrap().current_profile;
+        let profile = self.kv_state.lock().unwrap().current_slot;
         self.save_kv(profile, &cfg).await;
     }
 
@@ -696,7 +696,7 @@ impl DefaultModelsService {
     /// start.
     fn write_save_manifest(
         &self,
-        profile: Profile,
+        profile: Slot,
         filename: &str,
         cfg: &LlamaCppConfigArgs,
         n_tokens: u64,
@@ -755,7 +755,7 @@ impl DefaultModelsService {
     /// deleting. A successful restore refreshes `last_used_at` and rewrites the sidecar
     /// atomically (§13; the 3.4 eviction keys off it) — a failed restore is not a use.
     /// `id_slot` is always 0. No wall-clock timeouts (D20): the client has none.
-    async fn restore_kv(&self, profile: Profile, cfg: &Arc<LlamaCppConfigArgs>) {
+    async fn restore_kv(&self, profile: Slot, cfg: &Arc<LlamaCppConfigArgs>) {
         if !self.kv_persistence_enabled {
             trace!("kv-restore: persistence disabled for this run - no-op");
             return;
@@ -840,7 +840,7 @@ impl DefaultModelsService {
 impl ModelsServiceInPort for DefaultModelsService {
     async fn ensure_any_languagemodel_is_served(
         &self,
-        profile: Profile,
+        profile: Slot,
         default_model_alias: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError> {
@@ -864,7 +864,7 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     async fn ensure_requested_languagemodel_is_served(
         &self,
-        profile: Profile,
+        profile: Slot,
         requested_model: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError> {
@@ -877,7 +877,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         self.stop_embeddings_for_llm().await;
 
         // phase 3: the request's profile and the configuration it resolves to drive the
-        // KV-cache identity state — `current_profile`, `last_known_cfg` and the per-(profile,
+        // KV-cache identity state — `current_slot`, `last_known_cfg` and the per-(profile,
         // config key) dirty flags (design §9, §13). 3.2d: the §9 case table — the matching
         // configuration does a save + restore of the profile's blob (no restart), a switch
         // saves the running configuration *before* the stop and restores after the wait.
@@ -921,18 +921,18 @@ impl ModelsServiceInPort for DefaultModelsService {
                         wanted_cfg.alias, running.args_handle.alias
                     );
                 }
-                let (current_profile, same_profile) = {
+                let (current_slot, same_profile) = {
                     let kv_state = self.kv_state.lock().unwrap();
                     (
-                        kv_state.current_profile,
-                        kv_state.current_profile == Some(profile),
+                        kv_state.current_slot,
+                        kv_state.current_slot == Some(profile),
                     )
                 };
                 if !same_profile {
                     // save the outgoing profile's context, then install the requested one
-                    self.save_kv(current_profile, &running.args_handle).await;
+                    self.save_kv(current_slot, &running.args_handle).await;
                     self.restore_kv(profile, &running.args_handle).await;
-                    self.kv_state.lock().unwrap().set_current_profile(profile);
+                    self.kv_state.lock().unwrap().set_current_slot(profile);
                 }
             } else {
                 // a model switch is about to stop the running backend, after which the
@@ -966,7 +966,7 @@ impl ModelsServiceInPort for DefaultModelsService {
                 // state no longer carries
                 let (save_profile, save_cfg) = {
                     let kv_state = self.kv_state.lock().unwrap();
-                    (kv_state.current_profile, kv_state.last_known_cfg.clone())
+                    (kv_state.current_slot, kv_state.last_known_cfg.clone())
                 };
                 if let (Some(save_profile), Some(save_cfg)) = (save_profile, save_cfg) {
                     self.save_kv(Some(save_profile), &save_cfg).await;
@@ -985,7 +985,7 @@ impl ModelsServiceInPort for DefaultModelsService {
                 self.restore_kv(profile, &wanted_cfg).await;
 
                 let mut kv_state = self.kv_state.lock().unwrap();
-                kv_state.set_current_profile(profile);
+                kv_state.set_current_slot(profile);
                 kv_state.forget_config();
             }
 
@@ -1076,7 +1076,7 @@ impl ModelsServiceInPort for DefaultModelsService {
             Some(command) => command,
             None => self.resolve_chat_model().await,
         };
-        self.ensure_requested_languagemodel_is_served(Profile::default_profile(), &alias, cancel)
+        self.ensure_requested_languagemodel_is_served(Slot::default_slot(), &alias, cancel)
             .await?;
         self.kv_state
             .lock()
@@ -1089,7 +1089,7 @@ impl ModelsServiceInPort for DefaultModelsService {
 
     async fn ensure_api_model_is_served(
         &self,
-        profile: Profile,
+        profile: Slot,
         alias: &str,
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError> {
@@ -1134,7 +1134,7 @@ impl ModelsServiceInPort for DefaultModelsService {
         };
         match running_cfg {
             Some(cfg) => {
-                let profile = self.kv_state.lock().unwrap().current_profile;
+                let profile = self.kv_state.lock().unwrap().current_slot;
                 match profile {
                     Some(profile) => {
                         info!(
@@ -1262,7 +1262,7 @@ impl ModelsServiceInPort for DefaultModelsService {
 /// way (KV-LOSS-FINDINGS C1b, D38's sibling decision of 2026-10-28).
 fn observe_slot(
     kv_state: &mut KvSlotState,
-    profile: Profile,
+    profile: Slot,
     config_key: &str,
     slot: &SlotInfo,
 ) -> (bool, Option<(u64, u64)>) {
@@ -1346,7 +1346,7 @@ mod kv_state_tests {
         );
 
         service
-            .ensure_requested_languagemodel_is_served(Profile::default_profile(), "modelA", &cancel)
+            .ensure_requested_languagemodel_is_served(Slot::default_slot(), "modelA", &cancel)
             .await
             .expect("the LLM is already running, so this must succeed");
 
@@ -1362,7 +1362,7 @@ mod kv_state_tests {
 
         // a second LLM request does not resurrect it either
         service
-            .ensure_requested_languagemodel_is_served(Profile::default_profile(), "modelA", &cancel)
+            .ensure_requested_languagemodel_is_served(Slot::default_slot(), "modelA", &cancel)
             .await
             .expect("still served");
         assert_eq!(emb_starts.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -1729,14 +1729,14 @@ mod kv_state_tests {
         (service, llm, kv)
     }
 
-    fn profile(name: &str) -> Profile {
-        Profile::from_url_segment(name).expect("test profile must be defined")
+    fn profile(name: &str) -> Slot {
+        Slot::from_url_segment(name).expect("test profile must be defined")
     }
 
     #[test]
     fn a_fresh_kv_state_records_nothing() {
         let kv = KvSlotState::default();
-        assert_eq!(kv.current_profile, None);
+        assert_eq!(kv.current_slot, None);
         assert_eq!(kv.last_known_cfg, None);
         assert!(kv.dirty.is_empty());
     }
@@ -1758,7 +1758,7 @@ mod kv_state_tests {
             .unwrap();
 
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, None, "no chat request was forwarded");
+        assert_eq!(kv.current_slot, None, "no chat request was forwarded");
         assert_eq!(kv.last_known_cfg, None);
         assert!(kv.dirty.is_empty());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 0);
@@ -1767,7 +1767,7 @@ mod kv_state_tests {
     /// §20a pinned: the claim is about the *early-return* states. With nothing running,
     /// `ensure_any` delegates to `ensure_requested…`, which **does** record the profile and mark
     /// it dirty — the chat-UI document load claims the (empty by construction) slot for its
-    /// profile. §15's `n_prompt_tokens` guard hides this for the dirty flag; `current_profile`
+    /// profile. §15's `n_prompt_tokens` guard hides this for the dirty flag; `current_slot`
     /// is not covered by any guard, which is why it is pinned here for 3.2.
     #[tokio::test]
     async fn ensure_any_on_a_stopped_backend_records_the_profile_and_marks_it_dirty() {
@@ -1785,7 +1785,7 @@ mod kv_state_tests {
             .unwrap();
 
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(kv.current_slot, Some(slot1));
         assert_eq!(
             kv.dirty.get(&(slot1, config_key_of(&cfg_a))),
             Some(&true),
@@ -1811,7 +1811,7 @@ mod kv_state_tests {
             .unwrap();
 
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(kv.current_slot, Some(default));
         assert_eq!(kv.last_known_cfg, None);
         assert_eq!(
             kv.dirty.get(&(default, config_key_of(&cfg_a).to_owned())),
@@ -1840,7 +1840,7 @@ mod kv_state_tests {
         }
 
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(profile("slot-1")));
+        assert_eq!(kv.current_slot, Some(profile("slot-1")));
         assert_eq!(
             kv.dirty.get(&(profile("default"), key.clone())),
             Some(&true)
@@ -1875,7 +1875,7 @@ mod kv_state_tests {
         assert_eq!(at_start, Some(cfg_a.clone()));
 
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(kv.current_slot, Some(slot1));
         assert_eq!(
             kv.last_known_cfg, None,
             "served again - the state carries it"
@@ -1904,7 +1904,7 @@ mod kv_state_tests {
         );
 
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, None);
+        assert_eq!(kv.current_slot, None);
         assert_eq!(kv.last_known_cfg, None);
         assert!(kv.dirty.is_empty());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 0);
@@ -1990,7 +1990,7 @@ mod kv_state_tests {
         let kv = kv.lock().unwrap();
         // the switch never completed: the old configuration is remembered, no profile is
         // current, nothing was marked dirty for the failed target
-        assert_eq!(kv.current_profile, None);
+        assert_eq!(kv.current_slot, None);
         assert_eq!(kv.last_known_cfg, Some(cfg_a.clone()));
         assert!(kv.dirty.is_empty());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 4);
@@ -2044,7 +2044,7 @@ mod kv_state_tests {
         } else {
             panic!("expected the slot to be Running")
         }
-        assert_eq!(kv.lock().unwrap().current_profile, Some(profile("slot-1")));
+        assert_eq!(kv.lock().unwrap().current_slot, Some(profile("slot-1")));
     }
 
     /// D40: while this request was waiting, a newer start re-targeted the slot to a
@@ -2090,7 +2090,7 @@ mod kv_state_tests {
         // one start, then the re-target exit — no re-issue, no fight
         assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, None);
+        assert_eq!(kv.current_slot, None);
         assert_eq!(kv.last_known_cfg, None);
         assert!(kv.dirty.is_empty());
     }
@@ -2134,7 +2134,7 @@ mod kv_state_tests {
         // it was waiting (at least one start) and recorded no state on the way out
         assert!(llm.starts.load(Ordering::SeqCst) > 0);
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, None);
+        assert_eq!(kv.current_slot, None);
         assert!(kv.dirty.is_empty());
     }
 
@@ -2335,7 +2335,7 @@ mod kv_state_tests {
             kv.last_n_prompt_tokens.is_empty(),
             "no observation was made"
         );
-        assert_eq!(kv.current_profile, Some(profile("default")));
+        assert_eq!(kv.current_slot, Some(profile("default")));
     }
 
     // --- 3.2c `save_kv` / `restore_kv`: the controllable stub slot server ------------
@@ -2497,7 +2497,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             build,
-            Profile::default_profile(),
+            Slot::default_slot(),
             cfg,
             model.len(),
             mtime_ns,
@@ -3381,7 +3381,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            Profile::default_profile(),
+            Slot::default_slot(),
             &cfg_a,
             model.len(),
             mtime_ns,
@@ -3569,7 +3569,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            Profile::default_profile(),
+            Slot::default_slot(),
             &cfg_a,
             model_meta.len(),
             mtime_ns,
@@ -3665,7 +3665,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            Profile::default_profile(),
+            Slot::default_slot(),
             &cfg_b,
             model_b_meta.len(),
             mtime_ns,
@@ -3955,7 +3955,7 @@ mod kv_state_tests {
         let (service, kv, cfg_a, dir) =
             persisted_stub_service(port, temp_store_dir("stoprun"), 2048, 64);
         let default = profile("default");
-        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock().unwrap().current_slot = Some(default);
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
@@ -3992,7 +3992,7 @@ mod kv_state_tests {
                 LlamaCppProcessState::Starting(run_config(cfg))
             });
         let default = profile("default");
-        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock().unwrap().current_slot = Some(default);
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
@@ -4016,7 +4016,7 @@ mod kv_state_tests {
                 LlamaCppProcessState::Stopped
             });
         let default = profile("default");
-        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock().unwrap().current_slot = Some(default);
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
@@ -4040,7 +4040,7 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(profile("default"), &config_key_of(&cfg_a));
-        // current_profile stays `None`
+        // current_slot stays `None`
 
         service.save_current_before_stop_impl().await;
 
@@ -4055,7 +4055,7 @@ mod kv_state_tests {
         let port = spawn_stub_slot_server(stub).await;
         let (service, _kv, _cfg_a, _dir) =
             persisted_stub_service(port, temp_store_dir("stopclean"), 2048, 64);
-        // no `mark_dirty`, no `current_profile` — nothing was ever forwarded
+        // no `mark_dirty`, no `current_slot` — nothing was ever forwarded
 
         service.save_current_before_stop_impl().await;
 
@@ -4152,7 +4152,7 @@ mod kv_state_tests {
         )
     }
 
-    /// §9 case 1, `current_profile == Some(profile)`: the wanted configuration is running
+    /// §9 case 1, `current_slot == Some(profile)`: the wanted configuration is running
     /// and the slot already holds this profile's context — no save, no restore, no start.
     #[tokio::test]
     async fn a_matching_config_on_the_same_profile_performs_no_kv_actions() {
@@ -4166,7 +4166,7 @@ mod kv_state_tests {
         kv.lock()
             .unwrap()
             .mark_dirty(default, &config_key_of(&cfg_a));
-        kv.lock().unwrap().current_profile = Some(default);
+        kv.lock().unwrap().current_slot = Some(default);
 
         service
             .ensure_requested_languagemodel_is_served(default, "modelA", &no_cancel())
@@ -4175,7 +4175,7 @@ mod kv_state_tests {
 
         assert!(posts.lock().unwrap().is_empty(), "no save, no restore");
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(kv.current_slot, Some(default));
         assert_eq!(
             kv.dirty.get(&(default, config_key_of(&cfg_a))),
             Some(&true),
@@ -4183,7 +4183,7 @@ mod kv_state_tests {
         );
     }
 
-    /// §9 case 1, `current_profile != profile`: the profile-only switch saves the outgoing
+    /// §9 case 1, `current_slot != profile`: the profile-only switch saves the outgoing
     /// profile's blob and restores the requested one's — no restart (the whole point).
     #[tokio::test]
     async fn a_matching_config_on_another_profile_saves_then_restores() {
@@ -4198,7 +4198,7 @@ mod kv_state_tests {
         // the outgoing profile's context is dirty and savable; the requested one's blob
         // exists from an earlier save
         kv.lock().unwrap().mark_dirty(profile("default"), &key);
-        kv.lock().unwrap().current_profile = Some(profile("default"));
+        kv.lock().unwrap().current_slot = Some(profile("default"));
         plant_valid_entry(&dir, "p1", &cfg_a, TEST_BUILD);
         // the outgoing profile's blob the save will stat (the stub reports 4096)
         plant_stub_blob(&dir, &slot_file_name("p0", &key));
@@ -4221,7 +4221,7 @@ mod kv_state_tests {
             format!(r#"{{"filename":"{}"}}"#, slot_file_name("p1", &key))
         );
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(kv.current_slot, Some(slot1));
         assert_eq!(
             kv.dirty.get(&(profile("default"), key.clone())),
             Some(&false),
@@ -4247,7 +4247,7 @@ mod kv_state_tests {
         let key = config_key_of(&cfg_a);
         let default = profile("default");
         kv.lock().unwrap().mark_dirty(default, &key);
-        // current_profile is None: the save must be a no-op
+        // current_slot is None: the save must be a no-op
         plant_valid_entry(&dir, "p0", &cfg_a, TEST_BUILD);
 
         service
@@ -4263,7 +4263,7 @@ mod kv_state_tests {
             format!(r#"{{"filename":"{}"}}"#, slot_file_name("p0", &key))
         );
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(kv.current_slot, Some(default));
         assert_eq!(kv.dirty.get(&(default, key)), Some(&true));
     }
 
@@ -4282,7 +4282,7 @@ mod kv_state_tests {
         let key_b = config_key_of(&cfg_b);
         let slot1 = profile("slot-1");
         kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
-        kv.lock().unwrap().current_profile = Some(profile("default"));
+        kv.lock().unwrap().current_slot = Some(profile("default"));
         plant_valid_entry(&dir, "p1", &cfg_b, TEST_BUILD);
         // the running configuration's blob the pre-stop save will stat
         plant_stub_blob(&dir, &slot_file_name("p0", &key_a));
@@ -4305,7 +4305,7 @@ mod kv_state_tests {
             format!(r#"{{"filename":"{}"}}"#, slot_file_name("p1", &key_b))
         );
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(kv.current_slot, Some(slot1));
         assert_eq!(
             kv.last_known_cfg, None,
             "served again - the state carries it"
@@ -4340,7 +4340,7 @@ mod kv_state_tests {
             "no save, no blob to restore"
         );
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(default));
+        assert_eq!(kv.current_slot, Some(default));
         assert_eq!(kv.dirty.get(&(default, config_key_of(&cfg_a))), Some(&true));
     }
 
@@ -4357,7 +4357,7 @@ mod kv_state_tests {
         let key_a = config_key_of(&cfg_a);
         let slot1 = profile("slot-1");
         kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
-        kv.lock().unwrap().current_profile = Some(profile("default"));
+        kv.lock().unwrap().current_slot = Some(profile("default"));
         plant_valid_entry(&dir, "p1", &cfg_b, TEST_BUILD);
 
         service
@@ -4389,7 +4389,7 @@ mod kv_state_tests {
         let key_a = config_key_of(&cfg_a);
         let slot1 = profile("slot-1");
         kv.lock().unwrap().mark_dirty(profile("default"), &key_a);
-        kv.lock().unwrap().current_profile = Some(profile("default"));
+        kv.lock().unwrap().current_slot = Some(profile("default"));
         plant_valid_entry(&dir, "p1", &cfg_b, TEST_BUILD);
 
         service
@@ -4406,7 +4406,7 @@ mod kv_state_tests {
         assert_eq!(posts[0].0, "save");
         assert_eq!(posts[1].0, "restore");
         let kv = kv.lock().unwrap();
-        assert_eq!(kv.current_profile, Some(slot1));
+        assert_eq!(kv.current_slot, Some(slot1));
         assert_eq!(
             kv.dirty.get(&(profile("default"), key_a)),
             Some(&true),
@@ -4859,7 +4859,7 @@ mod kv_state_tests {
         let default = profile("default");
         {
             let mut state = kv.lock().unwrap();
-            state.set_current_profile(default);
+            state.set_current_slot(default);
             // the chat conversed: the slot's context is worth saving (and llama.cpp is "running")
             state.mark_dirty(default, &config_key_of(&cfg_a));
         }
@@ -4903,7 +4903,7 @@ mod kv_state_tests {
         );
         let claims = kv.lock().unwrap();
         assert!(
-            claims.current_profile.is_none(),
+            claims.current_slot.is_none(),
             "the claims cannot survive a stop"
         );
         assert!(claims.last_known_cfg.is_none());
@@ -4929,7 +4929,7 @@ mod kv_state_tests {
         .await;
         let (service, kv, _cfg, _dir) =
             persisted_stub_service(port, temp_store_dir("borrow-clean"), 2048, 64);
-        kv.lock().unwrap().set_current_profile(profile("default"));
+        kv.lock().unwrap().set_current_slot(profile("default"));
 
         let borrow = service.borrow_pool_for_render().await.unwrap();
 

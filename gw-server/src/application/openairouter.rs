@@ -14,7 +14,7 @@ use crate::{
         middleware::{check_auth, check_bearer},
         model::{normalize_embeddings_payload, read_request_head_and_body},
     },
-    domain::profile::Profile,
+    domain::slot::Slot,
     model::{ApplicationConfig, SecurityConfig},
 };
 use axum::{
@@ -31,7 +31,7 @@ use tracing::{error, info, warn};
 
 /// state shared by the per-profile api routes
 #[derive(Clone)]
-pub(crate) struct ProfileDispatchState {
+pub(crate) struct SlotDispatchState {
     pub(crate) config: Arc<dyn ApplicationConfig>,
     pub(crate) security_config: Arc<dyn SecurityConfig>,
 }
@@ -68,12 +68,12 @@ pub fn create_router(
     //   the stateless ones and only pass the profile along.
     //
     //   The profile is one ordinary path segment, not a nested router per profile:
-    //   the handler resolves it with `Profile::from_url_segment_enabled`, so an
+    //   the handler resolves it with `Slot::from_url_segment_enabled`, so an
     //   unknown name is a plain 404 and no request content can reach a path or a
     //   message.
     let profile_routes = Router::new()
         .route("/{profile}/api/v1/{*path}", any(profile_api_dispatch))
-        .with_state(ProfileDispatchState {
+        .with_state(SlotDispatchState {
             config,
             security_config,
         });
@@ -109,12 +109,11 @@ async fn unmatched_route(request: Request) -> StatusCode {
 /// openness is decided per request: the model list is public, everything else needs
 /// the apikey.
 async fn profile_api_dispatch(
-    State(state): State<ProfileDispatchState>,
+    State(state): State<SlotDispatchState>,
     Path((profile_segment, api_path)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let Some(profile) =
-        Profile::from_url_segment_enabled(&profile_segment, state.config.kv_cache_profile_count())
+    let Some(profile) = Slot::from_url_segment_enabled(&profile_segment, state.config.slot_count())
     else {
         // This wildcard route claims the path, so `unmatched_route` never runs for it and the
         // log is the only place the three 404 classes get told apart (D46): an unknown name, a
@@ -155,7 +154,7 @@ async fn profile_api_dispatch(
 /// missing one inherits the chat model *read-only* (D45).
 async fn api_completions(
     application_config: Arc<dyn ApplicationConfig>,
-    profile: Profile,
+    profile: Slot,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     let mut request = CompletionRequest::read(request, &application_config).await?;
@@ -306,7 +305,7 @@ async fn api_fallback(
 /// thing an operator can act on (D46). A profile name from the table, never request text.
 async fn api_fallback_impl(
     application_config: Arc<dyn ApplicationConfig>,
-    profile: Option<Profile>,
+    profile: Option<Slot>,
     api_path: String,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {

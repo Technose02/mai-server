@@ -19,7 +19,7 @@ use crate::{
         middleware::{check_auth, check_bearer},
         openairouter::{get_models, post_embeddings},
     },
-    domain::profile::Profile,
+    domain::slot::Slot,
     model::{ApplicationConfig, SecurityConfig},
 };
 use axum::{
@@ -148,11 +148,11 @@ async fn chat_ui_dispatch(
     Path(path): Path<String>,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    chat_ui_dispatch_for(Profile::default_profile(), state, path, request).await
+    chat_ui_dispatch_for(Slot::default_slot(), state, path, request).await
 }
 
 async fn chat_ui_dispatch_for(
-    profile: Profile,
+    profile: Slot,
     state: ChatUiState,
     path: String,
     request: Request,
@@ -198,11 +198,11 @@ async fn chat_ui_document(
     state: ChatUiState,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    chat_ui_document_for(Profile::default_profile(), state, request).await
+    chat_ui_document_for(Slot::default_slot(), state, request).await
 }
 
 async fn chat_ui_document_for(
-    profile: Profile,
+    profile: Slot,
     state: ChatUiState,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
@@ -555,7 +555,7 @@ pub(crate) fn take_chat_model_command(payload: &mut serde_json::Value) -> Option
     })
 }
 
-/// `chat model: <tracked> · serving: <running alias or "nothing"> · profile: default · kv: <on|off>`
+/// `chat model: <tracked> · serving: <running alias or "nothing"> · slot: default · kv: <on|off>`
 ///
 /// This is the read side of the withdrawn admin API (D47) where the operator actually is (D50): it
 /// must never load a model — `get_running_languagemodel_alias` reads the managed process' state.
@@ -577,7 +577,7 @@ async fn chat_state_readout(application_config: &Arc<dyn ApplicationConfig>) -> 
     } else {
         "off"
     };
-    format!("chat model: {chat_model} · serving: {serving} · profile: default · kv: {kv}")
+    format!("chat model: {chat_model} · serving: {serving} · slot: default · kv: {kv}")
 }
 
 /// Answer a chat-route command locally, in the shape the client asked for: SSE when the request was

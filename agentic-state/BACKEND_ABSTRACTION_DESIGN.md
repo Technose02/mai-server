@@ -334,7 +334,7 @@ Operator decision: first, because it is the only step that changes user-visible 
   `Profile::enabled(n)`** — all ten entries exist and all route (`Profile::has_url_segment` still
   distinguishes the chat profile, which has no URL).
 * Same commit: the five `run_*.sh` launchers drop the flag, `README.md` + `AGENTS.md` drop the sentence
-  about "the flag counts table entries", `docs/kv-cache-profiles.md` §4-5 records the simplification.
+  about "the flag counts table entries", `docs/kv-cache-slots.md` §4-5 records the simplification.
 * Tests: the table has ten entries with unique url names and file stems; `slot-9` **routes**; `default`
   and an unknown name still 404 with their distinct log lines (D46's three classes collapse to two).
 * Note: more routable surface means more KV files, which the age/cap policy bounds (§4).
@@ -383,7 +383,7 @@ Operator decision: first, because it is the only step that changes user-visible 
   build/kind) → aged → over the **one global** cap (oldest first).
 * Tests: the resolver is a pure function over injected env (`/a -> /a/mai-server`, macOS, Windows);
   `none` disables it; the log line appears in both states (enabled/disabled).
-* Docs: README flags table, `docs/kv-cache-profiles.md` §10.
+* Docs: README flags table, `docs/kv-cache-slots.md` §10.
 
 ### A5 — SD takes its executable from deployment configuration
 

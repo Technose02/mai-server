@@ -49,10 +49,10 @@ and `inference-backends → managed-process`. `staticmodelconfig` depends only o
 client
   │  POST /chat/v1/chat/completions            (chat UI, frozen API)
   │  POST /api/v1/chat/completions             (OpenAI-compatible API, frozen)
-  │  POST /{profile}/api/v1/chat/completions   (same API, scoped to a KV profile)
+  │  POST /{slot}/api/v1/chat/completions   (same API, scoped to a KV slot)
   ▼
 gw-server::application::openairouter
-  ├─ resolve profile ................... `/{profile}/…` → Profile, unknown → 404
+  ├─ resolve slot ................... `/{slot}/…` → Slot, unknown → 404
   ├─ normalize payload ................. inject `model` when missing, drop `max_tokens:-1`
   ├─ resolve target .................... `/model …` command > payload `model`   (P5: splits by route
   │                                   class — see "The two route classes" below)
@@ -151,8 +151,8 @@ between `…-iq4-xs` and `…-iq4-xs-max` when both mean 262144, costs nothing.
 The chat UI's API is **frozen**: routes, payloads and alias names must keep working.
 Profiles are added beside it, never instead of it.
 
-> **Decided 2026-11-09 (D43-D50, `docs/PLAN.md` §2; design `docs/kv-cache-profiles.md` §21).** The
-> **routing half** landed in P5.1a/P5.1b (the bare host is the chat route, `/{profile}/chat…` and
+> **Decided 2026-11-09 (D43-D50, `docs/PLAN.md` §2; design `docs/kv-cache-slots.md` §21).** The
+> **routing half** landed in P5.1a/P5.1b (the bare host is the chat route, `/{slot}/chat…` and
 > `/default/…` are gone), and so did the **model half**: the tracked chat model + the API routes
 > (P5.2, 2026-11-13), `/stop` as "go idle" (P5.3) and the `/model` readout with local replies to
 > command-only messages (**P5.4, 2026-11-14**). What is left of the decision is the withdrawal of the
@@ -162,14 +162,14 @@ Profiles are added beside it, never instead of it.
 
 | surface | status |
 | --- | --- |
-| `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | unchanged, profile `default` |
-| `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, profile `default` |
+| `POST /chat/v1/chat/completions`, `GET /chat/v1/models`, `/chat/{*path}` | unchanged, slot `default` |
+| `POST /api/v1/chat/completions`, `/api/v1/embeddings`, `/api/v1/{*path}` | unchanged, slot `default` |
 | `GET /v1/models` (chat-ui alias) | unchanged |
-| `/model <name>` and `/stop` prompt commands | on the **chat route only** (D48/D50, live since P5.1b/P5.4). `/stop` **saves the current context before stopping** (3.5, design §14), stops **both** backends (D42) and also aborts stable-diffusion work; the embeddings backend restarts lazily on the next embeddings request. `/model <alias>` switches and, when the message is *only* the command, answers with the state instead of paying a generation for an empty prompt. **`/model` with no argument** answers locally, without loading anything: `chat model: <tracked> · serving: <loaded alias or "nothing"> · profile: default · kv: <on\|off>` — the read handle that replaces the withdrawn admin API (D47). Both answers honour `stream: true` (SSE) and arrive as a plain completion otherwise. Not detected: `/model` inside a **multimodal** content array (only string content is scanned) |
-| `/{profile}/api/v1/{*path}` | **live** (P1.4): the same routers, scoped to a profile; unknown profile → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Only the **enabled** subset routes (`--kv-cache-profiles`, default 3 = the first three **table entries** `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
-| `/{profile}/chat…` | **removed** (P5.1b, D43) → `404`. One ui document, at `/chat/`; the trailing-slash redirect that used to live here (D49) went with it |
-| `/default/…` | **`404`** (P5.1b, D43), no redirect. `default` is the chat profile and is not a URL segment: entry 0 of the table has no url, the chat route is the bare host |
-| `/api/v2/…`, `/{profile}/api/v2/…` | `404` **by absence** (P5.1b, D46): no route claims a second version, so the root fallback answers and logs it. An unknown suffix *under* `v1` is still forwarded |
+| `/model <name>` and `/stop` prompt commands | on the **chat route only** (D48/D50, live since P5.1b/P5.4). `/stop` **saves the current context before stopping** (3.5, design §14), stops **both** backends (D42) and also aborts stable-diffusion work; the embeddings backend restarts lazily on the next embeddings request. `/model <alias>` switches and, when the message is *only* the command, answers with the state instead of paying a generation for an empty prompt. **`/model` with no argument** answers locally, without loading anything: `chat model: <tracked> · serving: <loaded alias or "nothing"> · slot: default · kv: <on\|off>` — the read handle that replaces the withdrawn admin API (D47). Both answers honour `stream: true` (SSE) and arrive as a plain completion otherwise. Not detected: `/model` inside a **multimodal** content array (only string content is scanned) |
+| `/{slot}/api/v1/{*path}` | **live** (P1.4): the same routers, scoped to a slot; unknown slot → `404`, no echo of the name. `/chat`, `/api/v1` keep serving `default`. Only the **enabled** subset routes (`--kv-cache-profiles`, default 3 = the first three **table entries** `default`, `slot-1`, `slot-2`); `slot-3` is defined but answers `404` until it is enabled |
+| `/{slot}/chat…` | **removed** (P5.1b, D43) → `404`. One ui document, at `/chat/`; the trailing-slash redirect that used to live here (D49) went with it |
+| `/default/…` | **`404`** (P5.1b, D43), no redirect. `default` is the chat slot and is not a URL segment: entry 0 of the table has no url, the chat route is the bare host |
+| `/api/v2/…`, `/{slot}/api/v2/…` | `404` **by absence** (P5.1b, D46): no route claims a second version, so the root fallback answers and logs it. An unknown suffix *under* `v1` is still forwarded |
 | `POST /api/{n_parallel}/…` | **removed** (never used) |
 | `GET/PUT/DELETE /admin/llamacpp/{llm,embedding}` | **removed (P5.5, D47)** — deleted outright, not disabled: the router, its example and the `http/curl.sh` helper that used it are gone, so an old client gets the ordinary `404` (D46). Read side: bare `/model`; write side: `/model <alias>`; the model list stays at `GET /v1/models` |
 
@@ -178,7 +178,7 @@ Profiles are added beside it, never instead of it.
 | | **chat route** | **API route** |
 | --- | --- | --- |
 | url | `<host>/chat…` and `<host>/api/v1/…` | `<host>/slot-n/api/v1/…` |
-| KV profile | `default` (`p0`) — an internal name, **never a URL segment**: `/default/…` is a plain `404`, no redirect | `slot-n` (`p1`…) |
+| KV slot | `default` (`p0`) — an internal name, **never a URL segment**: `/default/…` is a plain `404`, no redirect | `slot-n` (`p1`…) |
 | which model answers | a `/model <alias>` prefix in the last user message, else the **tracked chat model** | the payload's `model`; **no `model` field → the tracked chat model** (logged); a `model` that does not resolve → `503`, never a fallback |
 | the payload's `model` | **ignored**, then rewritten to the alias actually served | authoritative |
 | changes the tracked chat model | yes — this is the only way (`/model` is not even scanned elsewhere) | never (read-only) |
@@ -187,7 +187,7 @@ Profiles are added beside it, never instead of it.
 Why: a completion request that names no model currently falls back to **whatever the single process
 happens to serve**, so a browser chat interleaved with an MCP tool that asks for another model on
 `/slot-1/…` silently keeps talking to the tool's model — and, because the same resolved name also
-picks the profile's `chat-template-kwargs`/sampling and the `(profile, config key)` the KV dirty flag is
+picks the slot's `chat-template-kwargs`/sampling and the `(slot, config key)` the KV dirty flag is
 recorded under, it applies the wrong chat template and attributes `p0`'s context to the wrong blob.
 After the change **the running process never selects the model**, and the chat's model is the
 system-wide default. Consequences to know: `GET …/models` stays open and unfiltered; the chat UI's
@@ -199,18 +199,18 @@ unknown suffixes *under* `v1` keep being forwarded.
 **Landed.** P5.1a (2026-11-09): `/chat` → `/chat/` answers **307**, not axum's `Redirect::permanent` —
 which is **308 Permanent Redirect**, cacheable by browsers exactly like 301, so a trailing-slash
 normalization would otherwise outlive the code that issued it (D49). P5.1b (2026-11-12): the url half
-above — `/{profile}/chat…` deleted, `/default/…` and `/api/v2/…` `404`, and the three `404` classes log
+above — `/{slot}/chat…` deleted, `/default/…` and `/api/v2/…` `404`, and the three `404` classes log
 distinctly while the client keeps seeing the same bare `404`: no route claims the path (`unmatched
-GET /whatever -> 404`), a first segment that is a profile name but does not route — unknown, disabled,
-or `default` (`profile segment 'default' does not route … -> 404`), and an unexpected path under a live
-`v1` root, which is forwarded with a line that now names the profile (`unexpected POST-request to
+GET /whatever -> 404`), a first segment that is a slot name but does not route — unknown, disabled,
+or `default` (`slot segment 'default' does not route … -> 404`), and an unexpected path under a live
+`v1` root, which is forwarded with a line that now names the slot (`unexpected POST-request to
 /slot-1/api/v1/tokenize`). Nothing is ever echoed into the response (D13).
 
-Each profile has its own persisted KV cache: switching profile restores that profile's context,
-switching model keeps one blob per `(profile, model configuration)`. Design:
-[`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md).
+Each slot has its own persisted KV cache: switching slot restores that slot's context,
+switching model keeps one blob per `(slot, model configuration)`. Design:
+[`docs/kv-cache-slots.md`](docs/kv-cache-slots.md).
 
-An unknown profile is answered with `404` without touching any process. A request for a model
+An unknown slot is answered with `404` without touching any process. A request for a model
 that cannot be resolved is answered with `503`.
 
 ---
@@ -221,7 +221,7 @@ that cannot be resolved is answered with `503`.
 # DESKTOP DEFAULT since D64 — ROCm, reserve 6 GiB, lazy embeddings
 ./run_rocm.sh            # 27B 19.7 t/s, cpu-moe 262144 14.7 t/s, everything mlock
 
-# full-GPU profile + the legacy `mmap` profiles (cold box: 21-22 t/s, needs an empty machine)
+# full-GPU slot + the legacy `mmap` slots (cold box: 21-22 t/s, needs an empty machine)
 ./run_vulkan.sh          # note: `mmap` + GPU experts is refused there above 60 GiB unless
                          #       ALLOW_LARGE_MMAP=1 — that shape lost the device three times
 
@@ -229,16 +229,16 @@ that cannot be resolved is answered with `503`.
 cargo run --release -p gw-server -- --api-key <key> --rocm
 ```
 
-**Why two launchers.** The accelerator is a startup flag, so it applies to every profile in the process.
-ROCm owns the desktop profiles (`mlock`, `cpu-moe`) and is measurably faster there (27B 19.73 vs ~18.2
-t/s); Vulkan owns the full-GPU profile, which reaches 21.5-22.4 t/s but only from an essentially empty
-box, and it is the only backend a cold-box `mmap`-with-GPU-experts profile can run on at all (that shape
+**Why two launchers.** The accelerator is a startup flag, so it applies to every slot in the process.
+ROCm owns the desktop slots (`mlock`, `cpu-moe`) and is measurably faster there (27B 19.73 vs ~18.2
+t/s); Vulkan owns the full-GPU slot, which reaches 21.5-22.4 t/s but only from an essentially empty
+box, and it is the only backend a cold-box `mmap`-with-GPU-experts slot can run on at all (that shape
 needs `ALLOW_LARGE_MMAP=1`; it is refused by default on both backends). The ROCm launcher passes
-`--memfree-reserve-gib 6` — the fully-resident 104 GiB profile (`…-cq8-262k`, 18 t/s at ctx 262144)
+`--memfree-reserve-gib 6` — the fully-resident 104 GiB slot (`…-cq8-262k`, 18 t/s at ctx 262144)
 consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
 Every `run_*.sh` also passes **`--kv-cache-profiles 4`**: the flag counts *table entries* and entry 0 is
-the chat profile, which has no URL (D43), so the flag's own default of 3 routes only `slot-1` and
-`slot-2` — `slot-3` would answer `404`. 4 enables and routes all three (`profiles=4 table entries,
+the chat slot, which has no URL (D43), so the flag's own default of 3 routes only `slot-1` and
+`slot-2` — `slot-3` would answer `404`. 4 enables and routes all three (`slots=4 table entries,
 routed: slot-1, slot-2, slot-3`).
 Its ctx-65536 sibling (`…-cq8`) consumes 108 (measured 121.2 -> 13.5 GiB available, 2026-11-14) and
 holds ~110 resident.
@@ -249,7 +249,7 @@ and set `LLAMA_SERVER_SLOTS_DEBUG=1` / `LLAMA_SERVER_SLOTS_N_DIFF=40`, so every 
 is printed at WARN into that file.
 
 The accelerator is a **startup flag** (`--vulkan` / `--rocm`) today, and it will become a
-**per-profile property** (`backend.config.executable` + that kind's env) — see
+**per-slot property** (`backend.config.executable` + that kind's env) — see
 `agentic-state/BACKEND_ABSTRACTION_DESIGN.md`. Whichever way it is expressed, both builds must come
 from the same llama.cpp commit while the KV manifest records one build identity per executable,
 because KV caches and the models payload refer to that build.
@@ -259,7 +259,7 @@ because KV caches and the models payload refer to that build.
 `--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
-`--memfree-reserve-gib <N>` (guard headroom above a profile's declared footprint, default 8; 6 in
+`--memfree-reserve-gib <N>` (guard headroom above a slot's declared footprint, default 8; 6 in
 `run_rocm.sh`) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
 D65** — it loads on the first embeddings request and is stopped again when an LLM request arrives) ·
 `--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
@@ -269,8 +269,8 @@ the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d 
 restoring live, P3.3a/b write and validate the §8 manifest, P3.4 added the post-save budget, 3.5
 makes `/stop` save, and 4.1 makes SIGTERM/SIGINT save** (the location is created and locked at startup, the filesystem under it is
 reported, every `*.slot` / manifest that cannot be restored is deleted before the first spawn,
-the language-model `llama-server` receives `--slot-save-path`, and a profile or model switch
-saves and restores the profile's blob — the gateway says so in an `info` line right after the
+the language-model `llama-server` receives `--slot-save-path`, and a slot or model switch
+saves and restores the slot's blob — the gateway says so in an `info` line right after the
 policy line):
 
 | flag | env | default | meaning |
@@ -279,7 +279,7 @@ policy line):
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | **live as of 3.4**: the post-save blob budget — the startup line prints the number the filesystem actually allows (`min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`), and after every successful save the oldest entries (never the one just written) are evicted until the directory total fits it, one `kv-budget: evicted …` log line each |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | **live as of P2.3**: the startup sweep deletes entries not used for N days — age measured from last use, `max(blob mtime, manifest last_used_at)`; a manifest-less, foreign-build, corrupt or weight-changed blob goes regardless of age |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | **live as of 3.2c**: contexts shorter than this are never persisted; a save is also skipped when the store filesystem has under 1 GiB free after the reserve (3.4) |
-| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many **entries of the profile table** are enabled — **this gates the `/{profile}/api/v1/…` routes**; out of range is clamped and named in the startup line. Entry 0 is the chat profile and is **not a URL** (D43), so the default `3` enables `default`, `slot-1`, `slot-2` and routes two of them; the startup line says `profiles=3 table entries, routed: slot-1, slot-2`. Counting routable segments instead would silently make `slot-3` routable at today's default. **The shipped `run_*.sh` pass `4`**, so `slot-3` routes there |
+| `--kv-cache-profiles <N>` | `KV_CACHE_PROFILES` | `3` | how many **entries of the slot table** are enabled — **this gates the `/{slot}/api/v1/…` routes**; out of range is clamped and named in the startup line. Entry 0 is the chat slot and is **not a URL** (D43), so the default `3` enables `default`, `slot-1`, `slot-2` and routes two of them; the startup line says `slots=3 table entries, routed: slot-1, slot-2`. Counting routable segments instead would silently make `slot-3` routable at today's default. **The shipped `run_*.sh` pass `4`**, so `slot-3` routes there |
 
 ### Environment
 
@@ -306,7 +306,7 @@ because every variable that used to be set there was a no-op or harmful (see the
   * the start is refused with a `503` when `memory-gib + reserve > MemAvailable`; `MemFree` is reported
     but never used as the gate (it is dominated by reclaimable cache on this box and refused three
     correct starts, D59);
-  * before the check, for profiles over ⅓ of RAM, the gateway **drops the page cache of the whole
+  * before the check, for slots over ⅓ of RAM, the gateway **drops the page cache of the whole
     catalogue** — the target's files, the projector, and every other model the catalogue names
     (`posix_fadvise DONTNEED`, whole shard sets; D58 + D69). Measured: `MemFree 46.0 -> 107.7 GiB` in
     one sweep after a 27B turn. A file that some process has **mapped** is kept (read from
@@ -315,7 +315,7 @@ because every variable that used to be set there was a no-op or harmful (see the
   * **`load-mode: mmap` with the experts on the GPU is refused** — above 60 GiB on Vulkan (device loss,
     D60) and at any size on ROCm (it spins at ctx init, D64); `ALLOW_LARGE_MMAP=1` is the cold-box
     override; `mlock` and `cpu-moe` are the safe modes;
-  * a **fully resident** profile may not declare less than its GGUF shard-set size (D62);
+  * a **fully resident** slot may not declare less than its GGUF shard-set size (D62);
   * a refusal is **not a crash** (D68): it is attempted **once** (no retry loop) and the answer is a
     `503` whose JSON body carries the reason (`{"error":{"code":"model_refused",…}}`), so a wrong
     `memory-gib` reads as one sentence instead of a mystery `503`. An unresolvable name stays a bare
@@ -325,12 +325,12 @@ because every variable that used to be set there was a no-op or harmful (see the
   backend is never resident while a prompt is processed. A deliberate stop never restarts it. Cost: ~0.5 s
   reload per embeddings request that follows a chat turn.
 * **A ctx alias can only shrink the window** (D62): `…-max`, `…-min`, `…-<digits>` are clamped to the
-  profile's configured `ctx-size`, so no alias can ask for a context the configuration does not allow.
-* **One language model at a time.** Asking for another profile or model stops the current
+  slot's configured `ctx-size`, so no alias can ask for a context the configuration does not allow.
+* **One language model at a time.** Asking for another slot or model stops the current
   process and starts the next. Two concurrent requests for different models cannot both win;
   the later one wins and the earlier one waits for its turn.
 * **Names that differ only in payload defaults share the running process** (D75). Two aliases of one
-  profile (`…-thinking` vs `…-low-thinking`, i.e. a different `temperature`/`reasoning-effort`) switch with
+  slot (`…-thinking` vs `…-low-thinking`, i.e. a different `temperature`/`reasoning-effort`) switch with
   **no reload** — the gateway injects those per request. The answer's `model` names the alias that was
   asked for (non-streaming; a streamed answer carries the process's own `--alias` in its chunks, because
   the SSE body is proxied byte for byte). Names that differ in anything a *process* is built from —
@@ -350,8 +350,8 @@ because every variable that used to be set there was a no-op or harmful (see the
   acceptance 0.44 at `temperature 1.0` vs 0.60 at `0.0`. GPU-bound decode is otherwise
   identical across `mlock`/`mmap` and 8/32 vs 16/16 threads.
 * **Every unmatched path is logged.** A request no route claims is still answered `404`, but with
-  a `warn` line naming method and path. With the profile in the URL, the failure that matters is a
-  root-absolute UI call escaping its `/{profile}/chat/` prefix — that would silently fall back to
+  a `warn` line naming method and path. With the slot in the URL, the failure that matters is a
+  root-absolute UI call escaping its `/{slot}/chat/` prefix — that would silently fall back to
   the stateless `default` routes, so it has to be visible in the log.
 * **The KV-cache directory is claimed at startup** (`--kv-cache-persistence-location`, P2.2). Startup
   creates it, canonicalises it, takes `flock(<dir>/.lock)` for the life of the process and prints what
@@ -366,7 +366,7 @@ because every variable that used to be set there was a no-op or harmful (see the
   missing / unparseable / unknown-format manifest, foreign `llama_build`, model file gone or
   changed in size/mtime, `config_key` inconsistent with its own manifest or its file name, and
   entries idle past `--kv-cache-max-age-days` (plus manifests whose blob is gone). One `info` per
-  deletion, then a summary with the per-profile remainder. The current build is asked of **the
+  deletion, then a summary with the per-slot remainder. The current build is asked of **the
   `llama-server` binary itself** (`--version`); if it cannot be read the sweep warns, skips only the
   build rule, and keeps entries it cannot match rather than clearing the store.
 * **Leftover backends are reaped at startup.** A SIGTERM/SIGINT no longer leaves children
@@ -388,7 +388,7 @@ because every variable that used to be set there was a no-op or harmful (see the
 cargo check --workspace --lib --bins --tests -j 1   # 31 examples excluded
  cargo test  --workspace --lib          # 149 run + 1 ignored (130 gw-server, 9 staticmodelconfig, 10 inference-backends)
 cargo test  -p gw-server --bin gw-server         # 13 tests: KV flag/env parsing + the shutdown save order — --lib does NOT run bin tests
-cargo test  -p gw-server --test chat_ui_integration   # 32 tests, frozen-API + profile-routing guard
+cargo test  -p gw-server --test chat_ui_integration   # 32 tests, frozen-API + slot-routing guard
 
 # inspect what the gateway will derive from a model
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf
@@ -408,7 +408,7 @@ Documentation map:
 | [`AGENTS.md`](AGENTS.md) | **how to work in this tree**: what the free memory allows, the verification gates, step discipline |
 | [`docs/PLAN.md`](docs/PLAN.md) | decisions, phases, API compatibility contract, measured results |
 | [`docs/llamacpp-runtime-audit.md`](docs/llamacpp-runtime-audit.md) | the audit that started this: findings with evidence |
-| [`docs/kv-persistence-and-profiles.md`](docs/kv-persistence-and-profiles.md) | profile/group/slot design, KV persistence |
+| [`docs/kv-persistence-and-slots.md`](docs/kv-persistence-and-slots.md) | slot/group/slot design, KV persistence |
 | [`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) | **regions not yet examined in depth, and why they matter** |
 
 ---
@@ -423,25 +423,25 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    the UI's "stuck after 503" symptom lives there.
 2. `unwrap()`/`expect()` in the process lifecycle (`cmd.spawn().unwrap()`, `kill().await.unwrap()`)
    can panic a task and leave the state machine wedged.
-3. `GET /profiles` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
+3. `GET /slots` and a `host-policy.json` do not exist yet; host knobs still live in `main.rs`.
 4. KV-cache persistence — **phases 1-3 are live and live-verified, phase 4 is closed**
-   ([`docs/kv-cache-profiles.md`](docs/kv-cache-profiles.md)). P2.1 added the
+   ([`docs/kv-cache-slots.md`](docs/kv-cache-slots.md)). P2.1 added the
    flags/env and the enabled-subset routing gate, P2.2 the cache directory, its instance lock and
    the filesystem report, P2.3 the startup sweep (manifest type, config key and the full §12 rule
    table are live — nothing survives that could not be restored), P2.4 the `--slot-save-path` in
    the LLM spawn (orphan reaping now runs before the sweep, D33), P2.5 the slot client
    (`GET /slots`, `POST /slots/{id_slot}?action=save|restore`, D35), and P3.1 the KV identity
-   state in the model service — `current_profile`, `last_known_cfg` and the per-(profile,
-   config key) dirty flags (a chat request marks its profile dirty; a successful save clears
+   state in the model service — `current_profile`, `last_known_cfg` and the per-(slot,
+   config key) dirty flags (a chat request marks its slot dirty; a successful save clears
    it). P3.1 also gained the C1b observation (D39): the slot is read after each served request and a
    prefix that shrank — or a busy slot — is WARNed, so interleaving on the one slot is visible in
    the log ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §21). P3.2a-d landed: the
    canonical model path (D41), the activation lock (D40: latest-wins, client-disconnect cancel),
    `save_kv` / `restore_kv` on the slot client, and the §9 case table wired into
    `ensure_requested_languagemodel_is_served` — a matching configuration does a save + restore
-   of the profile's blob **without a restart**, a switch saves the running configuration
+   of the slot's blob **without a restart**, a switch saves the running configuration
    *before* the stop and restores after the wait. **3.2e closed 2026-10-31:** the manual
-   swift15 scenario (design §17) ran live — profile-only switch `default` → `slot-2` saved
+   swift15 scenario (design §17) ran live — slot-only switch `default` → `slot-2` saved
    `p0__<key>.slot` with no backend restart, the switch back saved `p2__<key>.slot` and
    restored `p0__<key>.slot`, and the prompt-eval skipped the restored prefix
    ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) §19c). **3.3a/3.3b (2026-11-01):**
@@ -482,11 +482,11 @@ Short list; details and reasoning in [`docs/unreviewed-areas.md`](docs/unreviewe
    were all re-derived and upheld.
 5. Resumable streams are keyed by `conv::model` in **llama.cpp's** replay buffer — there is no
    gateway-side registry and the UI's replay offset is per conversation id in `localStorage`, so two
-   profile prefixes sharing one conversation id are not isolated. Phase 4 did not touch it —
+   slot prefixes sharing one conversation id are not isolated. Phase 4 did not touch it —
    it is an open decision, ask before fixing ([`docs/unreviewed-areas.md`](docs/unreviewed-areas.md)
    §16b, [`AGENTS.md`](AGENTS.md) §5).
 6. ~~The admin API can start a backend with arbitrary arguments …~~ **Closed 2026-11-16 (P5.5, D47):**
-   the admin API is deleted, so there is no longer a way to start a backend that bypasses the profile
+   the admin API is deleted, so there is no longer a way to start a backend that bypasses the slot
    policy, the activation lock, the §9 case table and the tracked chat model. `/model` (P5.4) is the
    read/write handle that replaced it.
 

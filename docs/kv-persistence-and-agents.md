@@ -121,7 +121,7 @@ files; the legacy `static_config_files/` stay as they are until their aliases ar
 * **`kv`** is a *proposal*, not a field: the shipped `AgentConfiguration` has no `kv` block, so a
   file carrying one loads with the block silently ignored (unknown fields are not rejected).
   Today's real knobs are host-level: `--kv-cache-persistence-location`, `--kv-cache-max-gb`,
-  `--kv-cache-min-tokens`, `--kv-cache-profiles`; `slots` would be `--parallel` and is not
+  `--kv-cache-min-tokens`, `--kv-cache-slots`; `slots` would be `--parallel` and is not
   implemented (`agentic-state/SLOTS_VS_PROFILES.md`). Same for `spec-type`: a list is not
   deserialisable into `Option<String>`, which is why the examples below must be strings.
 
