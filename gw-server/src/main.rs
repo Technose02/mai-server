@@ -899,7 +899,16 @@ async fn create_app(
     });
 
     let router = Router::new()
+        // the api surface
         .merge(application::open_ai_router(
+            config.clone(),
+            security_config.clone(),
+        ))
+        // the chat surface: the `/chat` ui proxy, the tracked chat model route, `/model` & `/stop`.
+        // Merged separately because it is a self-contained module on its way out - when the chat
+        // frontend becomes external (open-webui et al.), this line and `chat_router.rs` go, and the
+        // api above is untouched.
+        .merge(application::chat_router(
             config.clone(),
             security_config.clone(),
         ))

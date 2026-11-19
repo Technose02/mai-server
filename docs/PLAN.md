@@ -23,6 +23,14 @@ measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow; shap
 **Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the live guide (state, the rules as
 implemented, the catalogue, open work in priority order, the traps, and a two-minute verification recipe).
 
+**Backend abstraction (agreed 2026-11-19, not yet implemented):** the design is written down in
+`agentic-state/BACKEND_ABSTRACTION_DESIGN.md` — gw-server supplies only `(slot, alias)`, the engine owns
+persistence and its own file, capabilities are optional (`SlotCacheOutPort`), variations (vulkan/rocm,
+which binary) live inside the engine's config, and **the chat surface is deliberately llama.cpp-shaped
+and on its way out**. The chat surface already lives in its own module (`application/chat_router.rs`,
+with the neutral plumbing in `application/completions.rs`), so removing it later leaves the API surface
+untouched. Steps A-D are in §9 of that note.
+
 **Next:** the one §29e item left (a *second* concurrent SD request on the same `sd_config`), then the
 catalogue-wide `memory-gib` declarations — still derived, not measured per agent. P3.3's cold-box arm,
 R5, §29e/B3 (D78) and P5.6 (D76) all closed 2026-11-17/18. Every gate number lives in

@@ -433,9 +433,10 @@ impl TestApp {
         });
 
         TestApp {
-            // the real routers under test — the SD route is mounted next to the chat route exactly as
-            // `main.rs` does it (P6.1 exercises the borrow through the real handler)
+            // the real routers under test — the API, the chat surface and the SD route are mounted
+            // exactly as `main.rs` does it (P6.1 exercises the borrow through the real handler)
             router: application::open_ai_router(config.clone(), security.clone())
+                .merge(application::chat_router(config.clone(), security.clone()))
                 .merge(application::stable_diffusion_router(config, security)),
             client_captures: captures,
             ensure_any_calls,
@@ -1388,7 +1389,9 @@ mod upstream {
             }
         }
 
-        application::open_ai_router(Arc::new(Cfg(service)), security)
+        let cfg = Arc::new(Cfg(service));
+        application::open_ai_router(cfg.clone(), security.clone())
+            .merge(application::chat_router(cfg, security))
     }
 }
 
