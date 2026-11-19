@@ -75,7 +75,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError>;
     /// **CHAT ROUTE** (the bare host: `/chat/…`, `/api/v1/…`). Resolve the chat model — the
-    /// `/model <alias>` prefix, else the tracked `chat_model_alias`, else `DEFAULT_CHAT_LLM` — make
+    /// `/model <alias>` prefix, else the tracked `chat_model_alias`, else `DEFAULT_LLM` — make
     /// it served on the default profile, **record** it, and return the alias actually served so the
     /// router can rewrite `payload["model"]` (D44). A failed activation records nothing.
     async fn ensure_chat_model_is_served(
@@ -93,7 +93,7 @@ pub trait ModelsServiceInPort: Send + Sync + 'static {
         cancel: &Arc<dyn RequestCancel>,
     ) -> Result<(), ActivationError>;
 
-    /// The alias the chat route converses with: the tracked one, or `DEFAULT_CHAT_LLM` when
+    /// The alias the chat route converses with: the tracked one, or `DEFAULT_LLM` when
     /// nothing has been tracked yet — and also when the tracked alias no longer resolves (agent
     /// file removed/renamed), which is dropped with a warning so it cannot pin every model-less
     /// chat request to `503`.

@@ -40,7 +40,7 @@ pub struct KvSlotState {
     pub dirty: HashMap<(Profile, String), bool>,
     pub last_n_prompt_tokens: HashMap<(Profile, String), u64>,
     /// The alias the **chat route** converses with (D44). `None` until the first chat request,
-    /// which resolves to `DEFAULT_CHAT_LLM`. Only the chat route writes it; API routes read it as
+    /// which resolves to `DEFAULT_LLM`. Only the chat route writes it; API routes read it as
     /// their model-less fallback and never touch it (D45) — that is why the running process no
     /// longer selects the model for a model-less request.
     pub chat_model_alias: Option<String>,
@@ -1056,9 +1056,9 @@ impl ModelsServiceInPort for DefaultModelsService {
     }
 
     fn get_default_languagemodel_alias(&self) -> String {
-        let default_chat_llm = std::env::var(crate::DEFAULT_CHAT_LLM_ENV)
+        let default_chat_llm = std::env::var(crate::DEFAULT_LLM_ENV)
             .ok()
-            .unwrap_or(crate::DEFAULT_CHAT_LLM.into());
+            .unwrap_or(crate::DEFAULT_LLM.into());
         info!("default llm for chat is '{default_chat_llm}'");
 
         default_chat_llm
@@ -4417,14 +4417,14 @@ mod kv_state_tests {
     fn chat_model_service() -> (DefaultModelsService, Arc<std::sync::Mutex<KvSlotState>>) {
         let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
         let cfg_b = test_args("modelB", "/models/b.gguf", ContextSize::T8192);
-        // a model-less chat request resolves to the deployment default (`DEFAULT_CHAT_LLM`, or the
+        // a model-less chat request resolves to the deployment default (`DEFAULT_LLM`, or the
         // env override) — that name must resolve here too, or the fixture would test a 503
         let mut configs = HashMap::from([
             ("modelA".to_owned(), cfg_a.clone()),
             ("modelB".to_owned(), cfg_b.clone()),
         ]);
-        configs.insert(crate::DEFAULT_CHAT_LLM.to_owned(), cfg_a.clone());
-        if let Ok(override_name) = std::env::var(crate::DEFAULT_CHAT_LLM_ENV) {
+        configs.insert(crate::DEFAULT_LLM.to_owned(), cfg_a.clone());
+        if let Ok(override_name) = std::env::var(crate::DEFAULT_LLM_ENV) {
             configs.insert(override_name, cfg_a.clone());
         }
         let loader = Arc::new(TestLoader { configs });
@@ -4533,7 +4533,7 @@ mod kv_state_tests {
         let dir = temp_store_dir("p56-restore");
         let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
         let mut configs = HashMap::from([("modelA".to_owned(), cfg_a.clone())]);
-        configs.insert(crate::DEFAULT_CHAT_LLM.to_owned(), cfg_a.clone());
+        configs.insert(crate::DEFAULT_LLM.to_owned(), cfg_a.clone());
         let loader = Arc::new(TestLoader { configs });
         let llm = TestController::new(
             Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
@@ -4586,7 +4586,7 @@ mod kv_state_tests {
         let dir = temp_store_dir("p56-persist");
         let cfg_a = test_args("modelA", "/models/a.gguf", ContextSize::T8192);
         let mut configs = HashMap::from([("modelA".to_owned(), cfg_a.clone())]);
-        configs.insert(crate::DEFAULT_CHAT_LLM.to_owned(), cfg_a.clone());
+        configs.insert(crate::DEFAULT_LLM.to_owned(), cfg_a.clone());
         let loader = Arc::new(TestLoader { configs });
         let llm = TestController::new(
             Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Running(

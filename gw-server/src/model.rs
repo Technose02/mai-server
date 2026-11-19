@@ -16,21 +16,6 @@ pub trait ApplicationConfig: Send + Sync + 'static {
     fn models_service(&self) -> Arc<dyn ModelsServiceInPort>;
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort>;
 
-    /// when true the chat-ui document route does NOT try to get a language
-    /// model served before forwarding (used by test/fixture instances that
-    /// must never spawn real llama-server processes)
-    fn skip_chatui_model_ensure(&self) -> bool {
-        false
-    }
-
-    /// when true `/chat/sw.js` is forwarded to the backend, i.e. the upstream
-    /// pwa service worker stays active. Defaults to false: the upstream worker
-    /// precaches the document + bundle and pins a stale ui across backend
-    /// rebuilds when the ui is served under the `/chat` prefix.
-    fn serve_chatui_pwa_service_worker(&self) -> bool {
-        false
-    }
-
     /// How many entries of the profile table are enabled (`--kv-cache-profiles`, **the first N
     /// table entries** — entry 0 is the chat profile and is not a URL, so the default of 3 routes
     /// `slot-1` and `slot-2`; see `Profile::has_url_segment`). Gates the `/{profile}/api/v1/…` routes:

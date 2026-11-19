@@ -24,8 +24,12 @@ pub mod infrastructure;
 pub mod model;
 
 // OVERRIDES FOR ENV-VARS
-const DEFAULT_CHAT_LLM_ENV: &str = "DEFAULT_CHAT_LLM";
-/// Fallback when `DEFAULT_CHAT_LLM` is unset.
+pub const DEFAULT_LLM_ENV: &str = "DEFAULT_LLM";
+/// The **default language model** — the alias a model-less request resolves to, on the API routes
+/// long-term and on the chat route (which tracks its own alias and falls back to this one).
+///
+/// It is no longer called `DEFAULT_CHAT_LLM`: the chat surface is on its way out (see
+/// `application/chat_router.rs`) while "there is a default model" is a concept the API keeps.
 ///
 /// **Never point this at a model whose footprint exceeds ~half of RAM.** Measured 2026-11-13: with the
 /// 104 GiB MoE as the default, opening the chat page started an 82 GiB device allocation; with the
@@ -33,7 +37,7 @@ const DEFAULT_CHAT_LLM_ENV: &str = "DEFAULT_CHAT_LLM";
 /// (`amdgpu_vm_validate() failed`, `vk::Queue::submit: ErrorDeviceLost`) and the machine froze.
 /// The 27B (18 GiB, 18.2 t/s with its MTP head) leaves the desktop room. The big agents stay
 /// available by name for a deliberate switch on a cold box. Keep this and `.env` in step.
-const DEFAULT_CHAT_LLM: &str = "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max";
+pub const DEFAULT_LLM: &str = "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max";
 
 pub const LLAMACPP_EXECDIR_LLM_ENV: &str = "LLAMACPP_EXECDIR_LLM";
 pub const LLAMACPP_EXECDIR_LLM: &str = "/data0/inference/llama.cpp"; // "/data0/inference/llama-cpp-kolibri-1/llama.cpp"

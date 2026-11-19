@@ -651,7 +651,6 @@ struct MyAppState {
     embeddingmodelmanager_service: Arc<dyn ModelManagerServiceInPort>,
     models_service: Arc<dyn ModelsServiceInPort>,
     stable_diffusion_service: Arc<dyn StableDiffusionServiceInPort>,
-    run_options: RunOptions,
     kv_cache: KvCacheConfig,
 }
 
@@ -678,14 +677,6 @@ impl ApplicationConfig for MyAppState {
 
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort> {
         self.stable_diffusion_service.clone()
-    }
-
-    fn skip_chatui_model_ensure(&self) -> bool {
-        self.run_options.skip_chatui_model_ensure
-    }
-
-    fn serve_chatui_pwa_service_worker(&self) -> bool {
-        self.run_options.chat_pwa
     }
 
     fn kv_cache_profile_count(&self) -> usize {
@@ -894,7 +885,6 @@ async fn create_app(
         embeddingmodelmanager_service,
         models_service,
         stable_diffusion_service,
-        run_options: run_options.clone(),
         kv_cache: kv_startup.config.clone(),
     });
 
@@ -911,6 +901,10 @@ async fn create_app(
         .merge(application::chat_router(
             config.clone(),
             security_config.clone(),
+            application::chat_router::ChatUiOptions {
+                ensure_chat_model_on_document: !run_options.skip_chatui_model_ensure,
+                forward_pwa_service_worker: run_options.chat_pwa,
+            },
         ))
         .merge(application::stable_diffusion_router(
             config.clone(),

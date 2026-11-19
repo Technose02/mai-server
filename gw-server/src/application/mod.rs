@@ -7,7 +7,7 @@ pub mod model;
 // the shared plumbing every completion request uses (neutral: neither chat nor api semantics)
 mod completions;
 // the chat surface - deliberately llama.cpp-shaped and slated for removal (see the file's header)
-mod chat_router;
+pub mod chat_router;
 // the api surface - this is what survives the chat surface's removal
 mod openairouter;
 
@@ -25,8 +25,9 @@ pub fn open_ai_router(
 pub fn chat_router(
     config: Arc<dyn ApplicationConfig>,
     security_config: Arc<dyn SecurityConfig>,
+    options: chat_router::ChatUiOptions,
 ) -> Router {
-    chat_router::create_router(config, security_config)
+    chat_router::create_router(config, security_config, options)
 }
 
 pub fn stable_diffusion_router(

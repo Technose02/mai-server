@@ -735,7 +735,7 @@ open checks U1-U9).
 ### 21.1 What this fixes
 
 `post_chat_completions_impl` resolves the model as `/model` prefix > payload `model` > **the alias
-the running process happens to carry** > `DEFAULT_CHAT_LLM`. The third term is a process property, so
+the running process happens to carry** > `DEFAULT_LLM`. The third term is a process property, so
 a request that names no model runs on whatever last loaded a model — which is precisely what happens
 when a browser chat (no slot part) is interleaved with an MCP tool's own completion on
 `/slot-1/api/v1/…` naming another model. The same resolved string also chooses the agent's
@@ -794,7 +794,7 @@ stays true: routing decides *which rule* picks the alias, never *which model*.
 fact: *which conversation the one slot belongs to*. Resolution and recording happen inside the D40
 activation lock, so the tracked alias and the served configuration cannot desynchronize; write only
 on a successful activation with a resolvable alias; on read, an alias that no longer resolves is
-dropped with a `warn` and falls back to `DEFAULT_CHAT_LLM` (otherwise a deleted agent pins every chat
+dropped with a `warn` and falls back to `DEFAULT_LLM` (otherwise a deleted agent pins every chat
 request to `503` with no way out). The port exposes two methods rather than one with a flag —
 `ensure_chat_model_is_served(command) -> String` and `ensure_api_model_is_served(profile, alias)` —
 so "an API route cannot move the chat model" is a property of the type, not of discipline.

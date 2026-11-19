@@ -34,20 +34,35 @@ use futures_util::stream;
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
+/// The two deployment switches that exist **only** for the chat surface. They used to sit on
+/// `ApplicationConfig` (the trait every service sees), which is exactly the kind of leak this module
+/// exists to stop: they are passed in here instead, and disappear with the module.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChatUiOptions {
+    /// serve the upstream ui model on a document load (off for fixtures that must not spawn backends)
+    pub ensure_chat_model_on_document: bool,
+    /// forward the upstream pwa service worker instead of the kill switch (opt-in, see
+    /// `chat_ui_service_worker`)
+    pub forward_pwa_service_worker: bool,
+}
+
 /// state shared by the chat-ui routes
 #[derive(Clone)]
 struct ChatUiState {
     config: Arc<dyn ApplicationConfig>,
     security_config: Arc<dyn SecurityConfig>,
+    options: ChatUiOptions,
 }
 
 pub fn create_router(
     config: Arc<dyn ApplicationConfig>,
     security_config: Arc<dyn SecurityConfig>,
+    options: ChatUiOptions,
 ) -> Router {
     let chat_ui_state = ChatUiState {
         config: config.clone(),
         security_config: security_config.clone(),
+        options,
     };
 
     // --- the chat completion route --------------------------------------------
@@ -74,7 +89,7 @@ pub fn create_router(
         // on /chat/sw.js. see chat_ui_service_worker for why we do not forward it
         .route("/chat/sw.js", get(chat_ui_service_worker))
         .route("/chat/{*path}", any(chat_ui_dispatch))
-        .with_state(chat_ui_state);
+        .with_state(chat_ui_state.clone());
 
     // root-absolute read-endpoints used by the upstream ui
     let chat_ui_open_aliases = Router::new()
@@ -85,9 +100,13 @@ pub fn create_router(
         // requested at the origin root, not under /chat
         .route("/build.json", get(forward_ui))
         .route("/_app/version.json", get(forward_ui))
-        // legacy root-scoped service worker registrations (pre /chat era)
-        .route("/sw.js", get(root_service_worker))
         .with_state(config.clone());
+
+    // legacy root-scoped service worker registrations (pre /chat era) - it needs the chat options,
+    // so it carries the chat-ui state rather than the bare config
+    let legacy_service_worker = Router::new()
+        .route("/sw.js", get(root_service_worker))
+        .with_state(chat_ui_state);
 
     let chat_ui_secured_aliases = Router::new()
         .route("/models", any(forward_ui))
@@ -108,6 +127,7 @@ pub fn create_router(
         .merge(chat_ui)
         .merge(chat_ui_open_aliases)
         .merge(chat_ui_secured_aliases)
+        .merge(legacy_service_worker)
 }
 /// `/chat` must be redirected to `/chat/`: the ui is a single-page app whose
 /// relative urls are resolved against the document url, so the trailing slash is
@@ -187,7 +207,7 @@ async fn chat_ui_document_for(
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
     let cancel = request_cancel();
-    if !state.config.skip_chatui_model_ensure() {
+    if state.options.ensure_chat_model_on_document {
         // D44: opening the page must neither force the env default nor fight the tracked chat
         // model — it ensures whatever the chat is actually conversing with.
         let default_model_alias = state.config.models_service().current_chat_model().await;
@@ -229,7 +249,7 @@ async fn chat_ui_service_worker(
     State(state): State<ChatUiState>,
     request: Request,
 ) -> Response<Body> {
-    if state.config.serve_chatui_pwa_service_worker() {
+    if state.options.forward_pwa_service_worker {
         // opt-in: forward the real worker and keep upstream pwa behaviour
         return match state
             .config
@@ -246,12 +266,10 @@ async fn chat_ui_service_worker(
 }
 
 /// same as `chat_ui_service_worker`, for legacy root-scoped registrations
-async fn root_service_worker(
-    State(application_config): State<Arc<dyn ApplicationConfig>>,
-    request: Request,
-) -> Response<Body> {
-    if application_config.serve_chatui_pwa_service_worker() {
-        return match application_config
+async fn root_service_worker(State(state): State<ChatUiState>, request: Request) -> Response<Body> {
+    if state.options.forward_pwa_service_worker {
+        return match state
+            .config
             .openai_chat_completions_service()
             .forward_ui_request(request)
             .await

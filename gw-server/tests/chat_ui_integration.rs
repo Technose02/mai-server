@@ -385,9 +385,6 @@ impl ApplicationConfig for TestConfig {
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort> {
         self.stable_diffusion.clone()
     }
-    fn skip_chatui_model_ensure(&self) -> bool {
-        self.skip_chatui_model_ensure
-    }
 }
 
 struct TestApp {
@@ -436,7 +433,14 @@ impl TestApp {
             // the real routers under test — the API, the chat surface and the SD route are mounted
             // exactly as `main.rs` does it (P6.1 exercises the borrow through the real handler)
             router: application::open_ai_router(config.clone(), security.clone())
-                .merge(application::chat_router(config.clone(), security.clone()))
+                .merge(application::chat_router(
+                    config.clone(),
+                    security.clone(),
+                    application::chat_router::ChatUiOptions {
+                        ensure_chat_model_on_document: !skip_chatui_model_ensure,
+                        forward_pwa_service_worker: false,
+                    },
+                ))
                 .merge(application::stable_diffusion_router(config, security)),
             client_captures: captures,
             ensure_any_calls,
@@ -1384,14 +1388,14 @@ mod upstream {
                 Arc::new(MockStableDiffusionService)
             }
             // fixture: never spawn real processes
-            fn skip_chatui_model_ensure(&self) -> bool {
-                true
-            }
         }
 
         let cfg = Arc::new(Cfg(service));
-        application::open_ai_router(cfg.clone(), security.clone())
-            .merge(application::chat_router(cfg, security))
+        application::open_ai_router(cfg.clone(), security.clone()).merge(application::chat_router(
+            cfg,
+            security,
+            application::chat_router::ChatUiOptions::default(),
+        ))
     }
 }
 
