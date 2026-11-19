@@ -387,7 +387,21 @@ Retention: the pinned pair plus up to two newer per backend; `prune` deletes unp
 days. The two trees that exist today stay where they are (`build-vulkan`, `build-rocm`) — their binaries
 carry those paths in `RUNPATH`, and they are the current pin; `builds.csv` records that they are `dd6b945be`.
 
-### The build scripts (`build_vulkan.sh`, `build_rocm.sh`, rewritten)
+### The build scripts (built 2026-11-19: `tools/llama-build/` + the checkout copies)
+
+The tooling exists now: `build_vulkan_versioned.sh`, `build_rocm_versioned.sh`, `deps_vulkan.sh`
+(tracked in `tools/llama-build/`, working copies next to the checkout; upstream's `build_*.sh` are
+untouched on purpose). Measured while writing them: `VULKAN_AMD_COMPAT` and
+`GGML_HIP_ROCWMMA_FATTN` **no longer exist upstream** (they linger only in the old generated
+`ggml-config.cmake`) and are dropped; `HIP_LAUNCH_BLOCKING=1` is dropped from the build (debug
+switch); `BUILD_SHARED_LIBS` is passed explicitly because upstream now defaults it **ON** on Linux.
+Each script: idempotent (target exists → exit 0), builds from a detached `git worktree`, configures
+into the final `<tree>-<sha10>` name, builds, then runs the `ldd` self-containment guard and appends
+a `builds.csv` row. The measuring side is `bench_profiles.py` (examination repo): it reuses a
+**captured production argv** and only swaps the binary, so a new build is measured while every
+profile still points at the old one, and `--gate` fails on more than 5 % decode loss.
+
+### The original plan text (kept for the reasoning)
 
 Signature: `./build_vulkan.sh [ref]` (default `HEAD`), output `build-vulkan-<sha10>`.
 
