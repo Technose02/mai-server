@@ -1,3 +1,23 @@
+## 0. Terms (fix these before arguing about them)
+
+Used inconsistently in previous sessions; from here on they mean exactly this.
+
+| term | is | is **not** |
+| --- | --- | --- |
+| **agent** | one catalogue entry — one JSON file, one `AgentConfiguration`: a **fixed process configuration** (the `model` identity + `runtime` + `request-defaults` + `capabilities` + `backend`), reachable by exactly one **primary name** (the `agent` field, the routing key) and its **aliases**. One agent = one process group (D73). | a model file (several agents may sit on the same GGUF with different `runtime` — mlock vs cpu-moe, 65 k vs 262 k), an engine (an agent *names* one), a profile/slot (orthogonal), a request |
+| **alias** | an additional **name** of an agent (`aliases[]`). Same process as its agent, may differ only in `request-defaults` (D75). | a second process, a model switch |
+| **model** | the weights: a GGUF shard set, optionally with `mmproj` and/or a draft head. Several agents can share one. | an agent |
+| **engine** (≡ **backend kind**) | the inference implementation that runs as a process and speaks OpenAI HTTP: `llama-cpp` today, `strata`/`darkstar` in theory. Selected by `backend.kind`. | a build or a graphics API |
+| **role** | which of the two engine instances: **completions** (slot-bearing) or **embeddings** (alias only, one process for all profiles). | a kind — both roles use the same kind today |
+| **executable** | one concrete binary of an engine kind, e.g. `build-rocm/bin/llama-server`. Lives inside the kind's config. | a graphics-backend enum; the *path* is the only thing that says vulkan or rocm |
+| **profile** / **slot** | the same thing seen from two sides: `p0…p9` (KV identity, gw-server's) and `slot-0…slot-9` (the engine-facing number). The chat profile has no URL (D43). | an engine slot in the llama.cpp sense — `--parallel` stays 1 (D71) |
+| **route** | an HTTP surface: the chat route (llama.cpp-shaped, leaving), the API routes (long-term), the SD route (long-term, separate). | a service or an engine |
+| **job** | one unit of work a process performs on demand — today only the SD render (`sd-cli`). | a supervised process |
+
+**Consequence for "per agent" decisions**: a setting that varies *per process configuration* is per
+agent (e.g. `executable`, `env`, `runtime`); a setting that is the same for the whole deployment is
+deployment configuration (env vars, `cache_root`, ports).
+
 # Backend abstraction + KV-cache ownership — agreed design (2026-11-19)
 
 Status: **design agreed with the operator, nothing implemented except the chat-surface split**
@@ -169,6 +189,22 @@ behind the same port; nothing in gw-server would move.
 Known wart, unchanged by this plan: `get_default_embeddingmodel_alias()` returns the literal `"bge-m3"`.
 If we want symmetry with `DEFAULT_LLM` that is its own small change (see §9b-8).
 
+## 6c. Image generation is **not** an engine (operator decision, 2026-11-19)
+
+`stable-diffusion.cpp` is not a managed backend-server process: there is no process we keep alive on a
+port, we execute a backend *application* on demand for one **job**. It therefore stays exactly what it is
+today — `stablediffusionrouter.rs` + `defaultstablediffusionservice.rs` + the pool borrow (B3/D78) — and
+is **out of scope for this abstraction**, on purpose: there is no alternative implementation in sight, and
+its lifetime (a render, not a slot) does not fit the engine contract.
+
+It is, however, **meant to stay long-term**, unlike the chat surface. The difference in intent is the
+design: chat is a mixed frontend+backend concept that will be replaced by an external frontend; SD is a
+backend capability the gateway keeps, and it becomes its own route pair for good.
+
+One consequence of decision 2 (no `--vulkan/--rocm` in gw-server): SD needs its executable from somewhere
+else, so it takes a deployment env var (`SD_CLI_EXECUTABLE`, optional `SD_CLI_ENV`) — see step A5. Nothing
+else about SD changes.
+
 ## 7. Configuration shape (operator decision, 2026-11-19)
 
 **Nothing engine-specific may sit next to the discriminator.** Different engines do not merely differ in
@@ -254,6 +290,22 @@ Read §9b (decisions) first — four of the steps below change shape depending o
 Each step names the *real* touchpoints (verified 2026-11-19 by reading them), its tests, and its
 acceptance. A step is done when its acceptance holds and the gate set is green.
 
+### A0 — ten slots, no flag (first, its own commit)
+
+Operator decision: first, because it is the only step that changes user-visible routing
+(`slot-3…slot-9` start to route) and it is independent of all backend work.
+
+* `gw-server/src/domain/profile.rs`: append `p4…p9` / `slot-4…slot-9` to `PROFILES`; **delete
+  `DEFAULT_ENABLED_PROFILES`, the `--kv-cache-profiles` / `KV_CACHE_PROFILES` plumbing and
+  `Profile::enabled(n)`** — all ten entries exist and all route (`Profile::has_url_segment` still
+  distinguishes the chat profile, which has no URL).
+* Same commit: the five `run_*.sh` launchers drop the flag, `README.md` + `AGENTS.md` drop the sentence
+  about "the flag counts table entries", `docs/kv-cache-profiles.md` §4-5 records the simplification.
+* Tests: the table has ten entries with unique url names and file stems; `slot-9` **routes**; `default`
+  and an unknown name still 404 with their distinct log lines (D46's three classes collapse to two).
+* Note: more routable surface means more KV files, which the age/cap policy bounds (§4).
+
+
 ### A1 — config: a `backend` block (`kind`, `executable`, `env`)
 
 * `staticmodelconfig/src/model/agentconfiguration.rs`
@@ -299,17 +351,14 @@ acceptance. A step is done when its acceptance holds and the gate set is green.
   `none` disables it; the log line appears in both states (enabled/disabled).
 * Docs: README flags table, `docs/kv-cache-profiles.md` §10.
 
-### A4 — ten slots, and no flag
+### A5 — SD takes its executable from deployment configuration
 
-* `gw-server/src/domain/profile.rs`: append `p4…p9` / `slot-4…slot-9` to `PROFILES`; **delete
-  `DEFAULT_ENABLED_PROFILES`, the `--kv-cache-profiles` / `KV_CACHE_PROFILES` plumbing and
-  `Profile::enabled(n)`** — all ten entries exist and all route (`Profile::has_url_segment` still
-  distinguishes the chat profile, which has no URL).
-* Same commit: the five `run_*.sh` launchers drop the flag, `README.md` + `AGENTS.md` drop the sentence
-  about "the flag counts table entries", `docs/kv-cache-profiles.md` §4-5 records the simplification.
-* Tests: the table has ten entries with unique url names and file stems; `slot-9` **routes**; `default`
-  and an unknown name still 404 with their distinct log lines (D46's three classes collapse to two).
-* Note: more routable surface means more KV files, which the age/cap policy bounds (§4).
+* `gw-server/src/main.rs:882`: `STABLEDIFFUSIONCPP_EXEDIR` + `AcceleratorBackend::stablediffusioncpp_command()`
+  → `SD_CLI_EXECUTABLE` (env, full path; `SD_CLI_ENV` optional). A missing value disables the SD route with
+  a clear log line instead of guessing a build directory.
+* No port, no engine trait, no slot: SD keeps `process_prompt`/`abort_all`/`await_job_idle` as they are
+  (§6c). This step exists only so decision 2 can delete `AcceleratorBackend`.
+* Tests: the env var is honoured; missing → SD route answers 503 with a reason, everything else unaffected.
 
 ### B1 — `SlotCacheOutPort`, and the store moves into the engine
 
@@ -377,21 +426,12 @@ darkstar, …) is a separate decision with its own design (capabilities, argv ma
 | 7 | **No `--kv-cache-profiles` at all.** The table is fixed at ten and all ten route. |
 | 8 | **`DEFAULT_EMBEDDINGS`** (const + env) replaces the hardcoded `"bge-m3"`, symmetric with `DEFAULT_LLM`. |
 
-### Still open (raised by answers 1-2; needed before A1/A2)
+| 9 | *(proposed under the §0 definition of "agent")* `backend.config.executable` is **optional per agent**; when absent the **deployment** supplies a default **per role**: `LLAMACPP_LLM_EXECUTABLE`, `LLAMACPP_EMBEDDINGS_EXECUTABLE`. Per role, because they are two processes on two ports that may run different builds. Precedence: agent > env(role) > **a clear failure** (no compiled-in path, so gw-server holds no graphics knowledge). |
+| 10 | *(proposed)* The global env is just the gateway's process environment (the launcher sets `GGML_VK_VISIBLE_DEVICES`, `RADV_PERFTEST` — they are environment, and `run_rocm.sh`/`run_vulkan.sh` already exist to be that one place). An agent's `backend.config.env` **adds/overrides** per key for its child. No merge logic in gw-server beyond "child inherits, agent overlays". |
+| 11 | **Image generation is not an engine** and is out of scope (§6c): on-demand *job*, no supervised process, no alternative in sight. It keeps its route+service pair **long-term** (unlike chat), and only gains `SD_CLI_EXECUTABLE` (step A5) so decision 2 can delete `AcceleratorBackend`. |
+| 12 | **Ten slots land first, as their own commit** (step A0). |
 
-9. **The deployment-wide default executable.** With `--vulkan/--rocm` gone, something must answer "which
-   binary does the agent that does not name one use?" Options: (a) an env var holding a **full path**
-   (`LLAMACPP_LLM_EXECUTABLE`, `LLAMACPP_EMBEDDINGS_EXECUTABLE`, `SD_CLI_EXECUTABLE`) — **recommended**:
-   one switch for the whole box, no graphics concept in code, and `run_rocm.sh` / `run_vulkan.sh` stay
-   one-liners; or (b) every agent file carries `executable` (49 edits now, and a wholesale switch means
-   editing all 49); or (c) a per-checkout default constant (least flexible).
-10. **`GGML_VK_VISIBLE_DEVICES` / `RADV_PERFTEST`**: move them into the launcher scripts (recommended —
-    they are environment, already set once per run) or repeat them in agents' `env`?
-11. **Stable diffusion has no config file** — its 17 jobs are Rust templates (`SDApi` →
-    `z_image_turbo_job()` …). "The backend moves into configuration" therefore needs a decision for SD:
-    (a) a `sd-cli` executable path from deployment env only (recommended for now — smallest change, and SD
-    stays llama.cpp-adjacent), or (b) a real JSON catalogue for SD jobs (bigger, and it changes the SD
-    route's config names).
-12. **Where does the ten-slot change land** — its own commit (as A4) before A1, or folded into A1? It is
-    independent of the backend work and touches launchers/docs; **recommended: its own commit, first**,
-    because it is the only piece that changes user-visible routing.
+### Still open
+
+Nothing blocking. Two answers above (9, 10) are my reading of "see 9" under the new §0 definition and
+need one word of confirmation; everything else is decided.
