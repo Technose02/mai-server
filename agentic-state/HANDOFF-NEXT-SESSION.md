@@ -8,8 +8,9 @@ says "estimated". **The working tree is `/data0/dev/rust/mai-server-vibe`** (it 
 | | |
 |---|---|
 | branch / tip | **`chat-model-tracking`** — the session's commits are `761d29c` … `e6ffa6f` (+ the close-out commits). `branch-for-research-only` was fast-forwarded into it on 2026-11-14 |
-| gates | `cargo test --release --workspace -- --test-threads=1` → **162 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
-| catalogue | **49 files = 49 process groups**, **106 names** (49 agent names + 57 aliases), **589 `/v1/models` entries**; 47 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts (renamed 2026-11-17, §3) |
+| gates | `cargo test --release --workspace -- --test-threads=1` → **161 + 13 + 43 + 24 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain, §9) |
+| catalogue | **49 profiles = 49 process groups**, **106 model ids** (49 profile names + 57 aliases), **589 `/v1/models` entries**; 47 `mlock`, 2 `cpu-moe`, zero `mmap`+GPU-experts. Each file's JSON key is `profile` (renamed 2026-11-19) |
+| vocabulary | **profile** = how one model is served (catalogue entry) · **model id** = a client-facing name (profile name + aliases) · **slot** = KV identity `p0…p9` · **engine/kind** + **executable** = how the process is produced (2026-11-19, B) |
 | binary | `target/release/gw-server` — **rebuild after any move of the checkout** (§7.1) |
 | box | nothing of the session's left running; two *foreign* gateways were live during it (see §7.9) |
 | tools | `/data0/dev/qwen38_flash_next_examination/`: `audit_agent_configs.py`, `apply_agent_configs.py`, **`fold_alias_configs.py`** (all three read the checkout by path, `MAI_VIBE_CFG` overrides) |
@@ -127,6 +128,19 @@ the only backend a cold-box `mmap` agent could run on.
   mapped, so `ps` shows ~115 GB used. That is the design, not a leak.
 
 ## 4. Open work, in priority order
+
+**The active work is the backend abstraction — read `agentic-state/BACKEND_ABSTRACTION_DESIGN.md`
+first.** Its §0 is the vocabulary (profile / model id / slot / engine / executable), §7 the config
+shape, §9 the steps with their files/tests/acceptance, §9b the decisions (all answered; one open:
+whether a bad `executable` path skips the profile (current choice) or fails the load).
+
+Done on 2026-11-19: **vocabulary B** (`4f12fce` agent→profile, `18924b7` Profile→Slot) and **A0**
+(`09948e5`: ten slots, fixed and all routable, `--kv-cache-profiles` deleted, launchers + docs
+followed). **Next commit is A5** (SD takes `SD_CLI_EXECUTABLE`), then **A1** (required `backend`
+block in all 49 files, stamped by `apply_profile_configs.py --executable`), **A2** (run carries its
+own executable; `group_key` + per-executable build identity + reaper set), **A3** (`cache_root` under
+`$HOME`, always logged), **B1–B3**, **C**.
+
 
 1. **§29e's last item** — a *second* concurrent SD request against the same `sd_config` (serialization
    is verified for two HTTP requests, not for one that retries while the first still streams).
