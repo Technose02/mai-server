@@ -218,27 +218,39 @@ that cannot be resolved is answered with `503`.
 ## Running
 
 ```bash
-# DESKTOP DEFAULT since D64 — ROCm, reserve 6 GiB, lazy embeddings
-./run_rocm.sh            # 27B 19.7 t/s, cpu-moe 262144 14.7 t/s, everything mlock
+# the real one: 0.0.0.0, port 8443, api key from .env
+./run.sh
 
-# full-GPU slot + the legacy `mmap` slots (cold box: 21-22 t/s, needs an empty machine)
-./run_vulkan.sh          # note: `mmap` + GPU experts is refused there above 60 GiB unless
-                         #       ALLOW_LARGE_MMAP=1 — that shape lost the device three times
+# TLS instead of plain HTTP (needs letsencrypt/<domain>/{fullchain,privkey}.pem in this checkout)
+TLS=1 ./run.sh
 
-# direct
-cargo run --release -p gw-server -- --api-key <key> --rocm
+# loopback only: 127.0.0.1, port 11434, no TLS, no key needed
+./run_local.sh
 ```
 
-**Why two launchers.** The accelerator is a startup flag, so it applies to every slot in the process.
-ROCm owns the desktop slots (`mlock`, `cpu-moe`) and is measurably faster there (27B 19.73 vs ~18.2
-t/s); Vulkan owns the full-GPU slot, which reaches 21.5-22.4 t/s but only from an essentially empty
-box, and it is the only backend a cold-box `mmap`-with-GPU-experts slot can run on at all (that shape
-needs `ALLOW_LARGE_MMAP=1`; it is refused by default on both backends). The ROCm launcher passes
-`--memfree-reserve-gib 6` — the fully-resident 104 GiB slot (`…-cq8-262k`, 18 t/s at ctx 262144)
-consumes 111 GiB of `MemAvailable`, so the default 8 GiB reserve would refuse it on a normal desktop.
-The launchers pass no slot flag: the table is fixed at ten and all of it routes (2026-11-19). Before
-that a `--kv-cache-profiles N` counted table entries — entry 0 is the chat slot, which has no URL (D43),
-so its default of 3 routed only `slot-1`/`slot-2` and the scripts had to pass 4.
+**One launcher, because the profile picks the backend.** The accelerator used to be a startup flag
+(`--vulkan` / `--rocm`) applying to every slot in the process, which is why there were two launchers.
+Since A1/A2 the binary is a **per-profile** property (`backend.config.executable`) and the gateway
+spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
+a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
+longer exist (passing one only warns). The catalogue is stamped **45 Vulkan / 4 ROCm** — the four
+`qwen3.8-flash-next-ud-q4-k-xl-*` profiles are the ROCm ones, and `-rco` in a name is history, not a
+backend.
+
+What stays deployment-wide is **environment**, and both scripts set it: `GGML_VK_VISIBLE_DEVICES=0`
+and `RADV_PERFTEST=nogttspill` are read by the Vulkan builds and ignored by the ROCm ones (that build
+has no Vulkan backend), and no profile sets `env` itself.
+
+Both scripts pass `--memfree-reserve-gib 6` (`RESERVE_GIB=8 ./run.sh` on a busy desktop): the
+fully-resident 104 GiB slot (`…-cq8-262k`, 18 t/s at ctx 262144) consumes 111 GiB of `MemAvailable`,
+so the default 8 GiB reserve refuses it on a normal desktop. Neither script passes a slot flag: the
+table is fixed at ten and all of it routes (2026-11-19).
+
+**TLS is off by default in `run.sh`**, because the gateway reads
+`letsencrypt/<SERVER_DOMAIN>/*.pem` from a compile-time path and that directory is gitignored and
+absent here — a missing file is a startup panic. Over plain HTTP the **model list** is readable
+without the key (`/v1/models`, the chat UI's discovery route); completions and embeddings are not
+(401 without a valid bearer token).
 Its ctx-65536 sibling (`…-cq8`) consumes 108 (measured 121.2 -> 13.5 GiB available, 2026-11-14) and
 holds ~110 resident.
 See `../LLAMA_STRIX_HALO_KB.md` §12.2 for every measured number.
@@ -247,19 +259,20 @@ The `run_*.sh` scripts write one log file per run to `logs/gateway-<timestamp>.l
 and set `LLAMA_SERVER_SLOTS_DEBUG=1` / `LLAMA_SERVER_SLOTS_N_DIFF=40`, so every KV prefix mismatch
 is printed at WARN into that file.
 
-The accelerator is a **startup flag** (`--vulkan` / `--rocm`) today, and it will become a
-**per-slot property** (`backend.config.executable` + that kind's env) — see
-`agentic-state/BACKEND_ABSTRACTION_DESIGN.md`. Whichever way it is expressed, both builds must come
-from the same llama.cpp commit while the KV manifest records one build identity per executable,
-because KV caches and the models payload refer to that build.
+The accelerator **is** a per-profile property now (`backend.config.executable` + that kind's env,
+step A1/A2) — see `agentic-state/BACKEND_ABSTRACTION_DESIGN.md`. Both builds must come from the same
+llama.cpp commit while the KV header records one build identity per executable, because KV caches and
+the models payload refer to that build (the startup sweep prints one line per build it found).
 
 ### Flags
 
-`--vulkan` · `--rocm` · `-p/--port` (8443 with TLS, 11434 for the local scripts) ·
+`-p/--port` (8443 in `run.sh`, 11434 in `run_local.sh`; 8080 is the default when `--no-https` is
+given and no port is) ·
 `-H/--override-host-ip` · `--no-https` · `-k/--api-key` · `-l/--log-request-info` ·
 `--llamacpp-execdir` · `--llamacpp-llm-port` · `--llamacpp-embeddings-port` ·
-`--memfree-reserve-gib <N>` (guard headroom above a slot's declared footprint, default 8; 6 in
-`run_rocm.sh`) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
+`--memfree-reserve-gib <N>` (guard headroom above a slot's declared footprint, default 8; 6 in both
+launchers) · ~~`--vulkan` / `--rocm`~~ (**gone since A2b** — the profile's `backend.config.executable`
+is the only thing naming a build; passing one now only logs a warning) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
 D65** — it loads on the first embeddings request and is stopped again when an LLM request arrives) ·
 `--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
 

@@ -785,7 +785,9 @@ full-GPU backend, ROCm owns the `cpu-moe`/large-window profile.
 **D64 (2026-11-14) — ROCm becomes the desktop default; the backend switch is guarded at the shape.**
 D63 showed ROCm is the faster *desktop* backend on every agent measured (27B, cpu-moe big, and below) and
 the only one that can serve a 262144 window, so `run_rocm.sh` is the recommended launcher and
-`run_vulkan.sh` stays for the full-GPU 22 t/s profile and the `mmap` agents. The one shape ROCm cannot do —
+`run_vulkan.sh` stays for the full-GPU 22 t/s profile and the `mmap` agents. *(Superseded 2026-11-20:
+there is one launcher, `run.sh` — A1/A2 made the binary a property of the profile, and the four
+`flash-next-ud-q4-k-xl-*` profiles are the ROCm ones.)* The one shape ROCm cannot do —
 `load-mode: mmap` with the experts on the GPU, which **spins at context init** (KB §7.1, D52) — is now
 refused in `run_backend_process` (`rocm_hang_shape`, keyed on the configured binary path) with a message
 naming `mlock`, `cpu-moe` and the Vulkan launcher, so an un-migrated agent fails fast instead of hanging.

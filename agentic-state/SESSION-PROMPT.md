@@ -33,7 +33,7 @@ slot switch **saves and restores** (3182 tokens, 500 MB blobs).
 
 **YOUR TASK, in this order** (each its own commit, gates green, docs in the same commit):
 
-1. **Verify, don't trust**: run handoff §5 (gates, fmt, `./run_rocm.sh`, `/chat/` 200,
+1. **Verify, don't trust**: run handoff §5 (gates, fmt, `./run.sh`, `/chat/` 200,
    `journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate` == 0, the alias line), and add the
    deliverable check: `bench_profiles.py --profile qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 --gate`
    (expect ~18 t/s ROCm, no regression).

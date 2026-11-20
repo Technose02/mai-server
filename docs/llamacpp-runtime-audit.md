@@ -46,8 +46,11 @@ Two consequences that drive everything else:
    the kernel cannot page it out; the only relief valve is the OOM killer. The audit found the
    box at 11.7 GiB available (§5.4).
 
-Runtime switch today: `run_vulkan.sh` (`--vulkan`) / `run_rocm.sh` (`--rocm`); default in
-`AcceleratorBackend` is **RocM**, `.env`-based runs use **Vulkan**. [S]
+Runtime switch today: **none in the gateway** — since A1/A2 the profile names its binary
+(`backend.config.executable`), so there is one launcher (`run.sh`), and `--vulkan`/`--rocm` no longer
+exist. (History, for the rest of this audit: it used to be `run_vulkan.sh` (`--vulkan`) /
+`run_rocm.sh` (`--rocm`); `AcceleratorBackend` defaulted to **RocM** while the `.env`-based runs used
+**Vulkan**.) [S]
 
 ---
 
@@ -102,8 +105,10 @@ client sees 500+ model ids of which ~2/3 cannot start. The UI then requests `-ma
 ## 3. How llama.cpp is used today (actual call chain)
 
 ```
-run_vulkan.sh                     MAISERVER_LOG, LLAMACPP_EXECDIR_LLM, DEFAULT_LLM
-  └─ gw-server main.rs            AcceleratorBackend -> command + env map
+run.sh  (was run_vulkan.sh)       MAISERVER_LOG, LLAMACPP_EXECDIR_LLM, DEFAULT_LLM,
+  └─ gw-server main.rs            each profile's backend.config.executable -> command + env map
+                                  (this audit predates A1/A2: "AcceleratorBackend" was then a
+                                   startup switch, which is why the chain below says so)
       ├─ LlamaCppBackendConfig    LLAMACPP_LLM_PORT=11440, LLAMACPP_EMBEDDINGS_PORT=11441,
       │                           LLAMACPP_EXECDIR_LLM=/data0/inference/llama.cpp
       ├─ DefaultModelsService     threads=8, threads_batch=32, parallel=1   (hardcoded, main.rs)

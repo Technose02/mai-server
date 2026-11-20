@@ -284,7 +284,14 @@ six-suite workspace is how a deterministically failing `staticmodelconfig` test 
 For a live check, spare ports only (§1 rule A): `--no-https --port 18443` with
 `LLAMACPP_LLM_PORT=11450 LLAMACPP_EMBEDDINGS_PORT=11451`. Then `curl -s --compressed -o /dev/null -w
 '%{http_code}' http://127.0.0.1:18443/chat/` → **200**; without `--compressed` the same URL answers
-**415** (pre-existing header quirk, not a failure). A completion goes to **`/api/v1/chat/completions`**
+**415** (pre-existing header quirk, not a failure). A 503 there means no model is served and the
+chat-UI ensure was skipped (`--no-chatui-model-ensure`).
+
+**The launchers are `run.sh` (0.0.0.0, 8443, api key, plain HTTP unless `TLS=1`) and
+`run_local.sh` (127.0.0.1, 11434, no TLS, no key) since 2026-11-20.** `run_rocm.sh` / `run_vulkan.sh`
+/ `run_local_*.sh` are **gone**: they named a backend choice that no longer exists — each profile names
+its own `backend.config.executable` (A1/A2), and one launcher serves them all. If a doc or a shell
+history still says `run_rocm.sh`, the replacement is `run.sh`. A completion goes to **`/api/v1/chat/completions`**
 (the chat route) or `/{slot}/api/v1/…` — the root `/v1/chat/completions` is a deliberate `404`
 (D46), and on the chat route a payload `model` is ignored (D44).
 
@@ -299,7 +306,8 @@ unless the step is about loading a model on purpose.
   serving/memory layer instead of a planned phase: **D56-D67** in `docs/PLAN.md` §2 — the memory guard
   (`MemAvailable` only; `memory-gib` is the MemAvailable a start *consumes*), the load-mode policy
   (`mlock` wherever it fits, `cpu-moe` for the 104 GiB 262144 window, `mmap`+GPU-experts refused),
-  **ROCm as the desktop backend** (`./run_rocm.sh`; Vulkan keeps the full-GPU slot), lazy+evicted
+  **ROCm as the desktop backend** (then `./run_rocm.sh`, now `./run.sh` — the profile names the
+  binary, so a launcher no longer picks a backend; Vulkan keeps the full-GPU slot), lazy+evicted
   embeddings (D65), the page-cache preflight (D58), and a re-derivation of all 98 slot configs from their
   GGUF headers (D66: 96 `mlock`, 2 `cpu-moe`, no `mmap`+GPU-experts left). **The working guide for whoever
   continues is `agentic-state/HANDOFF-NEXT-SESSION.md`** — read it before this file's §5 history.

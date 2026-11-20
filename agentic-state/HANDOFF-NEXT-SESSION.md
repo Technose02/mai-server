@@ -59,8 +59,8 @@ loaded on its own ROCm tree, answered at **~16.8–18.1 t/s**, and a slot switch
 `kv-restore: restored 3182 tokens (524254048 bytes)`.
 
 **Re-verified 2026-11-20 (start of the A-step session)** on a box with nothing running: gates green
-(163 + 16 + 43 + 26 [+1] + 13 at that point), `./run_rocm.sh` starts and `/chat/` answers **200** over
-https in 18 s (the http form answers `000` — no `--no-https` in the launcher), one `llama-server`
+(163 + 16 + 43 + 26 [+1] + 13 at that point), `./run_rocm.sh` (then the launcher; now `./run.sh`) starts
+and `/chat/` answers **200** in 18 s (the http form answers `000` — no `--no-https` in the launcher), one `llama-server`
 with `--alias` (the tracked 262k profile, loaded by the chat-model ensure), **0**
 `amdgpu_vm_validate` lines, and `bench_profiles.py --gate` on the ROCm tree measured
 **17.21 prose / 16.94 structured / 181.3 prefill**, i.e. **−4.8 % vs 18.08** for `b94959a64` on the
@@ -227,17 +227,21 @@ cd /data0/dev/rust/mai-server-vibe
 git log --oneline -3 && git status --short            # clean, no untracked files
 cargo test --release --workspace -- --test-threads=1   # 89 + 16 + 43 + 83 (+1) + 13
 cargo fmt --all --check                                # empty
-./run_rocm.sh &                                        # ROCm launcher, reserve 6, no backend flag
-curl -sk --compressed -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/chat/  # 200
+./run.sh &                                             # 0.0.0.0:8443, api key, reserve 6, plain HTTP
+curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8443/chat/   # 200
+# (`./run_local.sh` = 127.0.0.1:11434, no TLS, no key. `TLS=1 ./run.sh` needs letsencrypt/ certs,
+#  which this checkout does not have — that is why the default is HTTP.)
 journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate                          # 0
 pgrep -a llama-server | grep -- --alias                # one line
 ```
 
-**`--no-https` is not in the launcher**, so 8443 speaks TLS: the plain-`http` form of this check
-answers `000` (`Received HTTP/0.9 when not allowed`) and is *not* a failure — use `https` + `-k`.
-With 6 GiB reserve, `run_rocm.sh` starts fine and the `/chat/` request itself triggers the chat
-model ensure, which loads the tracked 262k profile (`mlock`, ~111 GiB) — that is why the memory
-drops to ~15 GiB available while it loads. Stop the gateway before running the bench.
+Both launchers pass `--memfree-reserve-gib 6`, and the `/chat/` request itself triggers the chat-model
+ensure: it loads the tracked chat profile — that is why the memory drops while it loads. Stop the
+gateway before running the bench. Measured 2026-11-20 with `run.sh`: `0.0.0.0:8443` listening,
+`/v1/models` **200 without a key** (the chat UI's discovery route), `/api/v1/chat/completions`
+**401** without a key, 401 with a wrong key, **200** with the right one — and the *profile* chose the
+binary (`build-vulkan-b94959a64d/bin/llama-server` for the default 27B; the four
+`flash-next-ud-q4-k-xl-*` profiles name the ROCm tree).
 
 For the **deliverable** (the Flash-Next profile) use the harness instead of hand-typing:
 
