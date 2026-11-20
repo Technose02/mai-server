@@ -304,6 +304,11 @@ ensure_served(slot, model_alias):
 > cache root (`--kv-cache-root` / `MAI_KV_CACHE_ROOT` / per-OS default) with the store in its
 > `llama-cpp` subdirectory, and a `using cache_root '<path>' (kv persistence: …, <cap> GiB,
 > <age> days)` line is emitted on **every** start — see the table and the deletion order below.
+>
+> **B1 (2026-11-20):** everything below still describes the *behaviour*, but the code now lives in
+> the engine (`inference-backends::llamacpp::slotcache`) and the gateway only sees
+> `SlotCacheOutPort` — `capability()`, `save(slot)`, `restore(slot)`, `usage()`, `slot_state(slot)`.
+> There is no `.slot` name, no manifest and no cache key in `gw-server` any more.
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |

@@ -1249,8 +1249,10 @@ pub enum KvCacheStoreStatus {
     /// A location was configured but this run cannot use it (unwritable path, a second instance
     /// holding `.lock`, …). Persistence is off **for this run**; the gateway serves models anyway.
     Unavailable { location: PathBuf, reason: String },
-    /// Directory exists and is locked by this process.
-    Ready(KvCacheStore),
+    /// Directory exists and is locked by this process. An `Arc`, because **two** owners need it:
+    /// the startup/policy code in the gateway and the engine's slot cache, which lives as long as
+    /// the server does (B1c). Dropping either keeps the lock alive through the other.
+    Ready(std::sync::Arc<KvCacheStore>),
 }
 
 impl KvCacheStoreStatus {
@@ -1260,7 +1262,7 @@ impl KvCacheStoreStatus {
             return Self::NotConfigured;
         };
         match KvCacheStore::open(location) {
-            Ok(store) => Self::Ready(store),
+            Ok(store) => Self::Ready(std::sync::Arc::new(store)),
             Err(error) => Self::Unavailable {
                 // the *directory* is what the operator configured and what the policy line names;
                 // the reason carries the exact file that refused us (e.g. `'<dir>/.lock'`)
@@ -1270,8 +1272,9 @@ impl KvCacheStoreStatus {
         }
     }
 
-    /// The open store, if there is one. This is what step 2.4 will read `dir()` from.
-    pub fn store(&self) -> Option<&KvCacheStore> {
+    /// The open store, if there is one. This is what step 2.4 reads `dir()` from, and what the
+    /// engine's slot cache is built from (B1c).
+    pub fn store(&self) -> Option<&std::sync::Arc<KvCacheStore>> {
         match self {
             Self::Ready(store) => Some(store),
             _ => None,
@@ -1518,11 +1521,11 @@ mod store_tests {
 
     #[test]
     fn an_ephemeral_filesystem_is_warned_about_once_with_its_path() {
-        let status = KvCacheStoreStatus::Ready(KvCacheStore {
+        let status = KvCacheStoreStatus::Ready(std::sync::Arc::new(KvCacheStore {
             dir: PathBuf::from("/run/gw/kv"),
             _instance_lock: File::open("/dev/null").unwrap(),
             fs: fs_report(MAGIC_TMPFS, 64 * GIB, 60 * GIB),
-        });
+        }));
         let warnings = status.warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("/run/gw/kv"), "{warnings:?}");
@@ -1566,11 +1569,11 @@ mod store_tests {
 
     #[test]
     fn the_budget_note_shows_the_cap_the_eviction_loop_will_work_against() {
-        let status = KvCacheStoreStatus::Ready(KvCacheStore {
+        let status = KvCacheStoreStatus::Ready(std::sync::Arc::new(KvCacheStore {
             dir: PathBuf::from("/data0/kv"),
             _instance_lock: File::open("/dev/null").unwrap(),
             fs: ext4(100, 14),
-        });
+        }));
         let note = status
             .budget_note(64)
             .expect("a measured filesystem always answers");

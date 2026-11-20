@@ -250,6 +250,59 @@ pub trait ModelLoaderOutPort: Send + Sync + 'static {
     async fn get_model_configuration(&self, alias: &str) -> Result<Arc<LlamaCppConfigArgs>, ()>;
 }
 
+/// What an engine can do about slot persistence (design note §5).
+///
+/// An engine that supports nothing is a first-class citizen: chat works, persistence is simply
+/// absent. The gateway never guesses — it asks, and then either uses the cache or does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotCacheCapability {
+    /// no persistence at all: nothing is saved, nothing is restored, no file is touched
+    None,
+    /// a blob can be written but never loaded back
+    SaveOnly,
+    /// both directions — llama.cpp today
+    SaveRestore,
+}
+
+/// What the engine reports about the one llama.cpp slot, for the KV-loss diagnostic
+/// (`KV-LOSS-FINDINGS` C1b): the prompt tokens the slot currently holds and whether it is busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotObservation {
+    pub n_prompt_tokens: u64,
+    pub is_processing: bool,
+}
+
+/// The **slot-cache port** (design note §5, step B1).
+///
+/// The gateway says *"persist slot-n now"* and *"bring slot-n back"*, and the engine decides
+/// everything else: which file, what it is called, whether the state on disk may be restored at
+/// all, how much disk it may use. Nothing here names a file, an extension or a cache key — that is
+/// the whole point of the port (before B1 the gateway owned `pN__<key>.slot` and the manifest).
+///
+/// `None` from `save`/`restore` means *nothing happened*: nothing worth saving, a header that
+/// cannot be trusted, a failed write. The engine has already logged the reason, because the engine
+/// owns the decision.
+#[async_trait]
+pub trait SlotCacheOutPort: Send + Sync + 'static {
+    fn capability(&self) -> SlotCacheCapability;
+
+    /// Persist `slot`'s context. `Some(n_tokens)` = the blob on disk now holds that many tokens
+    /// (either it was just written, or it already did — "a clean slot is never written").
+    async fn save(&self, slot: Slot) -> Option<u64>;
+
+    /// Restore `slot`'s context. `Some(n_tokens)` = that many tokens were loaded back; `None` =
+    /// nothing restored (no blob for this configuration, a header that does not match it, a failed
+    /// load) and the slot is empty.
+    async fn restore(&self, slot: Slot) -> Option<u64>;
+
+    /// How much disk this engine's cache occupies, `None` when it has no store at all.
+    fn usage(&self) -> Option<u64>;
+
+    /// The engine's view of the one slot, for the divergence/busy warnings. `None` when the engine
+    /// cannot be asked (no client, backend down) — the diagnostics then simply do not fire.
+    async fn slot_state(&self, slot: Slot) -> Option<SlotObservation>;
+}
+
 #[async_trait]
 pub trait StableDiffusionConfigRunnerOutPort: Send + Sync + 'static {
     async fn abort_all(&self);

@@ -2,12 +2,17 @@ use crate::domain::ports::LlamaCppControllerOutPort;
 use async_trait::async_trait;
 use inference_backends::{
     LlamaCppBackend, LlamaCppBackendController, LlamaCppProcessState, LlamaCppRunConfig,
+    llamacpp::slotcache::LlamaCppSlotCache,
 };
 use std::sync::Arc;
 use tracing::{info, trace};
 
 pub struct LlamaCppControllerAdapter {
     llamacpp_controller: LlamaCppBackendController,
+    /// The engine's slot cache, told which configuration is running every time a start is issued.
+    /// A cache describes a *process*, and this is the code that starts it (B1c) — the alternative
+    /// (a `LlamaCppConfigArgs` argument on the port) is exactly the leak B1 removes.
+    slot_cache: Option<Arc<LlamaCppSlotCache>>,
 }
 
 impl LlamaCppControllerAdapter {
@@ -25,6 +30,9 @@ impl LlamaCppControllerAdapter {
         // every model file this box can serve (model, projector, draft) — the cold-box page-cache
         // sweep drops all of them, not just the target's (handover §6.3)
         catalogue_model_paths: Vec<String>,
+        // the engine's slot cache (`None` = persistence off for this run): every start teaches it
+        // which configuration it belongs to
+        slot_cache: Option<Arc<LlamaCppSlotCache>>,
     ) -> Arc<dyn LlamaCppControllerOutPort> {
         let llama_cpp_command = llama_cpp_command.into();
         info!("using llama_cpp_command '{}'", llama_cpp_command);
@@ -42,6 +50,7 @@ impl LlamaCppControllerAdapter {
 
         Arc::new(Self {
             llamacpp_controller,
+            slot_cache,
         })
     }
 }
@@ -60,6 +69,12 @@ impl LlamaCppControllerOutPort for LlamaCppControllerAdapter {
             "starting llamacpp-backend process (using 'parallel' of {}, 'threads' of {})",
             llamacpp_run_config.parallel, llamacpp_run_config.threads
         );
+        // the slot cache persists *this* process's contexts: tell it which configuration it
+        // belongs to (B1c). Done before the start, so a save that the waiter triggers right after
+        // the process is ready always finds it.
+        if let Some(slot_cache) = &self.slot_cache {
+            slot_cache.note_running(llamacpp_run_config.args_handle.clone());
+        }
         self.llamacpp_controller.start(llamacpp_run_config).await;
         self.llamacpp_controller.read_state().await
     }

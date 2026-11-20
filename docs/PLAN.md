@@ -38,15 +38,18 @@ vocabulary — a catalogue entry is a **profile**, the KV identity is a **slot**
 2026-11-20**: the default cache location is the user's cache root (`$XDG_CACHE_HOME/mai-server` →
 `~/.cache/mai-server`, `~/Library/Caches/mai-server`, `%LOCALAPPDATA%\mai-server\cache`),
 `--kv-cache-root` / `MAI_KV_CACHE_ROOT` override it, and `using cache_root … (kv persistence: on|off,
-<cap> GiB, <age> days)` is logged on every start. Also recorded
+<cap> GiB, <age> days)` is logged on every start. **B1 is complete too** (`9133f6d`, `aaa7869`, and
+B1c): store, header, `/slots` client and the whole save/restore protocol live in
+`inference-backends::llamacpp::slotcache`, the gateway talks to them only through
+`SlotCacheOutPort`, and `rg '\.slot|manifest\.json|config_key_of' gw-server/src` finds no code.
+Also recorded
 there: **no default engine and no default executable** — a profile *is* bound to a backend kind and that
 kind's config, and there is no global vulkan/rocm switch for good reasons (§6d).
 
-**Backend abstraction, remaining:** **B1's last piece** (the `SlotCacheOutPort` itself + switching
-`defaultmodelsservice` onto it — the store, the header, the `/slots` client and the save/restore
-protocol all live in `inference-backends::llamacpp::slotcache` since 2026-11-20, but the service
-still runs its own copy) · **B2/B3** (collapse the §9 case table into `start(target)`/`stop()`, the
-policy at construction, the alias rule) · **C1-C3** — and C is **not** just a rename: measured 2026-11-20,
+**Backend abstraction, remaining:** **B3** (policy at construction — `CachePolicy { root, max_bytes,
+max_age_days, min_tokens }`, `enforce()` on start, and the *alias identity* the "alias gone" rule
+needs) · **B2** (collapse the §9 case table into `start(target)`/`stop()`, deleting
+`KvSlotState.last_known_cfg`/`last_n_prompt_tokens`) · **C1-C3** — and C is **not** just a rename: measured 2026-11-20,
 `gw-server` still holds **239 references** to five llama.cpp-named types, with `LlamaCppConfigArgs` and
 `LlamaCppProcessState` *in the port signatures* (`ports/mod.rs:55,250`), so no other engine could
 implement the port. C1 introduces `EngineLaunch`/`EngineState` so the gateway holds no engine type, C2
@@ -1061,6 +1064,15 @@ name still resolves** (a file left behind by a renamed/retired agent is ignored 
 first activation, never a pin). The name is one the §12 sweep structurally ignores — the sweep matches
 only `*.slot` / `*.manifest.json` byte-level, and a test plants `chat_model.json` next to the blobs and
 sweeps it away-less. Persistence follows D30: off for the run when the store is off.
+
+**B1c amended its location (2026-11-20).** The store directory is the **engine's** now, and the gateway
+must not write into it, so the tracked model lives in the gateway's own state directory:
+`<cache root>/chat_model.json` (the `--kv-cache-root` root, one level above `<root>/llama-cpp`). The
+sweep can no longer see it at all, which is stronger than the old "the sweep ignores this name" rule.
+Measured live: a chat completion recorded
+`{"alias":"qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max"}` at `~/.cache/mai-server/chat_model.json` and
+nothing in `~/.cache/mai-server/llama-cpp`. Consequence accepted: a deployment upgrading across this
+change forgets its tracked model once and falls back to `DEFAULT_LLM`.
 
 **D77 (2026-11-18, operator decision) — `ngram-simple` is enabled on the mlock 104 GiB agent only.**
 `qwen3.8-flash-next-ud-q4-k-xl-262k-cq8` carries `spec-type: ngram-simple`; the two cpu-moe siblings do

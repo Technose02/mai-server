@@ -7,7 +7,7 @@ is measured on this box unless it says "planned".
 | | |
 |---|---|
 | branch / tip | **`chat-model-tracking`**, tip the commit that carries this file |
-| gates | `cargo test --release --workspace -- --test-threads=1` → **114 + 16 + 43 + 83 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
+| gates | `cargo test --release --workspace -- --test-threads=1` → **89 + 16 + 43 + 83 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
 | workspace | **no untracked files** (cleaned 2026-11-20) |
 | catalogue | **49 profiles = 49 process groups**, **106 model ids** (49 names + 57 aliases), **589 `/v1/models` entries**; every file has `"backend": {"kind": "llama-cpp", "config": {"executable": …}}`; **45 Vulkan, 4 ROCm** |
 | engine | llama.cpp **`b94959a64` (build 12557, 1.0.0-dev)** via `build-{vulkan,rocm}-b94959a64d/`; the previous `dd6b945be` (build 12315) trees and the two original `build-*` dirs are still on disk as rollback |
@@ -59,7 +59,7 @@ loaded on its own ROCm tree, answered at **~16.8–18.1 t/s**, and a slot switch
 `kv-restore: restored 3182 tokens (524254048 bytes)`.
 
 **Re-verified 2026-11-20 (start of the A-step session)** on a box with nothing running: gates green
-(163 + 16 + 43 + 26 [+1] + 13 after A3), `./run_rocm.sh` starts and `/chat/` answers **200** over
+(163 + 16 + 43 + 26 [+1] + 13 at that point), `./run_rocm.sh` starts and `/chat/` answers **200** over
 https in 18 s (the http form answers `000` — no `--no-https` in the launcher), one `llama-server`
 with `--alias` (the tracked 262k profile, loaded by the chat-model ensure), **0**
 `amdgpu_vm_validate` lines, and `bench_profiles.py --gate` on the ROCm tree measured
@@ -67,16 +67,22 @@ with `--alias` (the tracked 262k profile, loaded by the chat-model ensure), **0*
 same backend — inside the 5 % gate, but at its edge (the run-to-run spread on this box is ±5 %;
 the `mlock` 111 GiB shape is the noisy one).
 
-**A3 + B1a/B1b re-verified live, end to end** (spare ports, chat route, one 111 GiB load): the store
-opens at `~/.cache/mai-server/llama-cpp` and the startup line reads
+**A3 + B1a/B1b/B1c re-verified live, end to end** (spare ports, chat route, one 111 GiB load): the
+store opens at `~/.cache/mai-server/llama-cpp` and the startup line reads
 `using cache_root '~/.cache/mai-server' (kv persistence: on, 64 GiB, 6 days)`; an 8452-token prompt
-on slot-1 followed by a slot-2 request produced
-`kv-save: wrote 8459 tokens (610649092 bytes) to 'p1__b891333b76ac2627.slot' (+ manifest)` and the
-return produced `kv-restore: restored 8459 tokens (610649092 bytes)`. The blob and its 501-byte
-header are in the new directory. 0 `amdgpu_vm_validate`, 0 OOM lines, nothing left running.
-(First attempt proved the *test*, not the code: a second short slot-1 request shrank n_prompt_tokens
-to 57, below `min_tokens`, so the switch had nothing worth saving — the switch has to happen while
-the slot still holds the big context.)
+on slot-1 followed by a slot-2 request produced `kv-save: wrote 8459 tokens (610649092 bytes) to
+'p1__b891333b76ac2627.slot' (+ manifest)` — logged by `inference_backends::llamacpp::slotcache::cache`,
+i.e. the engine did the work after the gateway asked through the port — and the return produced
+`kv-restore: restored 8459 tokens (610649092 bytes)`. The blob and its 497-byte header are in the
+new directory. 0 `amdgpu_vm_validate`, 0 OOM lines, nothing left running. B1c's state-dir move was
+checked the same way: a chat completion recorded
+`{"alias":"qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max"}` at `~/.cache/mai-server/chat_model.json` and
+nothing inside `llama-cpp/`.
+
+Two probe lessons, so nobody re-learns them: (1) a second short request on the same slot shrinks
+`n_prompt_tokens` to ~57, below `min_tokens`, so a switch probe must switch while the slot still
+holds the big context; (2) `/chat/` alone only triggers the **chat-UI ensure** (`ensure_any…`, no
+alias recorded) — to exercise the tracked chat model you need a real `/api/v1/chat/completions`.
 
 **Next, in this order** (from the design note §9; do not reorder without reading why there):
 
@@ -89,35 +95,31 @@ the slot still holds the big context.)
    (no `HOME`) → warn + persistence off, never a guess (design §9b-5). The *alias-gone* deletion
    rule is **not** in yet — today's `pN__<key>.slot` name has no alias in it; it arrives with
    B1/B3 (`<root>/llama-cpp/<slot>/<alias>.slot`).
-2. **B1 — the engine owns the slot cache.** Two of three pieces landed 2026-11-20:
+2. **B1 — the engine owns the slot cache: COMPLETE 2026-11-20.**
    * **B1a** (`9133f6d`): `KvCacheStore`, the header (`KvCacheManifest`), the config key/naming and
      the `/slots` client **moved** from `gw-server` into
      `inference-backends/src/llamacpp/slotcache` (`store.rs`, `manifest.rs`, `client.rs`). 49 tests
-     travelled; the client now takes the api key as a string instead of the gateway's
-     `SecurityConfig`.
-   * **B1b** (`aaa7869`): `LlamaCppSlotCache` (`slotcache/cache.rs`) — the *protocol*, not just the
-     files: `save(slot_index)`, `restore(slot_index)`, `note_running(cfg)`, `usage()`, the §8
-     manifest-first order, the `min_tokens` gate, "a clean slot is never written" (the token count
-     last persisted per `(slot, config key)` replaces the gateway's dirty flag with a fact from
-     `/slots`), the pre-save `statfs` and the post-save budget. 8 new tests.
-   * **Still to do — B1c** (the only thing between B1 and done):
-     1. `SlotCacheOutPort` in `gw-server/src/domain/ports.rs` — `capability() -> None|SaveOnly|
-        SaveRestore`, `save(slot) -> Option<u64>`, `restore(slot) -> Option<u64>`, `usage()`;
-     2. `gw-server/src/infrastructure/adapter/slotcacheadapter.rs` — `Slot` → slot index, delegates
-        to `LlamaCppSlotCache` (the engine type stays uncrossed, exactly like
-        `LlamaCppControllerAdapter`);
-     3. hook `note_running(cfg)` into `LlamaCppControllerAdapter::start_llamacpp_process` (it already
-        receives the `LlamaCppRunConfig` with `args_handle`) so the cache always describes the
-        process that is running — **that is what makes `save(slot)` possible without a llama.cpp type
-        in the port**;
-     4. `defaultmodelsservice`: `kv_slot_client` + `kv_store_dir` + `kv_min_tokens` + `kv_max_gb` +
-        `kv_llama_builds` collapse into `Option<Arc<dyn SlotCacheOutPort>>`; delete `save_kv`'s body,
-        `restore_kv`'s body and `write_save_manifest`; `KvSlotState.dirty` goes (B2 deletes the rest of
-        the state), which is what breaks the ~20 tests that assert on `dirty` — they are re-expressed
-        at the engine level, where the protocol now lives;
-     5. the acceptance test: a **fake engine** reporting `capability: None` through the service —
-        persistence simply absent, nothing deleted.
-     After this, `rg '\.slot|manifest\.json|config_key_of' gw-server/src` must match nothing.
+     travelled; the client now takes the api key as a string instead of `SecurityConfig`.
+   * **B1b** (`aaa7869`): `LlamaCppSlotCache` (`cache.rs`) — the *protocol*: `save(slot_index)`,
+     `restore(slot_index)`, `note_running(cfg)`, `usage()`, `slot_state()`, the §8 manifest-first
+     order, the `min_tokens` gate, "a clean slot is never written" (the persisted token count
+     replaces the gateway's dirty flag with a fact from `/slots`), the pre-save `statfs` and the
+     post-save budget. 8 new tests.
+   * **B1c** (this session): `SlotCacheOutPort` in `domain/ports/mod.rs`; `SlotCacheAdapter`
+     (`infrastructure/adapter/slotcacheadapter.rs`) maps `Slot` → the engine; the controller adapter
+     calls `note_running(args_handle)` on every start, so the cache always describes the running
+     process; `DefaultModelsService`'s six `kv_*` fields became one `Option<Arc<dyn SlotCacheOutPort>>`
+     plus a `state_dir` for its **own** state; `KvSlotState.dirty` and the 25 service-level
+     protocol tests are gone (the protocol is the engine's, and its 49+8 tests live there), replaced
+     by 16 port-level tests including the acceptance case
+     `an_engine_without_persistence_is_never_asked_and_reports_off`.
+   * **Acceptance met**: `rg '\.slot|manifest\.json|config_key_of' gw-server/src` matches only
+     *doc comments* about the history and the port's own `slot_cache`/`slot_state` identifiers —
+     no file name, no header, no cache key in code.
+   * **Note for the next session**: `chat_model.json` moved to `<cache root>/chat_model.json` (the
+     gateway's own state dir, one level above the engine's `<root>/llama-cpp`). A deployment
+     upgrading across this change forgets its tracked model once.
+
 3. **B3 (policy plumbing, before or with B2)**: `CachePolicy { root, max_bytes, max_age_days,
    min_tokens }` handed to the engine at construction, enforced on start (unknown alias, age, cap),
    `usage()` reported. The **alias** rule needs an on-disk identity that today's naming does not
@@ -169,12 +171,14 @@ and measuring the whole catalogue's `memory-gib` per profile instead of deriving
   `--kv-cache-root` / `MAI_KV_CACHE_ROOT` override (CLI > env > OS default), the store is
   `<root>/llama-cpp`, and `using cache_root '…' (kv persistence: on|off, <cap> GiB, <age> days)` is
   **always** logged. `<dir of the executable>/persisted_kv_caches` is dead — no default, no sweep.
-* **The slot cache is the engine's** (B1a/B1b, 2026-11-20): the store, the header, the `/slots`
-  client and the save/restore protocol live in `inference-backends/src/llamacpp/slotcache/`
-  (`store.rs`, `manifest.rs`, `client.rs`, `cache.rs`). `gw-server` still runs **its own copy** of
-  save/restore in `defaultmodelsservice` until B1c wires `SlotCacheOutPort` — when it does, the
-  gateway must contain no `.slot`, no `manifest.json` and no `config_key_of`. The flat
-  `pN__<key>.slot` layout stays: `--slot-save-path` is fixed per process.
+* **The slot cache is the engine's** (B1a/B1b/**B1c**, 2026-11-20): the store, the header, the
+  `/slots` client and the save/restore protocol live in
+  `inference-backends/src/llamacpp/slotcache/` (`store.rs`, `manifest.rs`, `client.rs`,
+  `cache.rs`). `gw-server` reaches it only through **`SlotCacheOutPort`** —
+  `capability()`, `save(slot)`, `restore(slot)`, `usage()`, `slot_state(slot)` — so the gateway
+  contains **no** `.slot` file name, no `manifest.json`, no `config_key_of`. The engine is told which
+  configuration is running by the *controller adapter* (`note_running`, B1c), not by the service.
+  The flat `pN__<key>.slot` layout stays: `--slot-save-path` is fixed per process.
 * **Memory guard** (order): port check → D64 (ROCm `mmap`+experts) → D60 (`mmap`+experts > 60 GiB) →
   D62 (declared < GGUF size) → page-cache drop → `MemAvailable` gate. Refusal = one attempt, reason in
   a `503` body (D68). `memory-gib` = the **MemAvailable a start consumes** (D67).
@@ -221,7 +225,7 @@ and measuring the whole catalogue's `memory-gib` per profile instead of deriving
 ```bash
 cd /data0/dev/rust/mai-server-vibe
 git log --oneline -3 && git status --short            # clean, no untracked files
-cargo test --release --workspace -- --test-threads=1   # 114 + 16 + 43 + 83 (+1) + 13
+cargo test --release --workspace -- --test-threads=1   # 89 + 16 + 43 + 83 (+1) + 13
 cargo fmt --all --check                                # empty
 ./run_rocm.sh &                                        # ROCm launcher, reserve 6, no backend flag
 curl -sk --compressed -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/chat/  # 200

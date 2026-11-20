@@ -32,12 +32,14 @@ use gw_server::{
         slot::Slot,
     },
     infrastructure::adapter::{
-        LlamaCppControllerAdapter, LocalLlamaCppClientAdapter, StableDiffusionConfigRunnerAdapter,
-        StaticModelLoader,
+        LlamaCppControllerAdapter, LocalLlamaCppClientAdapter, SlotCacheAdapter,
+        StableDiffusionConfigRunnerAdapter, StaticModelLoader,
     },
     model::{ApplicationConfig, SecurityConfig},
 };
-use inference_backends::llamacpp::slotcache::{KvCacheStoreStatus, KvSlotClient, SweepPolicy};
+use inference_backends::llamacpp::slotcache::{
+    KvCacheStoreStatus, KvSlotClient, LlamaCppSlotCache, SweepPolicy,
+};
 use rand::Rng;
 use rustls::pki_types::{IpAddr, Ipv4Addr};
 use std::{
@@ -854,6 +856,13 @@ struct KvCacheStartup {
     config: KvCacheConfig,
     slot_save_path: Option<String>,
     llama_builds: Vec<(String, String)>,
+    /// The store this run holds (`None` = persistence off/refused, D30). The **engine's** slot cache
+    /// is built from it inside `create_app`, where the backend's api key is known; the `Arc` also
+    /// keeps the directory lock alive for the life of the server (B1c).
+    store: Option<Arc<inference_backends::llamacpp::slotcache::KvCacheStore>>,
+    /// Where the gateway keeps its own state (the tracked chat model, P5.6): the cache **root**, not
+    /// the engine's store directory.
+    state_dir: Option<std::path::PathBuf>,
 }
 
 async fn create_app(
@@ -917,6 +926,27 @@ async fn create_app(
 
     let catalogue_model_paths = catalogue_page_cache_paths(&model_loader);
 
+    // **B1c**: the engine's slot cache — one object, two users. The models service asks it to save and
+    // restore a slot through `SlotCacheOutPort`; the LLM controller tells it which configuration is
+    // running, because a cache describes a *process* and only the code that starts it knows that.
+    // `None` = persistence off or refused for this run (D30): nothing is saved, nothing is restored.
+    let slot_cache = kv_startup
+        .store
+        .clone()
+        .filter(|_| kv_startup.slot_save_path.is_some())
+        .map(|store| {
+            LlamaCppSlotCache::new(
+                store,
+                KvSlotClient::create_adapter(
+                    backend_config.llm_port,
+                    security_config.get_apikey().map(|key| key.into_owned()),
+                ),
+                kv_startup.llama_builds.clone(),
+                kv_startup.config.min_tokens,
+                kv_startup.config.max_gb,
+            )
+        });
+
     let llamacpp_llm_backend_controller = LlamaCppControllerAdapter::create_adapter(
         backend_config.llm_port,
         Some(LLAMACPP_LLM_TIMEOUT_SECS),
@@ -925,6 +955,7 @@ async fn create_app(
         kv_startup.slot_save_path.clone(),
         run_options.memfree_reserve_gib,
         catalogue_model_paths.clone(),
+        slot_cache.clone(),
     )
     .await;
     let llamacpp_embeddings_backend_controller = LlamaCppControllerAdapter::create_adapter(
@@ -936,6 +967,8 @@ async fn create_app(
         None,
         run_options.memfree_reserve_gib,
         catalogue_model_paths,
+        // … and it has no slot cache either: `EngineTarget::Embeddings` carries no slot
+        None,
     )
     .await;
 
@@ -962,24 +995,12 @@ async fn create_app(
         number_of_llamacpp_threads,
         number_of_llamacpp_batch_threads,
         HashMap::new(),
-        // the slot client is only built when persistence is enabled for this run
-        // (`slot_save_path: Some`, D30) — C1b observation now, 3.2 save/restore later
-        kv_startup.slot_save_path.is_some().then(|| {
-            KvSlotClient::create_adapter(
-                backend_config.llm_port,
-                security_config.get_apikey().map(|key| key.into_owned()),
-            )
-        }),
-        // 3.2c: the persistence facts `save_kv`/`restore_kv` need (D30) — the canonical
-        // directory the blobs live in and the min-tokens gate from the startup policy
-        kv_startup.slot_save_path.is_some(),
-        kv_startup.slot_save_path.clone().map(PathBuf::from),
-        kv_startup.config.min_tokens,
-        // 3.4: the `--kv-cache-max-gb` flag; the eviction works against
-        // `effective_budget_gib(max_gb)` of a fresh statfs
-        kv_startup.config.max_gb,
-        // 3.3a: the build identity the manifest's `llama_build` field carries
-        kv_startup.llama_builds.clone(),
+        // **B1c**: the slot cache as a port. The gateway no longer knows a file name, a header or a
+        // cache key — it asks the engine to persist or restore a slot and gets a token count back.
+        slot_cache.clone().map(SlotCacheAdapter::create_adapter),
+        // P5.6: where the *gateway's* own persisted state lives (the tracked chat model) — the cache
+        // root, not the engine's store directory
+        kv_startup.state_dir.clone(),
     );
 
     // P5.6: the tracked chat model survives a restart — restore it before any request can read
@@ -1453,6 +1474,8 @@ async fn main() {
             }
         }),
         llama_builds,
+        store: kv_store.store().cloned(),
+        state_dir: kv_store.store().and(kv_cache.cache_root.clone()),
         config: kv_cache,
     };
 

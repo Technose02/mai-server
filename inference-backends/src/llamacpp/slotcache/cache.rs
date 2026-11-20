@@ -123,6 +123,15 @@ impl LlamaCppSlotCache {
         total
     }
 
+    /// The engine's view of slot 0: `(n_prompt_tokens, is_processing)`. `None` when the backend
+    /// cannot be asked (it is stopped, or the endpoint is unavailable) — the gateway's KV-loss
+    /// diagnostic then simply does not fire for that request.
+    pub async fn slot_state(&self, _slot_index: u8) -> Option<(u64, bool)> {
+        let slots = self.client.get_slots().await.ok()?;
+        let slot = slots.iter().find(|slot| slot.id == 0)?;
+        Some((slot.n_prompt_tokens, slot.is_processing))
+    }
+
     /// Persist the context of `slot_index` **now**. `None` = nothing was written: nothing to save,
     /// a gate refused, or the write failed — the reason is already in the log (the engine says it,
     /// because the engine owns the decision).
