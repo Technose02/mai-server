@@ -93,6 +93,16 @@ run, enabled or not.
 
 Layout — human-readable, so the operator can find things:
 
+> **Reality check, 2026-11-20 (A3 landed, B1 partially).** The *root* is implemented exactly as above
+> (`--kv-cache-root` / `MAI_KV_CACHE_ROOT`, per-OS default, always logged). The per-slot
+> subdirectory is **not**, and cannot be as drawn: `--slot-save-path` is fixed when the child is
+> spawned, while one process serves every slot of a kind (a slot switch saves + restores **without**
+> a restart, D75/§9), so the child writes into one directory for the whole run. The store therefore
+> stays one flat directory — `<root>/llama-cpp/` — and a blob keeps the name it has always had,
+> `p<slot>__<config key>.slot` (with its `.manifest.json` header). A stable *alias* identity on disk
+> (what the "alias gone" rule needs) means adding the alias to that name or to the header: a format
+> bump for B3, not a directory move.
+
 ```
 <cache_root>/llama-cpp/<slot>/<alias>.slot        the engine's state blob
 <cache_root>/llama-cpp/<slot>/<alias>.json        the engine's own header (build, ctx, kv, tokens, len)

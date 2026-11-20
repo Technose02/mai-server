@@ -1737,20 +1737,26 @@ PLAN D73; this is what a later session should not assume.
    `stream: false`); the process is shared, so the only untested part is the chunk's `model` string,
    which item 1 already states.
 
-## 40. Current gate numbers (as of 2026-11-20, after A2c)
+## 40. Current gate numbers (as of 2026-11-20, after B1a/B1b)
 
 `cargo test --release --workspace -- --test-threads=1` →
 
 | suite | count |
 | --- | --- |
-| `gw-server` lib | **163** |
-| `gw-server` bin (`main.rs`) | 13 |
+| `gw-server` lib | **114** |
+| `gw-server` bin (`main.rs`) | **16** |
 | `chat_ui_integration` | **43** |
-| `inference-backends` lib | **26** (+1 ignored) |
+| `inference-backends` lib | **83** (+1 ignored) |
 | `managed-process` lib | 0 |
 | `staticmodelconfig` lib | **13** |
 
-All green; `cargo test -q -p gw-server --lib` is green in parallel too (163). `cargo fmt --all --check`
+**Why the two counts moved and the total did not**: A3 added three `main.rs` tests (13 → 16); B1 moved
+the KV-cache store, the header and the `/slots` client out of `gw-server` into
+`inference-backends::llamacpp::slotcache`, which moved **49** tests with the code (`gw-server` lib
+163 → 114, `inference-backends` lib 26 → 75) and then added 8 for the engine's own save/restore
+protocol (→ 83). Total before A3: 245; now 269.
+
+All green; `cargo test -q -p gw-server --lib` is green in parallel too. `cargo fmt --all --check`
 is **empty** with the pinned toolchain (`rust-toolchain.toml`: `1.98.0`, `rustfmt 1.9.0-stable`).
 
 Every earlier count in this file is a *historical* observation and says so at the point of use; this

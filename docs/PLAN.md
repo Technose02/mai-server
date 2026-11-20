@@ -42,9 +42,11 @@ vocabulary — a catalogue entry is a **profile**, the KV identity is a **slot**
 there: **no default engine and no default executable** — a profile *is* bound to a backend kind and that
 kind's config, and there is no global vulkan/rocm switch for good reasons (§6d).
 
-**Backend abstraction, remaining:** **B1-B3** (extract
-`SlotCacheOutPort`, move `KvCacheStore`/manifest/sweep into the llama.cpp engine, collapse the §9 case
-table into `start(target)`/`stop()`) · **C1-C3** — and C is **not** just a rename: measured 2026-11-20,
+**Backend abstraction, remaining:** **B1's last piece** (the `SlotCacheOutPort` itself + switching
+`defaultmodelsservice` onto it — the store, the header, the `/slots` client and the save/restore
+protocol all live in `inference-backends::llamacpp::slotcache` since 2026-11-20, but the service
+still runs its own copy) · **B2/B3** (collapse the §9 case table into `start(target)`/`stop()`, the
+policy at construction, the alias rule) · **C1-C3** — and C is **not** just a rename: measured 2026-11-20,
 `gw-server` still holds **239 references** to five llama.cpp-named types, with `LlamaCppConfigArgs` and
 `LlamaCppProcessState` *in the port signatures* (`ports/mod.rs:55,250`), so no other engine could
 implement the port. C1 introduces `EngineLaunch`/`EngineState` so the gateway holds no engine type, C2
@@ -54,7 +56,8 @@ renames the rest, C3 proves it with a fake engine through the API routes. C1 dep
 **Next:** the one §29e item left (a *second* concurrent SD request on the same `sd_config`), then the
 catalogue-wide `memory-gib` declarations — still derived, not measured per agent. P3.3's cold-box arm,
 R5, §29e/B3 (D78) and P5.6 (D76) all closed 2026-11-17/18. Every gate number lives in
-`docs/unreviewed-areas.md` §40 (163 + 13 + 43 + 26 [+1 ignored] + 13, 2026-11-20).
+`docs/unreviewed-areas.md` §40 (114 + 16 + 43 + 83 [+1 ignored] + 13, 2026-11-20; the totals moved
+because B1 moved 49 tests from `gw-server` into `inference-backends`).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan
