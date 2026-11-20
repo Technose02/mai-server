@@ -12,5 +12,4 @@ cargo run --release -p gw-server -- \
   --override-host-ip 127.0.0.1 \
   --no-https \
   --api-key $MAI_SERVER_NO_APIKEY \
-  --log-request-info \
-  --rocm 2>&1 | tee -a "$LOGFILE"
+  --log-request-info  2>&1 | tee -a "$LOGFILE"

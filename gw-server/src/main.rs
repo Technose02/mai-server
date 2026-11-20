@@ -2,7 +2,10 @@
 //!
 //! Everything host-shaped lives here for now (the plan is a `host-policy.json`):
 //!
-//! * `AcceleratorBackend` — which `llama-server` binary and which environment it gets. Both
+//! * the profile's `backend` block — which binary (and environment) it runs. There is no
+//!   accelerator flag any more: the path *is* the build, and gw-server does not know the word
+//!   "vulkan" (design §7). `LLAMACPP_FALLBACK_EXECUTABLE` is the kind's internal fallback only.
+//!   (was: `AcceleratorBackend` — which `llama-server` binary and which environment it gets. Both
 //!   backends are first-class; `--rocm` / `--vulkan` is a startup switch.
 //! * `LlamaCppBackendConfig` — ports and exec directories, all overridable by flag or env.
 //! * `physical_core_count()` — `--threads` / `--threads-batch` default to physical cores, not SMT
@@ -461,52 +464,10 @@ pub struct RunOptions {
     pub memfree_reserve_gib: u32,
 }
 
-#[derive(Default)]
-enum AcceleratorBackend {
-    Vulkan,
-    #[default]
-    RocM,
-}
-
-impl AcceleratorBackend {
-    pub fn llamacpp_command(&self) -> &'static str {
-        match self {
-            AcceleratorBackend::RocM => "./build-rocm/bin/llama-server",
-            AcceleratorBackend::Vulkan => "./build-vulkan/bin/llama-server",
-        }
-    }
-    pub fn environment_args(&self) -> HashMap<String, String> {
-        let mut environment_args = HashMap::new();
-
-        match self {
-            AcceleratorBackend::RocM => {
-                // Deliberately empty. Verified against llama.cpp b11829:
-                //
-                // - `HIP_LAUNCH_BLOCKING=1` was set here. It is a HIP *debug* switch that
-                //   serialises every kernel launch and does not belong in inference.
-                // - `GGML_HIP_ENABLE_UNIFIED_MEMORY` does not exist in llama.cpp. The real name
-                //   is `GGML_CUDA_ENABLE_UNIFIED_MEMORY` (compiled into libggml-hip.so), but
-                //   ggml_cuda already sets `is_uma` from `prop.integrated` on this APU, so the
-                //   flag would be a no-op. Candidate for the P3.5 measurement matrix.
-                // - `HSA_OVERRIDE_GFX_VERSION=11.5.1` is a no-op: 11.5.1 *is* gfx1151, the
-                //   runtime already reports gfx1151 and the build's only offload arch is gfx1151.
-            }
-            AcceleratorBackend::Vulkan => {
-                // Keep the iGPU as the single, explicit device.
-                environment_args.insert("GGML_VK_VISIBLE_DEVICES".into(), "0".into());
-
-                // Keeps RADV from spilling allocations into GTT. Unmeasured on this GPU;
-                // A/B in P3.5.
-                environment_args.insert("RADV_PERFTEST".into(), "nogttspill".into());
-
-                // `GGML_VK_NODES_PER_SUBMIT` was set here and does not exist. The real knob is
-                // `GGML_VK_MAX_NODES_PER_SUBMIT` (default 100); the value meant here (2) would
-                // have been 50x worse.
-            }
-        }
-        environment_args
-    }
-}
+/// The llama.cpp kind's **internal fallback** binary. No shipped profile relies on it (every profile
+/// names its own `backend.config.executable`, A1/A2), it exists for test fixtures and for a
+/// hand-written profile that forgot one; a spawn with it would look for `llama-server` on `$PATH`.
+const LLAMACPP_FALLBACK_EXECUTABLE: &str = "llama-server";
 
 const LLAMACPP_THREADS_ENV: &str = "LLAMACPP_THREADS";
 const LLAMACPP_THREADS_BATCH_ENV: &str = "LLAMACPP_THREADS_BATCH";
@@ -522,7 +483,7 @@ const LLAMACPP_THREADS_BATCH_ENV: &str = "LLAMACPP_THREADS_BATCH";
 /// backend command we are about to use **and** its command line carries one of our own backend
 /// ports. Orphans cannot be found by `ppid == 1` alone - on a systemd user session they are
 /// re-parented to `systemd --user`, not to init.
-fn reap_orphaned_backends(command: &str, ports: &[u16]) -> usize {
+fn reap_orphaned_backends(ports: &[u16]) -> usize {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return 0;
     };
@@ -546,7 +507,15 @@ fn reap_orphaned_backends(command: &str, ports: &[u16]) -> usize {
         let cmdline = String::from_utf8_lossy(&cmdline);
         let tokens: Vec<&str> = cmdline.split('\0').collect();
         let argv0 = tokens.first().copied().unwrap_or_default();
-        if argv0 != command {
+        // A2b: the binary is per profile now, so several build trees can exist and any of them may
+        // have left an orphan. The match is therefore on the binary's *name*, plus one of our own
+        // backend ports - which is what makes a process ours to reap either way (docs/AGENTS §1 A:
+        // ports, not names, identify a served endpoint).
+        let is_backend_binary = std::path::Path::new(argv0)
+            .file_name()
+            .map(|name| name == "llama-server")
+            .unwrap_or(false);
+        if !is_backend_binary {
             continue;
         }
 
@@ -716,7 +685,6 @@ async fn create_app(
     provided_apikey: Option<String>,
     localhost: bool,
     log_request_info: bool,
-    accelerator_backend: AcceleratorBackend,
     backend_config: LlamaCppBackendConfig,
     run_options: RunOptions,
     kv_startup: KvCacheStartup,
@@ -779,7 +747,7 @@ async fn create_app(
     let llamacpp_llm_backend_controller = LlamaCppControllerAdapter::create_adapter(
         backend_config.llm_port,
         Some(LLAMACPP_LLM_TIMEOUT_SECS),
-        accelerator_backend.llamacpp_command(),
+        LLAMACPP_FALLBACK_EXECUTABLE,
         backend_config.llm_execdir.clone(),
         kv_startup.slot_save_path.clone(),
         run_options.memfree_reserve_gib,
@@ -789,7 +757,7 @@ async fn create_app(
     let llamacpp_embeddings_backend_controller = LlamaCppControllerAdapter::create_adapter(
         backend_config.embeddings_port,
         None,
-        accelerator_backend.llamacpp_command(),
+        LLAMACPP_FALLBACK_EXECUTABLE,
         backend_config.embeddings_execdir.clone(),
         // the embeddings server never saves slot KV (design §11: the LLM controller only)
         None,
@@ -820,7 +788,7 @@ async fn create_app(
         parallel_llamacpp_requests,
         number_of_llamacpp_threads,
         number_of_llamacpp_batch_threads,
-        accelerator_backend.environment_args(),
+        HashMap::new(),
         // the slot client is only built when persistence is enabled for this run
         // (`slot_save_path: Some`, D30) — C1b observation now, 3.2 save/restore later
         kv_startup.slot_save_path.is_some().then(|| {
@@ -1028,7 +996,6 @@ async fn main() {
         tls,
         provided_api_key,
         provided_log_request_info,
-        llamacpp_backend,
         backend_config,
         run_options,
         kv_cache,
@@ -1038,7 +1005,6 @@ async fn main() {
         let mut log_request_info = false;
         let mut no_https = false;
         let mut override_host = None;
-        let mut llamacpp_backend = AcceleratorBackend::default();
         // env (or built-in defaults) provide the baseline; CLI flags below win
         let mut backend_config = LlamaCppBackendConfig::default();
         let mut run_options = RunOptions::default();
@@ -1193,12 +1159,13 @@ async fn main() {
                 no_https = true;
             }
 
-            if a == "--rocm" {
-                llamacpp_backend = AcceleratorBackend::RocM;
-            }
-
-            if a == "--vulkan" {
-                llamacpp_backend = AcceleratorBackend::Vulkan;
+            // `--rocm` / `--vulkan` are **gone** (A2b, design §7): a profile names its binary, and the
+            // path is what says which build it is. A launcher that still passes one is answered with
+            // a warning below, not silently accepted.
+            if a == "--rocm" || a == "--vulkan" {
+                warn!(
+                    "'{a}' is no longer a flag - each profile's backend.config.executable decides the binary (design §7)"
+                );
             }
         }
         let port = match port {
@@ -1215,7 +1182,6 @@ async fn main() {
             !no_https,
             api_key,
             log_request_info,
-            llamacpp_backend,
             backend_config,
             run_options,
             kv_cache,
@@ -1228,7 +1194,7 @@ async fn main() {
     // died with that process, so this instance legitimately owns the lock while the old child
     // may still be writing to it.
     let backend_ports = [backend_config.llm_port, backend_config.embeddings_port];
-    let reaped = reap_orphaned_backends(llamacpp_backend.llamacpp_command(), &backend_ports);
+    let reaped = reap_orphaned_backends(&backend_ports);
     if reaped > 0 {
         info!("reaped {reaped} orphaned backend process(es) from a previous run");
         if !wait_for_free_ports(
@@ -1254,17 +1220,14 @@ async fn main() {
     // this run can be running while files are deleted. The build identity is asked of the
     // binary once and shared: the sweep's `llama_build` rule and the manifest's field (3.3a).
     let current_build = kv_store.store().and_then(|_| {
-        llama_build_identity(
-            llamacpp_backend.llamacpp_command(),
-            &backend_config.llm_execdir,
-        )
+        llama_build_identity(LLAMACPP_FALLBACK_EXECUTABLE, &backend_config.llm_execdir)
     });
     if let Some(store) = kv_store.store() {
         run_kv_cache_sweep(
             store,
             &kv_cache,
             current_build.clone(),
-            llamacpp_backend.llamacpp_command(),
+            LLAMACPP_FALLBACK_EXECUTABLE,
             &backend_config.llm_execdir,
         );
     }
@@ -1297,7 +1260,6 @@ async fn main() {
         provided_api_key,
         host == IpAddr::V4(Ipv4Addr::from([127, 0, 0, 1])),
         provided_log_request_info,
-        llamacpp_backend,
         backend_config,
         run_options,
         kv_startup,
