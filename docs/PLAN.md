@@ -4,7 +4,9 @@ Authoritative plan. Background: `docs/llamacpp-runtime-audit.md` (findings/measu
 `docs/kv-persistence-and-agents.md` (agent/group/slot design) · `docs/preview-v2/` (target files) ·
 `../LLAMA_STRIX_HALO_KB.md` (the machine: decode law, load modes, every measured configuration).
 
-Branch: **`chat-model-tracking`** (`branch-for-research-only` was fast-forwarded into it on 2026-11-14).
+Branch: **`vibed`** (pinned 2026-11-20 from the then-current `chat-model-tracking`, which was itself
+fast-forwarded from `branch-for-research-only` on 2026-11-14). It is a pure superset of `main`
+(189 commits, linear history, no merge commit): merging it later is a fast-forward.
 **Status (2026-11-16): P0-P5 complete** (KV profiles, agents/aliases, the chat-route contract, the tracked
 chat model, the `/model` readout, **the admin API deleted**), **P3 closed and reviewed** (P3.1-P3.4
 measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow; shape **B1** until

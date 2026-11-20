@@ -6,7 +6,7 @@ is measured on this box unless it says "planned".
 
 | | |
 |---|---|
-| branch / tip | **`chat-model-tracking`**, tip the commit that carries this file |
+| branch / tip | **`vibed`** (pinned 2026-11-20 from `chat-model-tracking`; pushed to `origin/vibed`), tip the commit that carries this file |
 | gates | `cargo test --release --workspace -- --test-threads=1` → **89 + 16 + 43 + 83 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
 | workspace | **no untracked files** (cleaned 2026-11-20) |
 | catalogue | **49 profiles = 49 process groups**, **106 model ids** (49 names + 57 aliases), **589 `/v1/models` entries**; every file has `"backend": {"kind": "llama-cpp", "config": {"executable": …}}`; **45 Vulkan, 4 ROCm** |

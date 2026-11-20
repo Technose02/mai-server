@@ -22,7 +22,7 @@ You are continuing work on the **mai-server gateway** in `/data0/dev/rust/mai-se
 5. `AGENTS.md` (working rules, especially §1 memory/ports/teardown and §2 step discipline) and
    `docs/PLAN.md` §2 (decisions; the status block at the top) and `docs/unreviewed-areas.md` §31–§41.
 
-**State you inherit** — branch `chat-model-tracking`; gates `163 + 13 + 43 + 26 (+1 ignored) + 13`,
+**State you inherit** — branch `vibed`; gates `89 + 16 + 43 + 83 (+1 ignored) + 13`,
 `cargo fmt --all --check` empty (pinned toolchain 1.98.0); **no untracked files**. Catalogue: 49
 profiles = 49 process groups, 106 model ids, 589 `/v1/models` entries; every file carries
 `"backend": {"kind": "llama-cpp", "config": {"executable": …}}` — **45 Vulkan, 4 ROCm** (the four
