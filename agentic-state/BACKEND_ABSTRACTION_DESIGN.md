@@ -333,7 +333,7 @@ What makes it answerable, cheap, and enabled by A1 (`executable` per profile):
    Seeded 2026-11-19 with six `dd6b945be` rows (the Flash-Next profile on ROCm/Vulkan, with and without
    speculation, plus the cpu-moe arm), so an upgrade has a baseline to diff against.
 2. **A bench runner** — fixed prompt set (temperature 0, fixed `n_predict`, `ignore_eos`,
-   `cache_prompt: false`), started through the *captured production argv* (the pattern `tmp/p33-coldbox.py`
+   `cache_prompt: false`), started through the *captured production argv* (the pattern `tools/probes/p33-coldbox.py`
    already uses), taking an explicit `--executable` override so a **new build can be measured before a
    single profile is changed**. Appends rows; `--baseline bench.csv` prints deltas and flags regressions.
 3. **Two build trees side by side** — `build-vulkan` / `build-rocm` stay as they are, the new commit goes to

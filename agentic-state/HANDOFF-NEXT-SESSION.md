@@ -170,7 +170,7 @@ For a probe **never** use 8443/11440/11441: spare ports are `--no-https --port 1
 `--llamacpp-llm-port 11999 --llamacpp-embeddings-port 11998`, with `--no-chatui-model-ensure`
 (and `--kv-cache-persistence-location none` if you do not want the store touched). A **weights-loading**
 probe also needs the operator's serving stopped (2026-11-18: done inside one sanctioned window, jobs in
-`tmp/p33-coldbox.py`, `tmp/r5-kolibri.py`, `tmp/p63-clean.py`). A `/model` request is
+`tools/probes/p33-coldbox.py`, `tools/probes/r5-kolibri.py`, `tools/probes/p63-clean.py`). A `/model` request is
 the cheapest way to see the guard line and the refusal path:
 
 ```bash

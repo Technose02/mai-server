@@ -69,7 +69,7 @@ have, so the "special" class buys a third category and re-opens the data loss.
 ## 5. Rules that bite
 
 * **A probe is a bounded dispatched job** (`AGENTS.md` §1 D): one tool call, own trap, ≤5 min, returns only
-  after `CLEAN`. Reuse `tmp/p5-0-job.sh`.
+  after `CLEAN`. Reuse `tools/probes/p5-0-job.sh`.
 * Spare backend ports **11999/11998**, never 11440/11441; same llama.cpp build as what is serving (re-read
   it: `b12242-3b4d6ab3f` on 2026-11-11, the docs said `b12098-149f5641b`).
 * No wall-clock timeouts inside the gateway (D20); caps belong to the harness.

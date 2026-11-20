@@ -1178,7 +1178,7 @@ models on **one profile** (`default`, the bare `/api/v1/chat/completions`), both
 (32768): A = `qwen3.8-27b-thinking-swift15-gsq-rco-iq3-small` (12.1 GB) and B =
 `qwen3.8-27b-byteshaped-small` (13.1 GB) — different model files, therefore different `group_key` and
 config key. Live histories (each turn's real reply appended, the §4 method of E3/3.2e); driver
-`kvprobe-p5-0.py`, bounded harness `tmp/p5-0-job.sh`, capture
+`kvprobe-p5-0.py`, bounded harness `tools/probes/p5-0-job.sh`, capture
 `logs/kvprobe-p5-00b-20261111T065557Z.jsonl` + `logs/gateway-p5-00b-20261111T065557Z.log`. 97 GiB
 available before the run; the operator's own `llama-server` (port 11442) stayed up and untouched.
 
@@ -1276,7 +1276,7 @@ instrumentation on this build as blind.
 
 * **A probe is a bounded dispatched job** (`AGENTS.md` §1 D): one tool call starts it, the job's own
   `trap` kills the gateway's process group plus any backend on the probe ports, and the call returns
-  only after a `CLEAN` line. This run: `timeout … 300 bash tmp/p5-0-job.sh` → driver 108 s, job 133 s,
+  only after a `CLEAN` line. This run: `timeout … 300 bash tools/probes/p5-0-job.sh` → driver 108 s, job 133 s,
   `TEARDOWN … gateway procs [none] backend procs [none]` / `CLEAN`, `timeout` never fired. A fire drill
   of exactly that teardown (gateway up, no request sent, group-killed) ran *first*, before any weights
   moved.
