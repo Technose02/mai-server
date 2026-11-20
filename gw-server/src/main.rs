@@ -41,7 +41,12 @@ use gw_server::{
 use rand::Rng;
 use rustls::pki_types::{IpAddr, Ipv4Addr};
 use std::{
-    borrow::Cow, collections::HashMap, net::SocketAddr, path::PathBuf, process::Command, sync::Arc,
+    borrow::Cow,
+    collections::HashMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
 };
 use tracing::{info, warn};
 
@@ -142,7 +147,14 @@ impl Default for LlamaCppBackendConfig {
 /// count here any more — the flag that used to carry it is gone (operator decision, 2026-11-19).
 #[derive(Clone, Debug)]
 pub struct KvCacheConfig {
-    /// where the blobs will live; `None` = persistence disabled (`none`, or no default location).
+    /// the user-scoped **root** every cache lives under (design §4, `--kv-cache-root` /
+    /// `MAI_KV_CACHE_ROOT` / `$XDG_CACHE_HOME`…). Always reported at startup, enabled or not —
+    /// `None` means no root could be derived at all (a container without `HOME`), and persistence
+    /// is then off for the run (design §9b-5)
+    pub cache_root: Option<PathBuf>,
+    /// where the blobs will live; `None` = persistence disabled (`none`, or no usable root).
+    /// Defaults to `<cache_root>/llama-cpp` — the engine's own subdirectory — unless
+    /// `--kv-cache-persistence-location` names the directory itself.
     /// As of 2.2 this path is created and locked at startup — and refused (persistence off for the
     /// run) if another instance owns it
     pub persistence_location: Option<PathBuf>,
@@ -157,26 +169,109 @@ pub struct KvCacheConfig {
 }
 
 pub const KV_CACHE_PERSISTENCE_LOCATION_ENV: &str = "KV_CACHE_PERSISTENCE_LOCATION";
+/// the root override (design §4/A3): CLI `--kv-cache-root` wins over this, this wins over the
+/// per-OS default
+pub const KV_CACHE_ROOT_ENV: &str = "MAI_KV_CACHE_ROOT";
 pub const KV_CACHE_MAX_GB_ENV: &str = "KV_CACHE_MAX_GB";
 pub const KV_CACHE_MAX_AGE_DAYS_ENV: &str = "KV_CACHE_MAX_AGE_DAYS";
 pub const KV_CACHE_MIN_TOKENS_ENV: &str = "KV_CACHE_MIN_TOKENS";
 
-/// default sub-directory of the executable's directory (design §10)
-const KV_CACHE_DEFAULT_DIR_NAME: &str = "persisted_kv_caches";
+/// application directory under the user's cache root (design §4)
+pub const CACHE_ROOT_APP_DIR: &str = "mai-server";
+/// the llama.cpp engine's own subdirectory of the cache root (design §4: `<root>/llama-cpp/…`).
+/// The per-engine split is what lets a second engine keep its own layout under one root
+pub const KV_CACHE_ENGINE_SUBDIR: &str = "llama-cpp";
 /// the value that switches persistence off entirely
 const KV_CACHE_DISABLED_VALUE: &str = "none";
 const KV_CACHE_MAX_GB_DEFAULT: u64 = 64;
 const KV_CACHE_MAX_AGE_DAYS_DEFAULT: u64 = 6;
 const KV_CACHE_MIN_TOKENS_DEFAULT: usize = 2048;
 
-/// `<dir of the executable>/persisted_kv_caches`. `None` when the executable path cannot be
-/// determined — persistence then stays off for this run instead of silently landing in the cwd.
-fn default_kv_cache_location() -> Option<PathBuf> {
+/// Which platform's cache convention [`cache_root_from`] applies. Injected, so all three are
+/// testable on one box (design §9-A3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheRootOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl CacheRootOs {
+    /// the platform this binary was built for
+    pub fn host() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// The user-scoped cache root of design §4, as a **pure** function over an injected environment:
+///
+/// | OS | default |
+/// | --- | --- |
+/// | Linux | `$XDG_CACHE_HOME/mai-server` → `~/.cache/mai-server` |
+/// | macOS | `$XDG_CACHE_HOME/mai-server` → `~/Library/Caches/mai-server` |
+/// | Windows | `$XDG_CACHE_HOME/mai-server` → `%LOCALAPPDATA%\mai-server\cache` |
+///
+/// `XDG_CACHE_HOME` wins on every platform when it is set to a non-empty value: it is the portable
+/// spelling of “the user's cache directory”, and on Linux it *is* the documented default. An empty
+/// value is ignored (the XDG spec says so, and an empty `$HOME` must not produce `/`-relative
+/// paths). `None` = nothing to derive from — a container or systemd unit without `HOME` — and
+/// persistence then stays off for the run with a warning (design §9b-5), rather than guessing.
+pub fn cache_root_from(env: &dyn Fn(&str) -> Option<String>, os: CacheRootOs) -> Option<PathBuf> {
+    let var = |key: &str| env(key).filter(|value| !value.trim().is_empty());
+    if let Some(xdg) = var("XDG_CACHE_HOME") {
+        return Some(PathBuf::from(xdg).join(CACHE_ROOT_APP_DIR));
+    }
+    match os {
+        CacheRootOs::Linux => {
+            var("HOME").map(|home| PathBuf::from(home).join(".cache").join(CACHE_ROOT_APP_DIR))
+        }
+        CacheRootOs::MacOs => var("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Caches")
+                .join(CACHE_ROOT_APP_DIR)
+        }),
+        CacheRootOs::Windows => {
+            var("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join(CACHE_ROOT_APP_DIR).join("cache"))
+        }
+    }
+}
+
+/// the process's own cache root (the host's OS convention, the real environment)
+fn default_cache_root() -> Option<PathBuf> {
+    cache_root_from(&|key| std::env::var(key).ok(), CacheRootOs::host())
+}
+
+/// The directory of this executable — the base every *relative* cache path resolves against
+/// (the cwd is never a base: a `--kv-cache-root caches` typed in one shell must not land in the
+/// directory the gateway happens to be started from).
+fn exe_dir() -> Option<PathBuf> {
     match std::env::current_exe() {
-        Ok(exe) => exe.parent().map(|dir| dir.join(KV_CACHE_DEFAULT_DIR_NAME)),
+        Ok(exe) => exe.parent().map(Path::to_path_buf),
         Err(error) => {
+            warn!("cannot determine the executable directory ({error})");
+            None
+        }
+    }
+}
+
+/// A relative path against the executable's directory; an absolute one as given.
+fn resolve_against_exe(raw: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        return Some(path);
+    }
+    match exe_dir() {
+        Some(base) => Some(base.join(path)),
+        None => {
             warn!(
-                "cannot determine the executable directory ({error}) - no default KV-cache location, persistence stays off for this run"
+                "cannot resolve the relative cache path '{raw}' - persistence disabled for this run"
             );
             None
         }
@@ -191,28 +286,7 @@ fn resolve_kv_cache_location(raw: &str) -> Option<PathBuf> {
     if raw == KV_CACHE_DISABLED_VALUE {
         return None;
     }
-    let path = PathBuf::from(raw);
-    if path.is_absolute() {
-        return Some(path);
-    }
-    let base = match std::env::current_exe() {
-        Ok(exe) => match exe.parent() {
-            Some(dir) => dir.to_path_buf(),
-            None => {
-                warn!(
-                    "executable path '{exe:?}' has no parent directory - cannot resolve the relative KV-cache location '{raw}', persistence disabled"
-                );
-                return None;
-            }
-        },
-        Err(error) => {
-            warn!(
-                "cannot determine the executable directory ({error}) - cannot resolve the relative KV-cache location '{raw}', persistence disabled"
-            );
-            return None;
-        }
-    };
-    Some(base.join(path))
+    resolve_against_exe(raw)
 }
 
 /// env-backed number, logging the fallback the same way `LlamaCppBackendConfig` does
@@ -244,6 +318,27 @@ where
 
 impl Default for KvCacheConfig {
     fn default() -> Self {
+        // A3 (design §4): the root is resolved first — it supplies the default store directory.
+        // Env beats the OS default here; `--kv-cache-root` beats both and is applied by `main`
+        // after the flag loop (`with_cache_root`), so the flag order on the command line does not
+        // matter.
+        let cache_root = match std::env::var(KV_CACHE_ROOT_ENV) {
+            Ok(value) if !value.trim().is_empty() => {
+                let resolved = resolve_against_exe(&value);
+                match &resolved {
+                    Some(path) => info!(
+                        "{KV_CACHE_ROOT_ENV}='{value}' -> cache root '{}'",
+                        path.display()
+                    ),
+                    None => info!(
+                        "{KV_CACHE_ROOT_ENV}='{value}' could not be resolved - using the default cache root"
+                    ),
+                }
+                resolved.or_else(default_cache_root)
+            }
+            _ => default_cache_root(),
+        };
+        // an explicit location names the store directory **itself**, so it wins over the root
         let persistence_location = match std::env::var(KV_CACHE_PERSISTENCE_LOCATION_ENV) {
             Ok(value) => {
                 let resolved = resolve_kv_cache_location(&value);
@@ -258,28 +353,68 @@ impl Default for KvCacheConfig {
                 }
                 resolved
             }
-            Err(_) => {
-                let resolved = default_kv_cache_location();
-                match &resolved {
-                    Some(path) => info!(
+            Err(_) => match &cache_root {
+                Some(root) => {
+                    let dir = root.join(KV_CACHE_ENGINE_SUBDIR);
+                    info!(
                         "{KV_CACHE_PERSISTENCE_LOCATION_ENV} not set in env, defaulting to '{}'",
-                        path.display()
-                    ),
-                    None => info!(
-                        "{KV_CACHE_PERSISTENCE_LOCATION_ENV} not set in env and no default location available - KV-cache persistence disabled"
-                    ),
+                        dir.display()
+                    );
+                    Some(dir)
                 }
-                resolved
-            }
+                None => {
+                    info!(
+                        "no cache root could be derived (no {KV_CACHE_ROOT_ENV}, XDG_CACHE_HOME, HOME or LOCALAPPDATA) - KV-cache persistence disabled"
+                    );
+                    None
+                }
+            },
         };
 
         Self {
+            cache_root,
             persistence_location,
             max_gb: env_kv_number(KV_CACHE_MAX_GB_ENV, KV_CACHE_MAX_GB_DEFAULT),
             max_age_days: env_kv_number(KV_CACHE_MAX_AGE_DAYS_ENV, KV_CACHE_MAX_AGE_DAYS_DEFAULT),
             min_tokens: env_kv_number(KV_CACHE_MIN_TOKENS_ENV, KV_CACHE_MIN_TOKENS_DEFAULT),
         }
     }
+}
+
+impl KvCacheConfig {
+    /// A3: apply the CLI `--kv-cache-root` on top of what env and the OS default produced.
+    ///
+    /// Precedence is **CLI > env > OS default**, and an *explicit location*
+    /// (`--kv-cache-persistence-location`, flag or env) names the store directory itself: it stays
+    /// untouched, whatever the root says, so the two knobs can never fight over the directory —
+    /// which one wins does not depend on the order the operator typed the flags in.
+    fn with_cache_root(mut self, root: Option<PathBuf>, explicit_location: bool) -> Self {
+        if let Some(root) = root {
+            if !explicit_location {
+                self.persistence_location = Some(root.join(KV_CACHE_ENGINE_SUBDIR));
+            }
+            self.cache_root = Some(root);
+        }
+        self
+    }
+}
+
+/// The always-logged cache-root line (design §4, step A3). Printed on **every** start —
+/// persistence on, off, or refused — so which directory the caches belong to, which cap and which
+/// age bound apply are never in doubt, and a run with persistence silently disabled cannot hide.
+///
+/// `on` is the *store's* verdict, not the configuration's: a configured-but-refused directory
+/// reports `off` here and carries its reason in the store line above.
+pub fn cache_root_summary(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) -> String {
+    let root = match &kv_cache.cache_root {
+        Some(path) => format!("'{}'", path.display()),
+        None => "none (no XDG_CACHE_HOME, HOME or LOCALAPPDATA to derive it from)".to_string(),
+    };
+    let persistence = if store.store().is_some() { "on" } else { "off" };
+    format!(
+        "using cache_root {root} (kv persistence: {persistence}, {} GiB, {} days)",
+        kv_cache.max_gb, kv_cache.max_age_days
+    )
 }
 
 /// Log the effective KV-cache policy once, after the flags and the store (`2.2`) have been
@@ -465,6 +600,8 @@ fn run_kv_cache_sweep(
 }
 
 fn log_kv_cache_policy(kv_cache: &KvCacheConfig, store: &KvCacheStoreStatus) {
+    // A3: the root first, on every run, before the policy line
+    info!("{}", cache_root_summary(kv_cache, store));
     info!("{}", kv_cache_policy_summary(kv_cache, store));
     // the honest version of the state: with an open store the directory really exists, is
     // locked, the sweep above really did delete, the spawned LLM backend really gets
@@ -1049,6 +1186,11 @@ async fn main() {
         // env (or built-in defaults) first, CLI flags below win; see `KvCacheConfig` for what
         // phase 2.1 does with it (parse + report only)
         let mut kv_cache = KvCacheConfig::default();
+        // A3: `--kv-cache-root` and `--kv-cache-persistence-location` are both CLI and both touch
+        // the store directory, so they are collected and resolved after the loop — an explicit
+        // location wins over the root whatever the order on the command line
+        let mut kv_root_cli: Option<String> = None;
+        let mut kv_location_cli = false;
         // memory guard headroom (see `RunOptions::memfree_reserve_gib`).
         //
         // History, because the number looks arbitrary: the guard shipped with **8**, and on 2026-11-13
@@ -1126,6 +1268,13 @@ async fn main() {
                 memfree_reserve_gib = cli_number::<u32>("--memfree-reserve-gib", &value);
             }
 
+            if a == "--kv-cache-root" {
+                let value = args
+                    .next()
+                    .expect("no value for \"--kv-cache-root\" provided (a directory)");
+                kv_root_cli = Some(value);
+            }
+
             if a == "--kv-cache-persistence-location" {
                 let value = args.next().expect(
                     "no value for \"--kv-cache-persistence-location\" provided (a path, or 'none')",
@@ -1133,6 +1282,7 @@ async fn main() {
                 // 'none', an absolute path, or a path relative to the executable's directory;
                 // an unresolvable relative path warns and disables persistence (resolve_*)
                 kv_cache.persistence_location = resolve_kv_cache_location(&value);
+                kv_location_cli = true;
             }
 
             if a == "--kv-cache-max-gb" {
@@ -1206,6 +1356,22 @@ async fn main() {
                 );
             }
         }
+        // A3: the root, last, so that CLI > env > OS default holds; a relative root resolves
+        // against the executable's directory, never the cwd. An explicit location (flag *or* env)
+        // keeps its own directory and only the reported root moves.
+        let explicit_location =
+            kv_location_cli || std::env::var(KV_CACHE_PERSISTENCE_LOCATION_ENV).is_ok();
+        let root = kv_root_cli.as_deref().and_then(|raw| {
+            let resolved = resolve_against_exe(raw);
+            match &resolved {
+                Some(path) => info!("--kv-cache-root '{raw}' -> cache root '{}'", path.display()),
+                None => warn!(
+                    "--kv-cache-root '{raw}' could not be resolved - the env/OS cache root stays in force"
+                ),
+            }
+            resolved
+        });
+        kv_cache = kv_cache.with_cache_root(root, explicit_location);
         let port = match port {
             Some(p) => p,
             None if no_https => 8080,
@@ -1380,6 +1546,16 @@ mod kv_flag_tests {
             .to_path_buf()
     }
 
+    /// An injected environment for the pure resolver: `Some("")` is a var that *is* set but
+    /// empty, which the resolver must treat like unset.
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key: &str| map.get(key).cloned()
+    }
+
     #[test]
     fn a_location_of_none_disables_and_an_absolute_path_is_taken_verbatim() {
         assert_eq!(resolve_kv_cache_location(KV_CACHE_DISABLED_VALUE), None);
@@ -1397,10 +1573,170 @@ mod kv_flag_tests {
     #[test]
     fn a_relative_location_resolves_against_the_executable_directory_not_the_cwd() {
         assert_eq!(resolve_kv_cache_location("kv"), Some(exe_dir().join("kv")));
+        // A3: the default is no longer next to the executable — it is the user's cache root's
+        // `llama-cpp` subdirectory. A3 moved it for the reasons the old doc note gave (a
+        // `target/release` default is deleted by `cargo clean` and shared by a probe instance).
+        let root = temp_kv("root-derivation");
+        let config = KvCacheConfig::default().with_cache_root(Some(root.clone()), false);
+        assert_eq!(config.cache_root, Some(root.clone()));
         assert_eq!(
-            default_kv_cache_location(),
-            Some(exe_dir().join(KV_CACHE_DEFAULT_DIR_NAME))
+            config.persistence_location,
+            Some(root.join(KV_CACHE_ENGINE_SUBDIR))
         );
+    }
+
+    /// A3: the pure per-OS resolver, all three conventions on one box.
+    #[test]
+    fn the_cache_root_follows_the_operating_systems_convention() {
+        // XDG wins everywhere, and takes the app directory
+        assert_eq!(
+            cache_root_from(&env_of(&[("XDG_CACHE_HOME", "/a")]), CacheRootOs::Linux),
+            Some(PathBuf::from("/a/mai-server"))
+        );
+        // Linux: $XDG_CACHE_HOME/mai-server -> ~/.cache/mai-server
+        assert_eq!(
+            cache_root_from(&env_of(&[("HOME", "/home/u")]), CacheRootOs::Linux),
+            Some(PathBuf::from("/home/u/.cache/mai-server"))
+        );
+        // macOS: ~/Library/Caches/mai-server
+        assert_eq!(
+            cache_root_from(&env_of(&[("HOME", "/Users/u")]), CacheRootOs::MacOs),
+            Some(PathBuf::from("/Users/u/Library/Caches/mai-server"))
+        );
+        // Windows: %LOCALAPPDATA%\mai-server\cache
+        assert_eq!(
+            cache_root_from(
+                &env_of(&[("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local")]),
+                CacheRootOs::Windows
+            ),
+            Some(
+                PathBuf::from("C:\\Users\\u\\AppData\\Local")
+                    .join("mai-server")
+                    .join("cache")
+            )
+        );
+        // an empty value is unset (an empty $HOME must never produce a `/`-relative cache)
+        assert_eq!(
+            cache_root_from(
+                &env_of(&[("XDG_CACHE_HOME", ""), ("HOME", "/home/u")]),
+                CacheRootOs::Linux
+            ),
+            Some(PathBuf::from("/home/u/.cache/mai-server")),
+            "the empty XDG var must fall through to HOME"
+        );
+        assert_eq!(
+            cache_root_from(
+                &env_of(&[("XDG_CACHE_HOME", ""), ("HOME", "  ")]),
+                CacheRootOs::Linux
+            ),
+            None
+        );
+        // nothing to derive from: a container without HOME (design §9b-5) — persistence then
+        // stays off for the run instead of landing somewhere the operator cannot find
+        assert_eq!(cache_root_from(&env_of(&[]), CacheRootOs::Linux), None);
+        assert_eq!(cache_root_from(&env_of(&[]), CacheRootOs::MacOs), None);
+        assert_eq!(cache_root_from(&env_of(&[]), CacheRootOs::Windows), None);
+    }
+
+    /// A3: `--kv-cache-root` supplies the *root*; the store directory is the engine's subdirectory
+    /// of it. An explicit location names the directory itself and wins, whatever the flag order.
+    #[test]
+    fn the_root_supplies_the_store_directory_unless_a_location_is_explicit() {
+        let root = temp_kv("cli-root");
+        let derived = KvCacheConfig {
+            cache_root: Some(PathBuf::from("/env/root")),
+            persistence_location: Some(PathBuf::from("/env/root").join(KV_CACHE_ENGINE_SUBDIR)),
+            ..policy(None)
+        }
+        .with_cache_root(Some(root.clone()), false);
+        assert_eq!(derived.cache_root, Some(root.clone()));
+        assert_eq!(
+            derived.persistence_location,
+            Some(root.join(KV_CACHE_ENGINE_SUBDIR))
+        );
+
+        // explicit: the root is reported, the directory is untouched
+        let explicit = KvCacheConfig {
+            cache_root: Some(PathBuf::from("/env/root")),
+            persistence_location: Some(PathBuf::from("/explicit/dir")),
+            ..policy(None)
+        }
+        .with_cache_root(Some(root.clone()), true);
+        assert_eq!(explicit.cache_root, Some(root));
+        assert_eq!(
+            explicit.persistence_location,
+            Some(PathBuf::from("/explicit/dir"))
+        );
+
+        // `none` (an explicit `None` location) stays off even with a root
+        let disabled = KvCacheConfig {
+            cache_root: Some(PathBuf::from("/env/root")),
+            persistence_location: None,
+            ..policy(None)
+        }
+        .with_cache_root(Some(PathBuf::from("/cli/root")), true);
+        assert_eq!(disabled.persistence_location, None);
+    }
+
+    /// A3: the root line is printed on **every** start (design §4), enabled or not, and it spells
+    /// out the cap and the age bound next to it.
+    #[test]
+    fn the_cache_root_line_appears_in_both_states() {
+        let root = temp_kv("root-line");
+        let config = KvCacheConfig {
+            cache_root: Some(root.clone()),
+            ..policy(Some(root.join(KV_CACHE_ENGINE_SUBDIR)))
+        };
+        let store = KvCacheStoreStatus::open(config.persistence_location.as_deref());
+        let dir = store
+            .store()
+            .expect("a fresh temp path is usable")
+            .dir()
+            .to_path_buf();
+        let on = cache_root_summary(&config, &store);
+        assert_eq!(
+            on,
+            format!(
+                "using cache_root '{}' (kv persistence: on, 64 GiB, 6 days)",
+                root.display()
+            )
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // `none` / no lock: the line still appears, and it says off
+        let off = cache_root_summary(
+            &KvCacheConfig {
+                cache_root: Some(root.clone()),
+                ..policy(None)
+            },
+            &KvCacheStoreStatus::NotConfigured,
+        );
+        assert_eq!(
+            off,
+            format!(
+                "using cache_root '{}' (kv persistence: off, 64 GiB, 6 days)",
+                root.display()
+            )
+        );
+
+        // a configured-but-refused directory is `off` too (the store line carries the reason)
+        let refused = cache_root_summary(
+            &config,
+            &KvCacheStoreStatus::Unavailable {
+                location: root.clone(),
+                reason: "another process holds the lock".to_string(),
+            },
+        );
+        assert!(refused.contains("kv persistence: off"), "{refused}");
+
+        // and without any derivable root the line says so instead of printing nothing
+        let noroot = cache_root_summary(&policy(None), &KvCacheStoreStatus::NotConfigured);
+        assert!(
+            noroot.starts_with("using cache_root none (no XDG_CACHE_HOME, HOME or LOCALAPPDATA"),
+            "{noroot}"
+        );
+        assert!(noroot.contains("kv persistence: off"), "{noroot}");
     }
 
     #[test]
@@ -1445,6 +1781,7 @@ mod kv_flag_tests {
 
     fn policy(location: Option<PathBuf>) -> KvCacheConfig {
         KvCacheConfig {
+            cache_root: None,
             persistence_location: location,
             max_gb: 64,
             max_age_days: 6,
@@ -1558,7 +1895,7 @@ mod kv_flag_tests {
         // an `Unavailable` store without starting a second gateway
         let blocker = temp_kv("refused-parent");
         std::fs::write(&blocker, b"x").unwrap();
-        let location = blocker.join("persisted_kv_caches");
+        let location = blocker.join("kv-store");
         let store = KvCacheStoreStatus::open(Some(&location));
         assert!(store.store().is_none(), "{store:?}");
         let line = kv_cache_policy_summary(&policy(Some(location.clone())), &store);

@@ -274,7 +274,8 @@ policy line):
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
-| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<dir of the executable>/persisted_kv_caches` | where the blobs live — **created, `flock`-ed, swept at startup (P2.2/P2.3) and passed to the spawned LLM backend as `--slot-save-path` (P2.4)**; `none` disables persistence and touches nothing. A relative path resolves against the **executable's directory**, never the cwd. Cannot use it (second instance holds `.lock`, path unwritable) → warn, persistence off **for this run**, gateway starts anyway (D30) |
+| `--kv-cache-root <PATH>` | `MAI_KV_CACHE_ROOT` | `$XDG_CACHE_HOME/mai-server` → `~/.cache/mai-server` (Linux), `~/Library/Caches/mai-server` (macOS), `%LOCALAPPDATA%\mai-server\cache` (Windows) | **A3**: the user-scoped root every cache lives under; the store directory is `<root>/llama-cpp`. Emitted on **every** start as `using cache_root '<path>' (kv persistence: <on\|off>, <cap> GiB, <age> days)`, enabled or not. CLI beats env beats the OS default; a relative path resolves against the **executable's directory**, never the cwd. No derivable root (a container without `HOME`) → warn, persistence off for the run |
+| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<cache root>/llama-cpp` | where the blobs live — **created, `flock`-ed, swept at startup (P2.2/P2.3) and passed to the spawned LLM backend as `--slot-save-path` (P2.4)**; `none` disables persistence and touches nothing. An explicit path names the store directory **itself** and wins over `--kv-cache-root` (in either flag order). A relative path resolves against the **executable's directory**, never the cwd. Cannot use it (second instance holds `.lock`, path unwritable) → warn, persistence off **for this run**, gateway starts anyway (D30) |
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | **live as of 3.4**: the post-save blob budget — the startup line prints the number the filesystem actually allows (`min(N, available − reserve)`, reserve = `max(10 GiB, 2 % of the fs)`), and after every successful save the oldest entries (never the one just written) are evicted until the directory total fits it, one `kv-budget: evicted …` log line each |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | **live as of P2.3**: the startup sweep deletes entries not used for N days — age measured from last use, `max(blob mtime, manifest last_used_at)`; a manifest-less, foreign-build, corrupt or weight-changed blob goes regardless of age |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | **live as of 3.2c**: contexts shorter than this are never persisted; a save is also skipped when the store filesystem has under 1 GiB free after the reserve (3.4) |
@@ -353,7 +354,10 @@ because every variable that used to be set there was a no-op or harmful (see the
   a `warn` line naming method and path. With the slot in the URL, the failure that matters is a
   root-absolute UI call escaping its `/{slot}/chat/` prefix — that would silently fall back to
   the stateless `default` routes, so it has to be visible in the log.
-* **The KV-cache directory is claimed at startup** (`--kv-cache-persistence-location`, P2.2). Startup
+* **The KV-cache directory is claimed at startup** (`--kv-cache-root` / `--kv-cache-persistence-location`, P2.2). Startup
+  resolves the user's cache root (`$XDG_CACHE_HOME/mai-server`, `~/Library/Caches/mai-server`,
+  `%LOCALAPPDATA%\mai-server\cache`; A3) and reports it on **every** run, enabled or not. The store
+  directory is `<root>/llama-cpp` unless a flag names it directly; startup
   creates it, canonicalises it, takes `flock(<dir>/.lock)` for the life of the process and prints what
   the filesystem underneath is worth: type, size, free, usage %, and the budget that is left after the
   reserve. tmpfs / ramfs / overlay get an extra `warn` because blobs there do not survive a reboot.

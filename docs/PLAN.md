@@ -34,12 +34,15 @@ with the neutral plumbing in `application/completions.rs`), so removing it later
 untouched. **The executable plan is §9 (A0, A5, A1, A2, A3, B1, B2, B3, C, D — each a commit with its
 own tests and acceptance); §9b holds the decisions, all answered.** Landed so far (all 2026-11-19): the
 vocabulary — a catalogue entry is a **profile**, the KV identity is a **slot** (`4f12fce`, `18924b7`) — and
-**A0** (`09948e5`): ten slots, fixed, all routable, `--kv-cache-profiles` deleted. Next is A5, then A1
-(required `backend` block), A2 (per-run executable), A3 (`cache_root`), then B1-B3 and C. Also recorded
+**A0** (`09948e5`): ten slots, fixed, all routable, `--kv-cache-profiles` deleted. **A3 landed
+2026-11-20**: the default cache location is the user's cache root (`$XDG_CACHE_HOME/mai-server` →
+`~/.cache/mai-server`, `~/Library/Caches/mai-server`, `%LOCALAPPDATA%\mai-server\cache`),
+`--kv-cache-root` / `MAI_KV_CACHE_ROOT` override it, and `using cache_root … (kv persistence: on|off,
+<cap> GiB, <age> days)` is logged on every start. Also recorded
 there: **no default engine and no default executable** — a profile *is* bound to a backend kind and that
 kind's config, and there is no global vulkan/rocm switch for good reasons (§6d).
 
-**Backend abstraction, remaining:** A3 (`cache_root` under `$HOME`, always logged) · **B1-B3** (extract
+**Backend abstraction, remaining:** **B1-B3** (extract
 `SlotCacheOutPort`, move `KvCacheStore`/manifest/sweep into the llama.cpp engine, collapse the §9 case
 table into `start(target)`/`stop()`) · **C1-C3** — and C is **not** just a rename: measured 2026-11-20,
 `gw-server` still holds **239 references** to five llama.cpp-named types, with `LlamaCppConfigArgs` and

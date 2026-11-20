@@ -234,8 +234,10 @@ fired.
 * The KV-cache directory is claimed with `flock(<dir>/.lock)` at startup and held for the life of the
   process. A second gateway that points at the same directory starts anyway and runs **without**
   persistence (D30) — that is what makes a probe instance safe; the hazard is only ever the backend
-  *ports*. The default location is `<dir of the executable>/persisted_kv_caches`, i.e. per checkout
-  and per checkout (`target/debug` vs `target/release`).
+  *ports*. The default location is the user cache root's `llama-cpp` subdirectory (A3:
+  `$XDG_CACHE_HOME/mai-server` → `~/.cache/mai-server`; `--kv-cache-root` / `MAI_KV_CACHE_ROOT`
+  override), and the root is logged on **every** start. It used to be
+  `<dir of the executable>/persisted_kv_caches` — that path is no longer read or swept.
 * Flags are a hand-rolled `args.next()` loop in `gw-server/src/main.rs` (no clap). Defaults come
   from `Default::default()` impls that read env and log the fallback; CLI wins over env.
 * Production runs from a **different checkout** (`/data0/dev/rust/mai-server`). Nothing here

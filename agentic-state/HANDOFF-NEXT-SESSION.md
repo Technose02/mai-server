@@ -7,7 +7,7 @@ is measured on this box unless it says "planned".
 | | |
 |---|---|
 | branch / tip | **`chat-model-tracking`**, tip the commit that carries this file |
-| gates | `cargo test --release --workspace -- --test-threads=1` → **163 + 13 + 43 + 26 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
+| gates | `cargo test --release --workspace -- --test-threads=1` → **163 + 16 + 43 + 26 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
 | workspace | **no untracked files** (cleaned 2026-11-20) |
 | catalogue | **49 profiles = 49 process groups**, **106 model ids** (49 names + 57 aliases), **589 `/v1/models` entries**; every file has `"backend": {"kind": "llama-cpp", "config": {"executable": …}}`; **45 Vulkan, 4 ROCm** |
 | engine | llama.cpp **`b94959a64` (build 12557, 1.0.0-dev)** via `build-{vulkan,rocm}-b94959a64d/`; the previous `dd6b945be` (build 12315) trees and the two original `build-*` dirs are still on disk as rollback |
@@ -58,11 +58,26 @@ loaded on its own ROCm tree, answered at **~16.8–18.1 t/s**, and a slot switch
 `kv-save: wrote 3182 tokens (524254048 bytes)` on both slots and on return
 `kv-restore: restored 3182 tokens (524254048 bytes)`.
 
+**Re-verified 2026-11-20 (start of the A-step session)** on a box with nothing running: gates green
+(163 + 16 + 43 + 26 [+1] + 13 after A3), `./run_rocm.sh` starts and `/chat/` answers **200** over
+https in 18 s (the http form answers `000` — no `--no-https` in the launcher), one `llama-server`
+with `--alias` (the tracked 262k profile, loaded by the chat-model ensure), **0**
+`amdgpu_vm_validate` lines, and `bench_profiles.py --gate` on the ROCm tree measured
+**17.21 prose / 16.94 structured / 181.3 prefill**, i.e. **−4.8 % vs 18.08** for `b94959a64` on the
+same backend — inside the 5 % gate, but at its edge (the run-to-run spread on this box is ±5 %;
+the `mlock` 111 GiB shape is the noisy one).
+
 **Next, in this order** (from the design note §9; do not reorder without reading why there):
 
-1. **A3** — `cache_root` under the user's cache dir (`$XDG_CACHE_HOME`/`~/.cache`,
-   `~/Library/Caches`, `%LOCALAPPDATA%`), `--kv-cache-root` + `MAI_KV_CACHE_ROOT`, **always logged**,
-   plus deletion of unusable/aged entries. Self-contained, low risk.
+1. ~~**A3** — `cache_root`~~ **landed 2026-11-20**: the cache root is the user's
+   (`$XDG_CACHE_HOME/mai-server` → `~/.cache/mai-server`, `~/Library/Caches/mai-server`,
+   `%LOCALAPPDATA%\mai-server\cache`), overridable by `--kv-cache-root` / `MAI_KV_CACHE_ROOT`
+   (CLI > env > OS default), and `using cache_root '<path>' (kv persistence: on|off, <cap> GiB,
+   <age> days)` is logged on **every** start. The store is `<root>/llama-cpp`; an explicit
+   `--kv-cache-persistence-location` still names the directory itself and wins. No derivable root
+   (no `HOME`) → warn + persistence off, never a guess (design §9b-5). The *alias-gone* deletion
+   rule is **not** in yet — today's `pN__<key>.slot` name has no alias in it; it arrives with
+   B1/B3 (`<root>/llama-cpp/<slot>/<alias>.slot`).
 2. **B1** — extract `SlotCacheOutPort` (`capability/save/restore/usage/enforce`) and **move**
    `KvCacheStore`, the manifest and the sweep into the llama.cpp engine. The 32 store tests travel.
 3. **C1** — `EngineLaunch`/`EngineState`: get llama.cpp **types** out of the port signatures. Measured
@@ -103,6 +118,11 @@ and measuring the whole catalogue's `memory-gib` per profile instead of deriving
 * **KV persistence**: saves on switch, restores on return; the manifest's `llama_build` is checked
   against **every** pinned build (A2c), a blob from an unknown build is deleted, blobs of a pinned build
   survive. `min_tokens` (2048) gates the save.
+* **The cache lives under the user's cache root** (A3): `$XDG_CACHE_HOME/mai-server` →
+  `~/.cache/mai-server` (Linux), `~/Library/Caches/mai-server`, `%LOCALAPPDATA%\mai-server\cache`;
+  `--kv-cache-root` / `MAI_KV_CACHE_ROOT` override (CLI > env > OS default), the store is
+  `<root>/llama-cpp`, and `using cache_root '…' (kv persistence: on|off, <cap> GiB, <age> days)` is
+  **always** logged. `<dir of the executable>/persisted_kv_caches` is dead — no default, no sweep.
 * **Memory guard** (order): port check → D64 (ROCm `mmap`+experts) → D60 (`mmap`+experts > 60 GiB) →
   D62 (declared < GGUF size) → page-cache drop → `MemAvailable` gate. Refusal = one attempt, reason in
   a `503` body (D68). `memory-gib` = the **MemAvailable a start consumes** (D67).
@@ -149,13 +169,19 @@ and measuring the whole catalogue's `memory-gib` per profile instead of deriving
 ```bash
 cd /data0/dev/rust/mai-server-vibe
 git log --oneline -3 && git status --short            # clean, no untracked files
-cargo test --release --workspace -- --test-threads=1   # 163 + 13 + 43 + 26 (+1) + 13
+cargo test --release --workspace -- --test-threads=1   # 163 + 16 + 43 + 26 (+1) + 13
 cargo fmt --all --check                                # empty
 ./run_rocm.sh &                                        # ROCm launcher, reserve 6, no backend flag
-curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8443/chat/   # 200
+curl -sk --compressed -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/chat/  # 200
 journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate                          # 0
 pgrep -a llama-server | grep -- --alias                # one line
 ```
+
+**`--no-https` is not in the launcher**, so 8443 speaks TLS: the plain-`http` form of this check
+answers `000` (`Received HTTP/0.9 when not allowed`) and is *not* a failure — use `https` + `-k`.
+With 6 GiB reserve, `run_rocm.sh` starts fine and the `/chat/` request itself triggers the chat
+model ensure, which loads the tracked 262k profile (`mlock`, ~111 GiB) — that is why the memory
+drops to ~15 GiB available while it loads. Stop the gateway before running the bench.
 
 For the **deliverable** (the Flash-Next profile) use the harness instead of hand-typing:
 

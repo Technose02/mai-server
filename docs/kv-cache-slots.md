@@ -167,13 +167,17 @@ key = fnv1a64(
 ## 7. Files on disk
 
 ```
-<kv-cache-persistence-location>/          # default: <dir of the gw-server executable>/persisted_kv_caches/
+<kv-cache-persistence-location>/          # default since A3: <cache root>/llama-cpp/
   .lock                                   # flock: one persistence owner per directory
   p0__3f9a1c77bd2e4a01.slot               # blob, slot default, config 3f9a…
   p0__3f9a1c77bd2e4a01.manifest.json      # sidecar
   p1__3f9a1c77bd2e4a01.slot               # same config, other slot
   p2__b71c0d55aa19e342.slot               # other config (e.g. other ctx or KV type)
 ```
+
+* The *cache root* above it is `${XDG_CACHE_HOME:-$HOME/.cache}/mai-server` on Linux,
+  `~/Library/Caches/mai-server` on macOS, `%LOCALAPPDATA%\mai-server\cache` on Windows (§10).
+  The per-slot/per-alias layout (`<root>/llama-cpp/<slot>/<alias>.slot`) arrives with B1.
 
 * Name = `<file_stem>__<key>.slot` / `.manifest.json`; length well under 255; satisfies
   `fs_validate_filename` (no separators, no `..`, no trailing dot).
@@ -295,10 +299,16 @@ ensure_served(slot, model_alias):
 > and `--kv-cache-max-gb` is the post-save eviction budget (3.4).
 > ~~`--kv-cache-profiles` gates the `/{slot}/…` routes~~ — since 2026-11-19 every slot routes; a
 > `404` (D28). Relative locations resolve against the executable's directory, never the cwd.
+>
+> **A3 (2026-11-20):** the default is no longer `<exe dir>/persisted_kv_caches` but the user's
+> cache root (`--kv-cache-root` / `MAI_KV_CACHE_ROOT` / per-OS default) with the store in its
+> `llama-cpp` subdirectory, and a `using cache_root '<path>' (kv persistence: …, <cap> GiB,
+> <age> days)` line is emitted on **every** start — see the table and the deletion order below.
 
 | flag | env | default | meaning |
 | --- | --- | --- | --- |
-| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<exe dir>/persisted_kv_caches/` | where blobs live; `none` disables persistence entirely |
+| `--kv-cache-root <PATH>` | `MAI_KV_CACHE_ROOT` | `$XDG_CACHE_HOME/mai-server` → `~/.cache/mai-server` (Linux) · `~/Library/Caches/mai-server` (macOS) · `%LOCALAPPDATA%\mai-server\cache` (Windows) | **A3**: the user-scoped root (design note §4). The store directory is `<root>/llama-cpp`. Printed on every start: `using cache_root '<path>' (kv persistence: <on\|off>, <cap> GiB, <age> days)`. CLI > env > OS default |
+| `--kv-cache-persistence-location <PATH\|none>` | `KV_CACHE_PERSISTENCE_LOCATION` | `<cache root>/llama-cpp/` | where blobs live; `none` disables persistence entirely. An explicit path names the directory itself and wins over `--kv-cache-root` |
 | `--kv-cache-max-gb <N>` | `KV_CACHE_MAX_GB` | `64` | total budget (effective = `min(N, avail − reserve)`) |
 | `--kv-cache-max-age-days <N>` | `KV_CACHE_MAX_AGE_DAYS` | `6` | startup sweep: delete unused entries older than N days |
 | `--kv-cache-min-tokens <N>` | `KV_CACHE_MIN_TOKENS` | `2048` | do not persist contexts shorter than this |
@@ -306,13 +316,27 @@ ensure_served(slot, model_alias):
 
 Reserve: 10 GiB or 2 % of the filesystem, whichever is larger.
 
-Path resolution: `std::env::current_exe()` → parent → join default value → `create_dir_all` →
-`canonicalize`. A relative `--kv-cache-persistence-location` resolves against the **executable's
-directory**, not the cwd and not llama.cpp's execdir.
+Path resolution (A3): the root comes from `--kv-cache-root`, else `MAI_KV_CACHE_ROOT`, else the per-OS
+default — a **pure function over an injected environment** (`cache_root_from`), so all three
+conventions are tested on one box. `XDG_CACHE_HOME` wins on every platform when set to a non-empty
+value; an empty one is treated as unset (an empty `$HOME` must never produce a `/`-relative path).
+No derivable root (a container or systemd unit without `HOME`) → **warn, persistence off for the
+run** (design §9b-5), never a guess. An explicit `--kv-cache-persistence-location`/env names the
+store directory and always wins over the root, whatever the flag order. The chosen directory is
+`create_dir_all`ed → `canonicalize`d; a *relative* path (root or location) resolves against the
+**executable's directory**, not the cwd and not llama.cpp's execdir.
 
-Note for the operator: with this repo layout the default lands in `target/release/…`, which
-`cargo clean` removes and which a test instance would share with production. The `run_*.sh`
-slots should set an explicit absolute path.
+Deletion (design §4, at startup inside the store directory): **unusable → delete** (unreadable or
+short header, another `llama_build`, the weights gone or changed, a `config_key` inconsistent with
+its own header) · **aged → delete** · **over the one global cap → delete oldest**. The *alias no
+longer in the catalogue* rule is deliberately **not** implemented yet: with today's flat
+`pN__<key>.slot` naming the alias is not part of the file name or the header, so the rule would have
+nothing to compare. It arrives with B1/B3, where the layout becomes `<root>/llama-cpp/<slot>/<alias>.slot`
+and the header records the alias.
+
+Note for the operator: the old default (`<dir of the executable>/persisted_kv_caches`) is no longer
+used or swept by anything — a `target/release` default was deleted by `cargo clean` and shared
+between production and a probe instance. Delete the stale directory once by hand; it is cache.
 
 ## 11. Startup sequence (`gw-server/src/main.rs`)
 
