@@ -227,10 +227,10 @@ cd /data0/dev/rust/mai-server-vibe
 git log --oneline -3 && git status --short            # clean, no untracked files
 cargo test --release --workspace -- --test-threads=1   # 89 + 16 + 43 + 83 (+1) + 13
 cargo fmt --all --check                                # empty
-./run.sh &                                             # 0.0.0.0:8443, api key, reserve 6, plain HTTP
-curl -s --compressed -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8443/chat/   # 200
-# (`./run_local.sh` = 127.0.0.1:11434, no TLS, no key. `TLS=1 ./run.sh` needs letsencrypt/ certs,
-#  which this checkout does not have — that is why the default is HTTP.)
+./run.sh &                                             # 0.0.0.0:8443, HTTPS, api key, reserve 6
+curl -sk --compressed -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/chat/  # 200
+# (`./run_local.sh` = 127.0.0.1:11434, no TLS, no key. Verify the certificate the gateway serves:
+#  openssl s_client -connect 127.0.0.1:8443 -servername w0zteduifhh6rjyc.myfritz.net | openssl x509 -noout -subject -enddate)
 journalctl -b 0 --since -5min | grep -c amdgpu_vm_validate                          # 0
 pgrep -a llama-server | grep -- --alias                # one line
 ```
@@ -238,9 +238,11 @@ pgrep -a llama-server | grep -- --alias                # one line
 Both launchers pass `--memfree-reserve-gib 6`, and the `/chat/` request itself triggers the chat-model
 ensure: it loads the tracked chat profile — that is why the memory drops while it loads. Stop the
 gateway before running the bench. Measured 2026-11-20 with `run.sh`: `0.0.0.0:8443` listening,
-`/v1/models` **200 without a key** (the chat UI's discovery route), `/api/v1/chat/completions`
-**401** without a key, 401 with a wrong key, **200** with the right one — and the *profile* chose the
-binary (`build-vulkan-b94959a64d/bin/llama-server` for the default 27B; the four
+`https://…:8443/v1/models` **200**, `/chat/` **200**, plain HTTP on 8443 refused (TLS only), the
+served certificate `CN=w0zteduifhh6rjyc.myfritz.net` valid to 2026-12-13, and a **hostname-validated**
+request (`curl --resolve <domain>:8443:127.0.0.1`, no `-k`) → 200. Over PLAIN the model list answers
+without a key while `/api/v1/chat/completions` is **401** without one, 401 wrong, 200 right. The
+*profile* chose the binary (`build-vulkan-b94959a64d/bin/llama-server` for the default 27B; the four
 `flash-next-ud-q4-k-xl-*` profiles name the ROCm tree).
 
 For the **deliverable** (the Flash-Next profile) use the harness instead of hand-typing:

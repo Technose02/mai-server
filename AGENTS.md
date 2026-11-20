@@ -287,8 +287,10 @@ For a live check, spare ports only (§1 rule A): `--no-https --port 18443` with
 **415** (pre-existing header quirk, not a failure). A 503 there means no model is served and the
 chat-UI ensure was skipped (`--no-chatui-model-ensure`).
 
-**The launchers are `run.sh` (0.0.0.0, 8443, api key, plain HTTP unless `TLS=1`) and
-`run_local.sh` (127.0.0.1, 11434, no TLS, no key) since 2026-11-20.** `run_rocm.sh` / `run_vulkan.sh`
+**The launchers are `run.sh` (0.0.0.0, 8443, **HTTPS with the certs in `gw-server/letsencrypt/`**,
+api key; `PLAIN=1` for HTTP behind a TLS-terminating proxy) and `run_local.sh` (127.0.0.1, 11434,
+no TLS, no key) since 2026-11-20. The outside entry is `https://<domain>:8080`, which the router
+forwards to 8443 here — so 8443 must speak TLS, and a `--no-https` default breaks every client.** `run_rocm.sh` / `run_vulkan.sh`
 / `run_local_*.sh` are **gone**: they named a backend choice that no longer exists — each profile names
 its own `backend.config.executable` (A1/A2), and one launcher serves them all. If a doc or a shell
 history still says `run_rocm.sh`, the replacement is `run.sh`. A completion goes to **`/api/v1/chat/completions`**

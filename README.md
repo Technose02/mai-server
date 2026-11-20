@@ -218,11 +218,11 @@ that cannot be resolved is answered with `503`.
 ## Running
 
 ```bash
-# the real one: 0.0.0.0, port 8443, api key from .env
+# the real one: 0.0.0.0, port 8443, HTTPS, api key from .env
 ./run.sh
 
-# TLS instead of plain HTTP (needs letsencrypt/<domain>/{fullchain,privkey}.pem in this checkout)
-TLS=1 ./run.sh
+# HTTP instead of HTTPS, on the same port — only behind a proxy that terminates TLS itself
+PLAIN=1 ./run.sh
 
 # loopback only: 127.0.0.1, port 11434, no TLS, no key needed
 ./run_local.sh
@@ -246,11 +246,15 @@ fully-resident 104 GiB slot (`…-cq8-262k`, 18 t/s at ctx 262144) consumes 111 
 so the default 8 GiB reserve refuses it on a normal desktop. Neither script passes a slot flag: the
 table is fixed at ten and all of it routes (2026-11-19).
 
-**TLS is off by default in `run.sh`**, because the gateway reads
-`letsencrypt/<SERVER_DOMAIN>/*.pem` from a compile-time path and that directory is gitignored and
-absent here — a missing file is a startup panic. Over plain HTTP the **model list** is readable
-without the key (`/v1/models`, the chat UI's discovery route); completions and embeddings are not
-(401 without a valid bearer token).
+**`run.sh` speaks HTTPS**, because the gateway reads `letsencrypt/<SERVER_DOMAIN>/*.pem` from
+`CARGO_MANIFEST_DIR` — i.e. **`gw-server/letsencrypt/…`**, not the repo root — and the router in
+front of this machine forwards `https://<domain>:8080` to its **8443**, so the TLS handshake has to
+happen here. The directory is gitignored (present on this box; `update-certs.sh` in it refreshes
+the pair with certbot) and a missing pair is a startup panic, so `run.sh` preflights it and warns
+about an expired certificate before starting. `PLAIN=1 ./run.sh` serves HTTP on 8443 instead, which
+is only correct behind a TLS-terminating proxy; over plain HTTP the **model list** is readable
+without the key (`/v1/models`, the chat UI's discovery route) while completions and embeddings are
+not (401 without a valid bearer token).
 Its ctx-65536 sibling (`…-cq8`) consumes 108 (measured 121.2 -> 13.5 GiB available, 2026-11-14) and
 holds ~110 resident.
 See `../LLAMA_STRIX_HALO_KB.md` §12.2 for every measured number.

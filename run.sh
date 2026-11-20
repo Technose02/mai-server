@@ -13,18 +13,19 @@
 export GGML_VK_VISIBLE_DEVICES=0
 export RADV_PERFTEST=nogttspill
 #
-# TLS: the gateway enables HTTPS by default and reads
-# `letsencrypt/<SERVER_DOMAIN>/{fullchain,privkey}.pem` at startup (a compile-time path in
-# `gw-server/src/main.rs`). `letsencrypt/` is gitignored and **not present in this checkout**, and
-# a missing file is an `.unwrap()` panic — so the default here is **plain HTTP on 8443**, with the
-# api key as the only gate. Certificates in place → `TLS=1 ./run.sh` (HTTPS on the same port).
+# TLS is **on** — this is the script for the outside world. The gateway reads
+# `letsencrypt/<SERVER_DOMAIN>/{fullchain,privkey}.pem` relative to its **crate directory**
+# (`CARGO_MANIFEST_DIR`, a compile-time constant), i.e. `gw-server/letsencrypt/w0zteduifhh6rjyc.myfritz.net/`
+# in this checkout (gitignored, present on this box, valid to 2026-12-13). The router forwards
+# `https://<domain>:8080` → this machine's **8443**, so the TLS handshake happens *here*: serving
+# plain HTTP on 8443 makes every outside request fail at the handshake, which is exactly what a
+# `--no-https` default did once.
 #
-# What plain HTTP on 0.0.0.0 exposes: the **model list** (`/v1/models`, `/slot-n/api/v1/models`)
-# is deliberately unauthenticated — it is the discovery endpoint the chat UI reads — so the
-# catalogue (589 ids) is world-readable on the port. Everything that *runs* a model
-# (completions, embeddings, /api/sd) requires the bearer key. Measured 2026-11-20:
-# `/v1/models` → 200 without a key, `/api/v1/chat/completions` → **401** without one,
-# 401 with a wrong one, 200 with the right one.
+# `PLAIN=1 ./run.sh` serves HTTP on 8443 instead — only for a local reverse proxy that terminates
+# TLS itself, or for debugging. Over plain HTTP the **model list** (`/v1/models`,
+# `/slot-n/api/v1/models`) is readable without the key — it is the discovery route the chat UI
+# reads — while everything that *runs* a model (completions, embeddings, `/api/sd`) still requires
+# the bearer token (measured: 401 without, 401 wrong, 200 right).
 #
 # Reserve: 6 GiB, not the 8 GiB default. The fully-resident 104 GiB profile
 # (`qwen3.8-flash-next-ud-q4-k-xl-262k-cq8`) consumes ~111 GiB of `MemAvailable`, so on a 125 GiB
@@ -57,16 +58,27 @@ if [ -z "${MAI_SERVER_APIKEY:-}" ]; then
   exit 1
 fi
 
-https_flag="--no-https"
-if [ "${TLS:-0}" = "1" ]; then
-  # No domain hardcoded here: the gateway's `SERVER_DOMAIN` is a compile-time constant, and the
-  # only thing this script needs to know is that *some* certificate pair exists to load.
-  if ! ls letsencrypt/*/fullchain.pem >/dev/null 2>&1; then
-    echo "TLS=1 but there is no 'letsencrypt/<domain>/fullchain.pem' under $(pwd)." >&2
-    echo "install the certificates, or run without TLS (the default: plain HTTP on 8443)." >&2
+https_flag=""
+if [ "${PLAIN:-0}" = "1" ]; then
+  https_flag="--no-https"
+  echo "PLAIN=1: serving HTTP on 8443 - only correct behind a TLS-terminating proxy" >&2
+else
+  # The certificates live under the *crate* directory (`CARGO_MANIFEST_DIR/letsencrypt/…`), which
+  # is what the gateway loads — not the repo root. No domain is hardcoded here: the gateway's
+  # `SERVER_DOMAIN` is a compile-time constant, so this only checks that a pair exists to load.
+  if ! ls gw-server/letsencrypt/*/fullchain.pem >/dev/null 2>&1; then
+    echo "no certificate pair under $(pwd)/gw-server/letsencrypt/<domain>/ - the gateway panics" >&2
+    echo "without it. Install them (see gw-server/letsencrypt/*/update-certs.sh), or run" >&2
+    echo "PLAIN=1 ./run.sh if something in front of this port terminates TLS." >&2
     exit 1
   fi
-  https_flag=""
+  # A TLS front door with an expired certificate is down for every client; say so once, up front.
+  expired=$(for cert in gw-server/letsencrypt/*/fullchain.pem; do
+    openssl x509 -checkend 0 -noout -in "$cert" >/dev/null 2>&1 || echo "$cert"
+  done)
+  if [ -n "$expired" ]; then
+    echo "WARNING: expired certificate(s): $expired - clients will refuse the connection" >&2
+  fi
 fi
 
 # The log level and the slot-diff warning are environment for the *gateway*, so they sit on the
