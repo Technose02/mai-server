@@ -1178,7 +1178,7 @@ models on **one profile** (`default`, the bare `/api/v1/chat/completions`), both
 (32768): A = `qwen3.8-27b-thinking-swift15-gsq-rco-iq3-small` (12.1 GB) and B =
 `qwen3.8-27b-byteshaped-small` (13.1 GB) — different model files, therefore different `group_key` and
 config key. Live histories (each turn's real reply appended, the §4 method of E3/3.2e); driver
-`kvprobe-p5-0.py`, bounded harness `tools/probes/p5-0-job.sh`, capture
+`tools/probes/kvprobe-p5-0.py`, bounded harness `tools/probes/p5-0-job.sh`, capture
 `logs/kvprobe-p5-00b-20261111T065557Z.jsonl` + `logs/gateway-p5-00b-20261111T065557Z.log`. 97 GiB
 available before the run; the operator's own `llama-server` (port 11442) stayed up and untouched.
 
