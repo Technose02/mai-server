@@ -37,6 +37,15 @@ vocabulary — a catalogue entry is a **profile**, the KV identity is a **slot**
 there: **no default engine and no default executable** — a profile *is* bound to a backend kind and that
 kind's config, and there is no global vulkan/rocm switch for good reasons (§6d).
 
+**Backend abstraction, remaining:** A3 (`cache_root` under `$HOME`, always logged) · **B1-B3** (extract
+`SlotCacheOutPort`, move `KvCacheStore`/manifest/sweep into the llama.cpp engine, collapse the §9 case
+table into `start(target)`/`stop()`) · **C1-C3** — and C is **not** just a rename: measured 2026-11-20,
+`gw-server` still holds **239 references** to five llama.cpp-named types, with `LlamaCppConfigArgs` and
+`LlamaCppProcessState` *in the port signatures* (`ports/mod.rs:55,250`), so no other engine could
+implement the port. C1 introduces `EngineLaunch`/`EngineState` so the gateway holds no engine type, C2
+renames the rest, C3 proves it with a fake engine through the API routes. C1 depends on B1 (the
+`config_key` lives with the store). See `agentic-state/BACKEND_ABSTRACTION_DESIGN.md` §9.
+
 **Next:** the one §29e item left (a *second* concurrent SD request on the same `sd_config`), then the
 catalogue-wide `memory-gib` declarations — still derived, not measured per agent. P3.3's cold-box arm,
 R5, §29e/B3 (D78) and P5.6 (D76) all closed 2026-11-17/18. Every gate number lives in

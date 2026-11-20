@@ -567,13 +567,58 @@ Operator decision: first, because it is the only step that changes user-visible 
 * Tests: unknown alias deleted; aged file deleted; over-cap deletes the oldest; a file written for a
   different `kind` is deleted (the "cannot be used" rule, §4).
 
-### C — rename on the final shape (mechanical, its own commit)
+### C1 — get llama.cpp **types** out of the port signatures (not a rename: a decoupling)
 
-`LlamaCppControllerOutPort` → `InferenceEngineControllerOutPort` (4 files / 14 refs) ·
-`LlamaCppProcessState` → `EngineProcessState` (7 / 120) · `LlamaCppRunConfig` → `EngineRunConfig`
-(7 / 31) · port `KvSlotClient` → `SlotCacheOutPort` (`KvSlotClient` stays as the llama.cpp adapter) ·
-`normalize_chat_completions_payload` → `normalize_completions_payload` (shared, not chat). `rg` over
-`gw-server/src`, `gw-server/tests`, `docs/`, `README.md` is the checklist; doc pass in the same commit.
+Measured 2026-11-20 in `gw-server`: **239 references** to five llama.cpp-named types —
+`LlamaCppProcessState` 117 · `LlamaCppConfigArgs` 43 · `LlamaCppRunConfig` 26 ·
+`LlamaCppRequestDefaults` 13 · `LlamaCppControllerOutPort` 14 — and the worst of them is *inside a
+trait*:
+
+```rust
+async fn get_model_configuration(&self, alias: &str) -> Result<Arc<LlamaCppConfigArgs>, ()>;   // ports/mod.rs:250
+async fn get_llamacpp_state(&self) -> LlamaCppProcessState;                                    // ports/mod.rs:55
+```
+
+A non-llama.cpp engine cannot implement that, so the port is generic in name only. The fix is a value
+type the gateway can hold **without knowing the engine**:
+
+```rust
+/// What one activation runs: produced by the engine's own config, opaque to the gateway.
+pub trait EngineLaunch: Send + Sync + 'static {
+    fn kind(&self) -> &'static str;                  // "llama-cpp" - logs and diagnostics
+    fn alias(&self) -> &str;                         // the model id being served
+    fn group_key(&self) -> String;                   // D75 identity (argv + env + executable)
+    fn config_key(&self) -> String;                  // KV identity - today `config_key_of`
+    fn executable(&self) -> Option<&str>;
+    fn effective_ctx(&self) -> Option<u64>;          // the alias suffix clamp
+}
+pub enum EngineState { Stopped, Starting(Arc<dyn EngineLaunch>), Running(Arc<dyn EngineLaunch>) }
+```
+
+* `LlamaCppConfigArgs` implements `EngineLaunch` **inside `inference-backends`**, where it belongs.
+* The port becomes
+  `start(Arc<dyn EngineLaunch>) -> EngineState`, `state() -> EngineState`, `read_refusal() ->
+  Option<(Arc<dyn EngineLaunch>, String, bool)>`, and `ModelLoaderOutPort::get_model_configuration`
+  returns `Arc<dyn EngineLaunch>` — the *loader* keeps the `kind` dispatch, so it is the only gateway
+  place that mentions an engine by name.
+* `LlamaCppProcessState` → `EngineState`, `LlamaCppRunConfig` → `EngineRunConfig` (its
+  `args_handle: Arc<dyn EngineLaunch>` + parallel/threads/env), `LlamaCppRequestDefaults` →
+  `RequestDefaults` (already the neutral type in `staticmodelconfig`).
+* `config_key()` moving onto `EngineLaunch` is the same move B1 makes for the store — so C1 depends on
+  **B1** landing first (otherwise the gateway still needs the fields to hash).
+
+### C2 — rename what is left (mechanical)
+
+`LlamaCppControllerOutPort` → `InferenceEngineControllerOutPort` · `KvSlotClient` stays (it is the
+llama.cpp `/slots` adapter) but the *port* is `SlotCacheOutPort` (B1) · the `LlamaCpp*` types remain,
+correctly, inside `inference-backends::llamacpp`. `rg 'LlamaCpp' gw-server/src` is the acceptance
+criterion: **only** `inference-backends` may match, plus the loader's `kind` match arm.
+
+### C3 — the acceptance test that proves the leak is gone
+
+A **fake engine** (test-only, `kind: "fake"`, no process, `EngineState` only) registered through the
+same loader path must serve a completion through the API routes. If any gateway type still needs a
+llama.cpp field to do its job, that test cannot be written — which is exactly the signal we want.
 
 ### D — a second engine (only when one is wanted)
 
