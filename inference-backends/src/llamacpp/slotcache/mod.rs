@@ -13,14 +13,17 @@
 //! | [`manifest`] | the pure half: the config key, the header a blob sits next to, the file naming |
 //! | [`store`] | the directory: `flock`, the filesystem report, the startup sweep, the budget |
 //! | [`client`] | the wire: llama.cpp's `GET /slots` and `POST /slots/{id}?action=save|restore` |
+//! | [`cache`] | the engine's side of it: `save(slot)` / `restore(slot)`, gates, budget, state |
 //!
 //! The **port** into `gw-server` lives there (`SlotCacheOutPort`), not here: this crate has no
 //! opinion about what the gateway does with a save that failed, it only reports what happened.
 
+pub mod cache;
 pub mod client;
 pub mod manifest;
 pub mod store;
 
+pub use cache::{LlamaCppSlotCache, RestoredSlot, SavedSlot, slot_stem};
 pub use client::{KvSlotClient, KvSlotClientError, SlotActionResult, SlotInfo};
 pub use manifest::{
     KV_CACHE_MANIFEST_FORMAT, KV_CACHE_MANIFEST_SUFFIX, KV_CACHE_SLOT_EXTENSION, KvCacheManifest,

@@ -505,6 +505,7 @@ per deletion at `info`, a summary at the end.
 | file | change |
 | --- | --- |
 | `gw-server/src/domain/slot.rs` *(new)* | `ProfileDef`, `PROFILES`, `Slot` handle, `from_url_segment`, `file_stem`, enabled-subset helper |
+| `inference-backends/src/llamacpp/slotcache/cache.rs` | the engine's side of the protocol: `save(slot_index)` / `restore(slot_index)` — the §8 manifest-first order, the `min_tokens` gate, the "a clean slot is never written" rule (the token count last persisted per `(slot, config key)`), the pre-save `statfs`, the post-save budget, and `usage()`. It owns the running configuration (`note_running`), which is why the gateway never needs a llama.cpp type to ask for a save |
 | `gw-server/src/domain/model/kvcache.rs` *(new)* | `KvCachePolicy` (budget/age/min-tokens), `Manifest` (serde), `config_key()`, pure `evict_candidates()`, `should_persist(n_tokens, dirty)` — **moved 2026-11-20 to `inference-backends/src/llamacpp/slotcache/manifest.rs` (B1)**
 | `gw-server/src/domain/ports/mod.rs` | `KvCacheStoreOutPort { save, restore, refresh_last_used, report }`; `ensure_*` methods gain a `Slot` parameter |
 | `gw-server/src/infrastructure/adapter/kvcachestore.rs` *(new)* | dir resolution, `flock`, `statvfs`, startup sweep, save/restore via HTTP, atomic manifest write, accounting + eviction |
