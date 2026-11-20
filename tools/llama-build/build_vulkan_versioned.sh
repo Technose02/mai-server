@@ -11,7 +11,8 @@
 #
 #   ./build_vulkan_versioned.sh              # build the current HEAD
 #   ./build_vulkan_versioned.sh <ref>        # build any commit/tag/branch
-#   ./build_vulkan_versioned.sh --dry-run <ref>
+#   ./build_vulkan_versioned.sh --dry-run <ref>       # print the plan, build nothing
+#   ./build_vulkan_versioned.sh --no-fetch <ref>      # offline: use refs already fetched
 #
 # Canonical copy lives in the mai-server-vibe repo under tools/llama-build/.
 set -euo pipefail
@@ -19,16 +20,37 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JOBS="${JOBS:-16}"
 DRY=0
-if [ "${1:-}" = "--dry-run" ]; then DRY=1; shift; fi
-REF="${1:-HEAD}"
+NO_FETCH=0
+POSITIONAL=()
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run)  DRY=1 ;;
+        --no-fetch) NO_FETCH=1 ;;
+        *)          POSITIONAL+=("$arg") ;;
+    esac
+done
+REF="${POSITIONAL[0]:-HEAD}"
 
 cd "$REPO"
+# fetch is read-only for the working tree (it only updates remote-tracking refs); `pull` would move
+# the operator's checkout, which is exactly what this script must not do. Pass --no-fetch for an
+# offline build of an already-fetched ref.
+if [ "$DRY" = 0 ] && [ "$NO_FETCH" = 0 ]; then
+    echo "==> git fetch --tags --prune origin"
+    git fetch --tags --prune origin
+fi
 SHA="$(git rev-parse --short=10 "$REF")"
+BACKEND=vulkan
 OUT="$REPO/build-vulkan-$SHA"
 
 if [ -d "$OUT" ]; then
-    echo "==> $OUT already exists - nothing to do (a tree is never rebuilt in place)"
-    exit 0
+    if [ -x "$OUT/bin/llama-server" ]; then
+        echo "==> $OUT already exists and looks complete - nothing to do (a tree is never rebuilt in place)"
+        exit 0
+    fi
+    echo "!! $OUT exists but has no bin/llama-server - an earlier build stopped part-way."
+    echo "   Remove it and re-run (this script never deletes a tree):  rm -rf $OUT"
+    exit 2
 fi
 
 WORKTREE="$(mktemp -d /tmp/llama-vk-$SHA.XXXXXX)"
@@ -41,6 +63,9 @@ CMAKE_ARGS=(
     -DGGML_AVX512=ON
     -DGGML_NATIVE=ON
     -DCMAKE_BUILD_TYPE=Release
+    # the server embeds the upstream web UI, which our /chat route proxies; without assets the
+    # build fails on "missing required asset(s)"
+    -DLLAMA_BUILD_UI=ON
     # explicit, so a future upstream default change cannot silently turn this into a static build
     -DBUILD_SHARED_LIBS=ON
 )
@@ -54,6 +79,26 @@ fi
 
 echo "==> llama.cpp $SHA -> $OUT"
 git worktree add --detach "$WORKTREE" "$SHA" >/dev/null
+
+# The embedded web UI (which our /chat route proxies) comes from tools/ui/dist - a *gitignored*
+# build artefact. A fresh worktree therefore has none, and CMake fails with "missing required
+# asset(s)". Two ways to provide it: reuse a sibling tree's dist (fast, offline, the bundle may be
+# from another commit - harmless, it is only the upstream UI), or let CMake build it via npm
+# (LLAMA_BUILD_UI=ON, per-commit correct). We do the first when possible and always pass
+# LLAMA_BUILD_UI=ON so a missing dist is built rather than fatal.
+if [ ! -d "$WORKTREE/tools/ui/dist" ] || [ -z "$(ls -A "$WORKTREE/tools/ui/dist" 2>/dev/null)" ]; then
+    # `|| true`: with `set -o pipefail` a non-matching glob would make `ls` exit non-zero and
+    # kill the script via `set -e` (it did, silently, before this line was written this way).
+    SIBLING="$({ ls -1dt "$REPO"/build-${BACKEND}-*/tools/ui/dist \
+                      "$REPO"/build-${BACKEND}/tools/ui/dist 2>/dev/null || true; } | head -1)"
+    if [ -n "${SIBLING:-}" ] && [ -n "$(ls -A "$SIBLING" 2>/dev/null)" ]; then
+        echo "==> UI assets: reusing $SIBLING"
+        mkdir -p "$WORKTREE/tools/ui/dist"
+        cp -a "$SIBLING"/. "$WORKTREE/tools/ui/dist"/
+    else
+        echo "==> UI assets: none available, letting CMake build them (npm)"
+    fi
+fi
 
 cmake -S "$WORKTREE" -B "$OUT" "${CMAKE_ARGS[@]}"
 cmake --build "$OUT" --config Release -j "$JOBS"

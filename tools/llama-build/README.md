@@ -11,6 +11,22 @@ cp tools/llama-build/*.sh /data0/inference/llama.cpp/
 `build_vulkan.sh` / `build_rocm.sh` in the checkout are **upstream's** and are deliberately left
 untouched — they do `git pull` + `rm -rf ./build-*`, which is exactly how a good tree gets lost.
 
+## Two failure modes found on the first real run (2026-11-19), both fixed
+
+1. **`UI: missing required asset(s): bundle[hash].js …`** — `tools/ui/dist` is **gitignored**
+   (`tools/ui/.gitignore`), so a fresh `git worktree` has no UI assets, and `LLAMA_BUILD_UI`
+   defaults to **OFF**: CMake then only *validates* and fails. The script now reuses a sibling
+   tree's `tools/ui/dist` (fast, offline) and always passes `-DLLAMA_BUILD_UI=ON`, so a missing dist
+   is built via npm instead of being fatal.
+2. **Silent death right after the worktree step** — `set -o pipefail` + `ls` on a non-matching glob
+   made the `SIBLING="$(ls … | head -1)"` assignment exit non-zero, and `set -e` killed the script
+   with no message. It is now `{ ls … || true; } | head -1`.
+
+Also: `git fetch --tags --prune origin` runs first (read-only for the working tree; the old scripts'
+`git pull` moved the checkout, which this one never does), `--no-fetch` for offline builds, and an
+existing directory without `bin/llama-server` is reported as an incomplete tree instead of being
+silently accepted.
+
 ## What the scripts do (design §8d)
 
 * build **one tree per commit**: `build-vulkan-<sha10>/`, `build-rocm-<sha10>/`;
