@@ -67,6 +67,17 @@ with `--alias` (the tracked 262k profile, loaded by the chat-model ensure), **0*
 same backend — inside the 5 % gate, but at its edge (the run-to-run spread on this box is ±5 %;
 the `mlock` 111 GiB shape is the noisy one).
 
+**A3 + B1a/B1b re-verified live, end to end** (spare ports, chat route, one 111 GiB load): the store
+opens at `~/.cache/mai-server/llama-cpp` and the startup line reads
+`using cache_root '~/.cache/mai-server' (kv persistence: on, 64 GiB, 6 days)`; an 8452-token prompt
+on slot-1 followed by a slot-2 request produced
+`kv-save: wrote 8459 tokens (610649092 bytes) to 'p1__b891333b76ac2627.slot' (+ manifest)` and the
+return produced `kv-restore: restored 8459 tokens (610649092 bytes)`. The blob and its 501-byte
+header are in the new directory. 0 `amdgpu_vm_validate`, 0 OOM lines, nothing left running.
+(First attempt proved the *test*, not the code: a second short slot-1 request shrank n_prompt_tokens
+to 57, below `min_tokens`, so the switch had nothing worth saving — the switch has to happen while
+the slot still holds the big context.)
+
 **Next, in this order** (from the design note §9; do not reorder without reading why there):
 
 1. ~~**A3** — `cache_root`~~ **landed 2026-11-20**: the cache root is the user's
