@@ -51,7 +51,7 @@ renames the rest, C3 proves it with a fake engine through the API routes. C1 dep
 **Next:** the one §29e item left (a *second* concurrent SD request on the same `sd_config`), then the
 catalogue-wide `memory-gib` declarations — still derived, not measured per agent. P3.3's cold-box arm,
 R5, §29e/B3 (D78) and P5.6 (D76) all closed 2026-11-17/18. Every gate number lives in
-`docs/unreviewed-areas.md` §40 (162 + 13 + 43 + 24 [+1 ignored] + 13 since D78).
+`docs/unreviewed-areas.md` §40 (163 + 13 + 43 + 26 [+1 ignored] + 13, 2026-11-20).
 
 ```
 DONE      audit · agent/group/slot design · target file shape · plan

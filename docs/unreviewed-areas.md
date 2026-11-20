@@ -1737,20 +1737,20 @@ PLAN D73; this is what a later session should not assume.
    `stream: false`); the process is shared, so the only untested part is the chunk's `model` string,
    which item 1 already states.
 
-## 40. Current gate numbers (as of 2026-11-18, after D78)
+## 40. Current gate numbers (as of 2026-11-20, after A2c)
 
 `cargo test --release --workspace -- --test-threads=1` →
 
 | suite | count |
 | --- | --- |
-| `gw-server` lib | **162** |
+| `gw-server` lib | **163** |
 | `gw-server` bin (`main.rs`) | 13 |
 | `chat_ui_integration` | **43** |
-| `inference-backends` lib | **24** (+1 ignored) |
+| `inference-backends` lib | **26** (+1 ignored) |
 | `managed-process` lib | 0 |
 | `staticmodelconfig` lib | **13** |
 
-All green; `cargo test -q -p gw-server --lib` is green in parallel too (162). `cargo fmt --all --check`
+All green; `cargo test -q -p gw-server --lib` is green in parallel too (163). `cargo fmt --all --check`
 is **empty** with the pinned toolchain (`rust-toolchain.toml`: `1.98.0`, `rustfmt 1.9.0-stable`).
 
 Every earlier count in this file is a *historical* observation and says so at the point of use; this
