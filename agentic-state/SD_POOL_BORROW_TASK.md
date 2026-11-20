@@ -73,8 +73,10 @@ have, so the "special" class buys a third category and re-opens the data loss.
 * Spare backend ports **11999/11998**, never 11440/11441; same llama.cpp build as what is serving (re-read
   it: `b12242-3b4d6ab3f` on 2026-11-11, the docs said `b12098-149f5641b`).
 * No wall-clock timeouts inside the gateway (D20); caps belong to the harness.
-* Never `cargo fmt --all`; never `git add -A` (the operator's config JSONs, `docs/preview-v2/`,
-  `docs/kv-persistence-and-agents.md`, `package-lock.json`, `prompt-injection-smell-2026/`).
+* Never `git add -A` (the operator's config JSONs, `docs/preview-v2/`,
+  `docs/kv-persistence-and-agents.md`). `cargo fmt --all` **is** a gate since 2026-11-16 (pinned
+  toolchain), and the accidental `package-lock.json` / `prompt-injection-smell-2026/` are gone
+  (deleted 2026-11-20).
 
 ## 6. Operator questions
 
