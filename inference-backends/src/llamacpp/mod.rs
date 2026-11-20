@@ -25,6 +25,9 @@ mod loadmode;
 
 /// Drop a model's page cache before the memory guard reads `MemFree` (D58).
 pub mod pagecache;
+
+/// The engine's own slot-cache persistence: header, store, wire (step B1, design §9).
+pub mod slotcache;
 pub use loadmode::LoadMode;
 
 pub type LlamaCppProtocol = ProcessProtocol<LlamaCppRunConfig>;

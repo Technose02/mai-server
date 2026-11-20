@@ -1,6 +1,7 @@
-//! The KV-cache **store**: the directory blobs will live in, the lock that keeps a second gateway
-//! out of it, the report of the filesystem underneath it, and the startup **sweep** that deletes
-//! everything under that lock which could not be restored (§12).
+//! The **store**: the directory blobs will live in, the lock that keeps a second gateway out of
+//! it, the report of the filesystem underneath it, and the startup **sweep** that deletes
+//! everything under that lock which could not be restored (§12). Moved here from `gw-server` by
+//! step B1 — the engine owns its own layout (design note §4).
 //!
 //! Phase **2.2 + 2.3** of `docs/kv-cache-profiles.md`. 2.2: one directory created, one `flock`
 //! held, one `statfs` reported. 2.3: [`KvCacheStore::sweep`] applies the §12 rule table to every
@@ -28,11 +29,11 @@
 //! budget fits at all, are properties of the mount, not of the flags — so they are measured,
 //! printed, and warned about once at startup instead of being discovered by a failed save at 3 am.
 
-use crate::domain::model::{
+use super::manifest::{
     KV_CACHE_MANIFEST_FORMAT, KV_CACHE_MANIFEST_SUFFIX, KV_CACHE_SLOT_EXTENSION, KvCacheManifest,
     config_key_of, kv_cache_config_key, manifest_file_name, parse_slot_file_name,
 };
-use inference_backends::LlamaCppConfigArgs;
+use crate::LlamaCppConfigArgs;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -1332,7 +1333,7 @@ impl KvCacheStoreStatus {
 #[cfg(test)]
 /// `cargo test -p gw-server --lib` — these create real directories under `$TMPDIR`, each in its own
 /// uniquely named path, and remove them on drop. Nothing here touches the model or a port.
-mod kv_cache_store_tests {
+mod store_tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1596,7 +1597,7 @@ mod kv_cache_store_tests {
     // curious operator) could have left, sweep, assert what survived and what the log said.
     // -----------------------------------------------------------------------
 
-    use crate::domain::model::{
+    use crate::llamacpp::slotcache::manifest::{
         KV_CACHE_MANIFEST_FORMAT, KvCacheManifest, kv_cache_config_key, manifest_file_name,
         slot_file_name,
     };

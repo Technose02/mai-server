@@ -1,8 +1,9 @@
-//! The KV-cache **manifest**, the **config key** and the blob **file naming** — the pure,
-//! I/O-free half of persistence (`docs/kv-cache-profiles.md` §6-§8).
+//! The **manifest**, the **config key** and the blob **file naming** — the pure, I/O-free half
+//! of the engine's slot-cache persistence (`docs/kv-cache-slots.md` §6-§8). Moved here from
+//! `gw-server` by step B1: the identity of a blob is a property of the engine that wrote it.
 //!
 //! This module defines what a cache entry *is*; the store
-//! ([`crate::infrastructure::kv_cache_store`]) is the code that walks directories, locks,
+//! ([`super::store`]) is the code that walks directories, locks,
 //! deletes and (from 2.4) tells llama.cpp where to write blobs. Nothing here touches the filesystem:
 //! the manifest is a serde struct, the key a hash, the names string helpers — all of it
 //! testable without a disk.
@@ -21,8 +22,7 @@
 //! Rust versions, so a compiler upgrade would orphan every cache on disk. FNV-1a/64 is a fixed
 //! algorithm over fixed bytes — this function will return the same value forever, or it is a bug.
 
-use crate::domain::slot::Slot;
-use inference_backends::LlamaCppConfigArgs;
+use crate::LlamaCppConfigArgs;
 use serde::{Deserialize, Serialize};
 
 /// The value of the manifest `format` field this build writes (§8). A manifest that parses but
@@ -97,7 +97,7 @@ impl KvCacheManifest {
     /// use (§13).
     pub fn for_save(
         llama_build: &str,
-        profile: Slot,
+        profile: &str,
         cfg: &LlamaCppConfigArgs,
         model_bytes: u64,
         model_mtime_ns: u64,
@@ -116,7 +116,7 @@ impl KvCacheManifest {
                 &cache_type_v,
                 &flash_attn,
             ),
-            profile: profile.url_name().to_owned(),
+            profile: profile.to_owned(),
             model_path,
             model_bytes,
             model_mtime_ns,
@@ -246,7 +246,7 @@ pub fn parse_slot_file_name(name: &str) -> Option<(&str, &str)> {
 }
 
 #[cfg(test)]
-mod kvcache_tests {
+mod manifest_tests {
     use super::*;
 
     /// Independent implementation of FNV-1a/64 (offset basis, prime, xor-then-multiply per byte)
@@ -265,7 +265,7 @@ mod kvcache_tests {
         kv_cache_config_key(model, 4096, "q8_0", "q8_0", "on")
     }
 
-    use inference_backends::{ContextSize, OnOffAutoValue};
+    use crate::{ContextSize, OnOffAutoValue};
 
     fn args_with(
         ctx: Option<ContextSize>,
@@ -583,7 +583,7 @@ mod kvcache_tests {
         );
         let manifest = KvCacheManifest::for_save(
             "b11829-184f65360",
-            Slot::from_url_segment("slot-1").unwrap(),
+            "slot-1",
             &cfg,
             1234,
             5678,

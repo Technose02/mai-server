@@ -35,9 +35,9 @@ use gw_server::{
         LlamaCppControllerAdapter, LocalLlamaCppClientAdapter, StableDiffusionConfigRunnerAdapter,
         StaticModelLoader,
     },
-    infrastructure::kv_cache_store::{KvCacheStoreStatus, SweepPolicy},
     model::{ApplicationConfig, SecurityConfig},
 };
+use inference_backends::llamacpp::slotcache::{KvCacheStoreStatus, KvSlotClient, SweepPolicy};
 use rand::Rng;
 use rustls::pki_types::{IpAddr, Ipv4Addr};
 use std::{
@@ -140,7 +140,7 @@ impl Default for LlamaCppBackendConfig {
 /// **Phase 2.1 parsed and reported it; 2.2 gave it a directory; 2.3 gave it the startup sweep;**
 /// **2.4 hands the directory to the spawned LLM backend (`--slot-save-path`).** With a location
 /// set, startup creates it, holds `flock(.lock)` for the life of the process, reports the
-/// filesystem underneath it, and sweeps the directory (`infrastructure::kv_cache_store`)
+/// filesystem underneath it, and sweeps the directory (`inference_backends::llamacpp::slotcache`)
 /// before anything is spawned. The fields act: `max_age_days` bounds the sweep (2.3),
 /// `min_tokens` gates the save (3.2c) and `max_gb` is the post-save eviction budget (3.4). The slot
 /// table itself is **fixed** (ten entries, all routable, `domain::slot`), so there is no slot
@@ -281,7 +281,7 @@ fn resolve_against_exe(raw: &str) -> Option<PathBuf> {
 /// Resolve a configured location: `none` → disabled, absolute → as given, relative → against the
 /// **executable's directory**, never the cwd (design §10). Deliberately not canonicalised here: the
 /// directory need not exist yet, and 2.2 creates and canonicalises it
-/// (`infrastructure::kv_cache_store::KvCacheStore::open`).
+/// (`inference_backends::llamacpp::slotcache::KvCacheStore::open`).
 fn resolve_kv_cache_location(raw: &str) -> Option<PathBuf> {
     if raw == KV_CACHE_DISABLED_VALUE {
         return None;
@@ -562,7 +562,7 @@ fn parse_build_identity_text(text: &str) -> Option<String> {
 /// any controller exists, and while it lives the `flock` keeps other writers out). Only a store we
 /// actually hold can be swept; a refused or disabled one has nothing to delete and nothing locked.
 fn run_kv_cache_sweep(
-    store: &gw_server::infrastructure::kv_cache_store::KvCacheStore,
+    store: &inference_backends::llamacpp::slotcache::KvCacheStore,
     kv_cache: &KvCacheConfig,
     builds: &[(String, String)],
 ) {
@@ -864,8 +864,6 @@ async fn create_app(
     run_options: RunOptions,
     kv_startup: KvCacheStartup,
 ) -> (Router, Arc<dyn ApplicationConfig>) {
-    use gw_server::infrastructure::adapter::KvSlotClient;
-
     let security_config = match provided_apikey {
         None if localhost => Arc::new(MySecurityConfig { apikey: None }),
         Some(apikey) => Arc::new(MySecurityConfig {
@@ -967,7 +965,10 @@ async fn create_app(
         // the slot client is only built when persistence is enabled for this run
         // (`slot_save_path: Some`, D30) — C1b observation now, 3.2 save/restore later
         kv_startup.slot_save_path.is_some().then(|| {
-            KvSlotClient::create_adapter(backend_config.llm_port, security_config.clone())
+            KvSlotClient::create_adapter(
+                backend_config.llm_port,
+                security_config.get_apikey().map(|key| key.into_owned()),
+            )
         }),
         // 3.2c: the persistence facts `save_kv`/`restore_kv` need (D30) — the canonical
         // directory the blobs live in and the min-tokens gate from the startup policy

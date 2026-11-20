@@ -341,8 +341,10 @@ between production and a probe instance. Delete the stale directory once by hand
 ## 11. Startup sequence (`gw-server/src/main.rs`)
 
 > **Status P2.4:** steps 1, 2, 3 and the effective-policy line are live —
-> `infrastructure::kv_cache_store` (directory + `flock` + filesystem report + the §12 sweep) with
-> the manifest type / config key / naming in `domain::model::kvcache`, all called from `main`
+> `inference_backends::llamacpp::slotcache` (directory + `flock` + filesystem report + the §12
+> sweep) with the manifest type / config key / naming in its `manifest` module — both **moved
+> there from `gw-server` by step B1** (design note §9-B1: the engine decides everything about
+> persistence, the gateway supplies `(slot, alias)` and the policy numbers). All called from `main`
 > before any controller exists, and `slot_save_path` passed into the LLM controller as of 2.4.
 > Step 4 (policy state in the service) is the pending one.
 >
@@ -503,10 +505,10 @@ per deletion at `info`, a summary at the end.
 | file | change |
 | --- | --- |
 | `gw-server/src/domain/slot.rs` *(new)* | `ProfileDef`, `PROFILES`, `Slot` handle, `from_url_segment`, `file_stem`, enabled-subset helper |
-| `gw-server/src/domain/model/kvcache.rs` *(new)* | `KvCachePolicy` (budget/age/min-tokens), `Manifest` (serde), `config_key()`, pure `evict_candidates()`, `should_persist(n_tokens, dirty)` |
+| `gw-server/src/domain/model/kvcache.rs` *(new)* | `KvCachePolicy` (budget/age/min-tokens), `Manifest` (serde), `config_key()`, pure `evict_candidates()`, `should_persist(n_tokens, dirty)` — **moved 2026-11-20 to `inference-backends/src/llamacpp/slotcache/manifest.rs` (B1)**
 | `gw-server/src/domain/ports/mod.rs` | `KvCacheStoreOutPort { save, restore, refresh_last_used, report }`; `ensure_*` methods gain a `Slot` parameter |
 | `gw-server/src/infrastructure/adapter/kvcachestore.rs` *(new)* | dir resolution, `flock`, `statvfs`, startup sweep, save/restore via HTTP, atomic manifest write, accounting + eviction |
-| `gw-server/src/infrastructure/adapter/kvslotclient.rs` *(new)* | **live 2.5**: minimal hyper client for `GET /slots` and `POST /slots/{id_slot}?action=save\|restore` with the API key; no timeouts (D20); not wired into a service yet (phase 3) |
+| `gw-server/src/infrastructure/adapter/kvslotclient.rs` *(new)* | **live 2.5**: minimal hyper client for `GET /slots` and `POST /slots/{id_slot}?action=save\|restore` with the API key; no timeouts (D20); not wired into a service yet (phase 3) — **moved 2026-11-20 to `inference-backends/src/llamacpp/slotcache/client.rs` (B1)**; it now takes the key string, not the gateway's `SecurityConfig` |
 | `inference-backends/src/llamacpp/mod.rs` | `LlamaCppBackend.slot_save_path: Option<String>`; emit `--slot-save-path` when `Some` |
 | `gw-server/src/domain/service/defaultmodelsservice.rs` | `current_profile`, `last_known_cfg`, dirty flags; orchestration from §9; drop `llamacpp_parallel_processings` (parallel is a constant 1 now that `/api/{n_parallel}` is gone) |
 | `gw-server/src/application/openairouter.rs` | per-slot nests; stateless router bound to `Default`; remove `/agent/…`, `/api/{n_parallel}/…`, `forced_agent`; stream registry key + slot; `warn` on unmatched root paths |

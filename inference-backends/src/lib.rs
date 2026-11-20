@@ -15,7 +15,7 @@
 //! reloaded because a client changed `temperature`.
 
 mod comfyui;
-mod llamacpp;
+pub mod llamacpp;
 pub mod stablediffusioncpp;
 
 pub use comfyui::{

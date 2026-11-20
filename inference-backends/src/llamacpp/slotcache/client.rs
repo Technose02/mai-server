@@ -1,8 +1,8 @@
 //! The **slot client**: a minimal HTTP client for llama.cpp's slot endpoints (design §16,
-//! phase 2.5). Phase 3 uses it to save and restore a profile's KV blob through the spawned
-//! LLM backend: as of 3.2c `DefaultModelsService::save_kv` / `restore_kv` are built on it
-//! (still unwired into the request path — that is 3.2d). The client itself is unit-tested
-//! against a local stub server.
+//! phase 2.5). Moved here from `gw-server` by step B1: these are llama.cpp's own endpoints
+//! (`GET /slots`, `POST /slots/{id}?action=save|restore`), so the engine that drives the process
+//! is the only thing that should know their shape. The client itself is unit-tested against a
+//! local stub server.
 //!
 //! # Wire shape (verified against the installed source)
 //!
@@ -27,8 +27,8 @@
 //! a 16 GiB save can take minutes, and killing it mid-write is exactly what the manifest-first
 //! protocol of phase 3 is built to absorb — not a client-side deadline.
 
-use crate::model::SecurityConfig;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Full};
+use hyper::{Request, body::Bytes};
 use hyper_util::{
     client::legacy::{Client as LegacyClient, connect::HttpConnector},
     rt::TokioExecutor,
@@ -42,13 +42,14 @@ use tracing::{trace, warn};
 /// Not `Clone` and no `Send + Sync` ceremony on purpose: phase 3 will hold exactly one of
 /// these, next to the LLM controller it talks to.
 pub struct KvSlotClient {
-    client: LegacyClient<HttpConnector, axum::body::Body>,
+    client: LegacyClient<HttpConnector, Full<Bytes>>,
     base_url: String,
-    security_config: Arc<dyn SecurityConfig>,
+    /// the key the backend was spawned with (`--api-key`); `None` = the backend has none
+    api_key: Option<String>,
 }
 
 impl KvSlotClient {
-    pub fn create_adapter(port: u16, security_config: Arc<dyn SecurityConfig>) -> Arc<Self> {
+    pub fn create_adapter(port: u16, api_key: Option<String>) -> Arc<Self> {
         // llama-server (cpp-httplib) closes idle keep-alive connections after 5 s
         // (`Keep-Alive: timeout=5`); expire ours earlier, exactly like
         // `LocalLlamaCppClientAdapter` does, so a request never races an upstream close.
@@ -58,14 +59,14 @@ impl KvSlotClient {
         Arc::new(Self {
             client,
             base_url: format!("http://localhost:{port}"),
-            security_config,
+            api_key,
         })
     }
 
     /// `GET /slots` — the slot table as reported by the backend.
     pub async fn get_slots(&self) -> Result<Vec<SlotInfo>, KvSlotClientError> {
         let body = self
-            .request(axum::http::Method::GET, "/slots", Some(Value::Null))
+            .request(hyper::Method::GET, "/slots", Some(Value::Null))
             .await?;
         let slots: Vec<SlotInfo> = match serde_json::from_str(&body) {
             Ok(slots) => slots,
@@ -108,7 +109,7 @@ impl KvSlotClient {
         let path = format!("/slots/{id_slot}?action={action}");
         let body = self
             .request(
-                axum::http::Method::POST,
+                hyper::Method::POST,
                 &path,
                 Some(serde_json::json!({ "filename": filename })),
             )
@@ -150,34 +151,34 @@ impl KvSlotClient {
         })
     }
 
-    /// One request to the backend: the gateway's api key is injected (the backend was spawned
-    /// with `--api-key`), the body sent verbatim. A non-2xx becomes
+    /// One request to the backend: the backend's api key is injected (it was spawned with
+    /// `--api-key`), the body sent verbatim. A non-2xx becomes
     /// [`KvSlotClientError::Http`] with the upstream body; a transport failure becomes
     /// [`KvSlotClientError::Transport`].
     async fn request(
         &self,
-        method: axum::http::Method,
+        method: hyper::Method,
         path: &str,
         body: Option<Value>,
     ) -> Result<String, KvSlotClientError> {
         let uri = format!("{}{}", self.base_url, path);
-        let mut request = axum::http::Request::builder()
+        let mut request = Request::builder()
             .method(method)
             .uri(uri.clone())
-            .header(axum::http::header::HOST, "localhost")
+            .header(hyper::header::HOST, "localhost")
             .header(
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::HeaderValue::from_static("application/json"),
+                hyper::header::CONTENT_TYPE,
+                hyper::header::HeaderValue::from_static("application/json"),
             )
-            .body(axum::body::Body::from(
+            .body(Full::new(Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
-            ))
+            )))
             .map_err(|error| KvSlotClientError::Transport(error.to_string()))?;
 
-        if let Some(api_key) = self.security_config.get_apikey() {
+        if let Some(api_key) = &self.api_key {
             request.headers_mut().insert(
-                axum::http::header::AUTHORIZATION,
-                axum::http::HeaderValue::from_str(&format!("Bearer {api_key}"))
+                hyper::header::AUTHORIZATION,
+                hyper::header::HeaderValue::from_str(&format!("Bearer {api_key}"))
                     .map_err(|error| KvSlotClientError::Transport(error.to_string()))?,
             );
         }
@@ -267,15 +268,7 @@ mod tests {
         service,
     };
     use hyper_util::rt::TokioIo;
-    use std::borrow::Cow;
     use std::sync::{Arc, Mutex};
-
-    struct TestSecurityConfig;
-    impl SecurityConfig for TestSecurityConfig {
-        fn get_apikey(&self) -> Option<Cow<'_, str>> {
-            Some(Cow::Borrowed("test-key"))
-        }
-    }
 
     struct Captured {
         method: String,
@@ -309,7 +302,7 @@ mod tests {
                             let query = req.uri().query().unwrap_or_default().to_owned();
                             let auth = req
                                 .headers()
-                                .get(axum::http::header::AUTHORIZATION)
+                                .get(hyper::header::AUTHORIZATION)
                                 .and_then(|value| value.to_str().ok())
                                 .map(str::to_owned);
                             let body = req.into_body().collect().await.unwrap().to_bytes();
@@ -343,10 +336,10 @@ mod tests {
                                 ),
                             };
                             let mut res = Response::new(Full::new(Bytes::from(payload)));
-                            *res.status_mut() = axum::http::StatusCode::try_from(status).unwrap();
+                            *res.status_mut() = hyper::StatusCode::try_from(status).unwrap();
                             res.headers_mut().insert(
-                                axum::http::header::CONTENT_TYPE,
-                                axum::http::HeaderValue::from_static("application/json"),
+                                hyper::header::CONTENT_TYPE,
+                                hyper::header::HeaderValue::from_static("application/json"),
                             );
                             Ok::<Response<Full<Bytes>>, std::convert::Infallible>(res)
                         }
@@ -361,7 +354,7 @@ mod tests {
     }
 
     fn client(port: u16) -> Arc<KvSlotClient> {
-        KvSlotClient::create_adapter(port, Arc::new(TestSecurityConfig))
+        KvSlotClient::create_adapter(port, Some("test-key".to_string()))
     }
 
     #[tokio::test]

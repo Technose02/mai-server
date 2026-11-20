@@ -1,13 +1,12 @@
-use crate::domain::model::{KvCacheManifest, config_key_of, slot_file_name};
 use crate::domain::ports::{
     ActivationError, LlamaCppControllerOutPort, ModelLoaderOutPort, ModelsServiceInPort,
     PoolBorrow, RequestCancel,
 };
 use crate::domain::slot::Slot;
-use crate::infrastructure::adapter::{KvSlotClient, SlotInfo};
 use async_trait::async_trait;
 use inference_backends::{
     ContextSize, LlamaCppConfigArgs, LlamaCppProcessState, LlamaCppRunConfig,
+    llamacpp::slotcache::{KvCacheManifest, KvSlotClient, SlotInfo, config_key_of, slot_file_name},
 };
 use staticmodelconfig::{ContextSizeAwareAlias, ModelList};
 use std::{
@@ -545,13 +544,13 @@ impl DefaultModelsService {
         }
         // the §13 pre-save gate: a **fresh** statfs decides (never the startup number) —
         // never start a multi-GiB write the disk cannot finish
-        match crate::infrastructure::kv_cache_store::statfs(store_dir) {
-            Ok(report) if crate::infrastructure::kv_cache_store::pre_save_space_ok(&report) => {}
+        match inference_backends::llamacpp::slotcache::statfs(store_dir) {
+            Ok(report) if inference_backends::llamacpp::slotcache::pre_save_space_ok(&report) => {}
             Ok(report) => {
                 warn!(
                     "kv-save: only {} bytes free for the cache ({} minimum) - skipping the save for ('{profile}', {config_key})",
                     report.available_for_cache_bytes(),
-                    crate::infrastructure::kv_cache_store::MIN_FREE_BEFORE_SAVE_BYTES
+                    inference_backends::llamacpp::slotcache::MIN_FREE_BEFORE_SAVE_BYTES
                 );
                 return;
             }
@@ -568,9 +567,9 @@ impl DefaultModelsService {
         // under the previous, still-valid-looking manifest. A failed removal aborts the
         // save: keeping an old sidecar next to a blob this run is about to overwrite is
         // exactly the state §8 must not create.
-        if let Err(error) =
-            crate::infrastructure::kv_cache_store::remove_manifest_if_present(store_dir, &filename)
-        {
+        if let Err(error) = inference_backends::llamacpp::slotcache::remove_manifest_if_present(
+            store_dir, &filename,
+        ) {
             warn!(
                 "kv-save: cannot remove the previous manifest for '{filename}' ({error}) - skipping the save, the previous pair is kept, the dirty flag stays set"
             );
@@ -622,7 +621,7 @@ impl DefaultModelsService {
                         );
                         // the §13 post-save budget pass: while the directory total is over the
                         // fs-bound budget, the oldest entry (never the one just written) goes
-                        match crate::infrastructure::kv_cache_store::enforce_budget(
+                        match inference_backends::llamacpp::slotcache::enforce_budget(
                             store_dir,
                             self.kv_max_gb,
                             &filename,
@@ -746,7 +745,7 @@ impl DefaultModelsService {
             })?;
         let manifest = KvCacheManifest::for_save(
             &llama_build,
-            profile,
+            profile.url_name(),
             cfg,
             model.len(),
             model_mtime_ns,
@@ -754,7 +753,7 @@ impl DefaultModelsService {
             n_blob_bytes,
             chrono::Utc::now(),
         );
-        crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        inference_backends::llamacpp::slotcache::write_manifest_atomic(
             store_dir, filename, &manifest,
         )
         .map_err(|error| format!("cannot write the manifest ({error})"))?;
@@ -794,7 +793,7 @@ impl DefaultModelsService {
             return;
         }
         // 3.3b: a manifest match is what makes a restore *safe*, not just possible
-        let manifest = match crate::infrastructure::kv_cache_store::check_manifest_for_restore(
+        let manifest = match inference_backends::llamacpp::slotcache::check_manifest_for_restore(
             store_dir,
             &filename,
             &self
@@ -804,21 +803,25 @@ impl DefaultModelsService {
                 .collect::<Vec<_>>(),
             cfg,
         ) {
-            Ok(crate::infrastructure::kv_cache_store::ManifestCheck::Restorable(manifest)) => {
+            Ok(inference_backends::llamacpp::slotcache::ManifestCheck::Restorable(manifest)) => {
                 manifest
             }
-            Ok(crate::infrastructure::kv_cache_store::ManifestCheck::Rejected(reason)) => {
+            Ok(inference_backends::llamacpp::slotcache::ManifestCheck::Rejected(reason)) => {
                 warn!(
                     "kv-restore: manifest for '{filename}' rejected ({reason}) - deleting blob + manifest, proceeding with an empty slot"
                 );
-                if let Err(error) = crate::infrastructure::kv_cache_store::delete_blob_and_manifest(
-                    store_dir, &filename,
-                ) {
+                if let Err(error) =
+                    inference_backends::llamacpp::slotcache::delete_blob_and_manifest(
+                        store_dir, &filename,
+                    )
+                {
                     warn!("kv-restore: could not delete '{filename}' and its manifest ({error})");
                 }
                 return;
             }
-            Ok(crate::infrastructure::kv_cache_store::ManifestCheck::UnverifiableBuild(reason)) => {
+            Ok(inference_backends::llamacpp::slotcache::ManifestCheck::UnverifiableBuild(
+                reason,
+            )) => {
                 warn!("kv-restore: {reason} - proceeding with an empty slot");
                 return;
             }
@@ -835,7 +838,7 @@ impl DefaultModelsService {
                 // sidecar rewritten atomically (the 3.4 eviction keys off it)
                 let mut manifest = manifest;
                 manifest.last_used_at = chrono::Utc::now();
-                if let Err(error) = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+                if let Err(error) = inference_backends::llamacpp::slotcache::write_manifest_atomic(
                     store_dir, &filename, &manifest,
                 ) {
                     warn!(
@@ -1358,7 +1361,7 @@ mod kv_state_tests {
             emb,
             loader,
             kv,
-            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            KvSlotClient::create_adapter(1, None),
             temp_store_dir("d65"),
             2048,
             64,
@@ -1411,7 +1414,7 @@ mod kv_state_tests {
                 configs: HashMap::from([("bge-m3".to_owned(), emb_cfg)]),
             }),
             Arc::new(std::sync::Mutex::new(KvSlotState::default())),
-            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            KvSlotClient::create_adapter(1, None),
             temp_store_dir("d65lazy"),
             2048,
             64,
@@ -2165,7 +2168,7 @@ mod kv_state_tests {
     /// `is_processing` bool. Each `(profile, config key)` tracks independently.
     #[test]
     fn observe_slot_records_the_baseline_and_detects_a_shrink() {
-        use crate::infrastructure::adapter::SlotInfo;
+        use inference_backends::llamacpp::slotcache::SlotInfo;
 
         let mut kv = KvSlotState::default();
         let slot = SlotInfo {
@@ -2234,9 +2237,9 @@ mod kv_state_tests {
 
     /// A `GET /slots` stub on a random localhost port serving one controllable slot.
     async fn spawn_stub_slots_server(
-        slot: Arc<std::sync::Mutex<crate::infrastructure::adapter::SlotInfo>>,
+        slot: Arc<std::sync::Mutex<inference_backends::llamacpp::slotcache::SlotInfo>>,
     ) -> u16 {
-        use crate::infrastructure::adapter::SlotInfo;
+        use inference_backends::llamacpp::slotcache::SlotInfo;
 
         #[derive(Clone)]
         struct StubState(Arc<std::sync::Mutex<SlotInfo>>);
@@ -2268,7 +2271,7 @@ mod kv_state_tests {
     /// the stub left behind in between (a shrunken prefix, i.e. the WARN case).
     #[tokio::test]
     async fn a_served_request_observes_the_slot_and_tracks_n_prompt_tokens() {
-        use crate::infrastructure::adapter::SlotInfo;
+        use inference_backends::llamacpp::slotcache::SlotInfo;
 
         let stub = Arc::new(std::sync::Mutex::new(SlotInfo {
             id: 0,
@@ -2293,7 +2296,7 @@ mod kv_state_tests {
         let loader = Arc::new(TestLoader {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_service(llm.clone(), emb, loader, kv.clone(), Some(client));
         let key = config_key_of(&cfg_a);
         let default = profile("default");
@@ -2344,7 +2347,7 @@ mod kv_state_tests {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
         // port 1: nothing listens there
-        let client = KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(1, None);
         let service = build_service(llm, emb, loader, kv.clone(), Some(client));
 
         service
@@ -2519,7 +2522,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             build,
-            Slot::default_slot(),
+            Slot::default_slot().url_name(),
             cfg,
             model.len(),
             mtime_ns,
@@ -2531,7 +2534,7 @@ mod kv_state_tests {
         let blob = dir.join(&name);
         std::fs::write(&blob, b"blob").unwrap();
         let sidecar =
-            crate::infrastructure::kv_cache_store::write_manifest_atomic(dir, &name, &manifest)
+            inference_backends::llamacpp::slotcache::write_manifest_atomic(dir, &name, &manifest)
                 .unwrap();
         (blob, sidecar)
     }
@@ -2570,7 +2573,7 @@ mod kv_state_tests {
         let loader = Arc::new(TestLoader {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         (
             build_persisted_service(
                 llm,
@@ -2627,7 +2630,7 @@ mod kv_state_tests {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
         // enabled = false, like `build_service` for every pre-3.2c test
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_service(llm, emb, loader, kv.clone(), Some(client));
 
         service.save_kv(Some(default), &cfg_a).await;
@@ -2764,7 +2767,7 @@ mod kv_state_tests {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
         // port 1: nothing listens there
-        let client = KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(1, None);
         let service = build_persisted_service(
             llm,
             emb,
@@ -2915,7 +2918,7 @@ mod kv_state_tests {
             serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
         assert_eq!(
             manifest.format,
-            crate::domain::model::KV_CACHE_MANIFEST_FORMAT
+            inference_backends::llamacpp::slotcache::KV_CACHE_MANIFEST_FORMAT
         );
         assert_eq!(manifest.llama_build, "b11829-184f65360");
         assert_eq!(manifest.config_key, key);
@@ -2975,7 +2978,7 @@ mod kv_state_tests {
             saved_at: chrono::Utc::now() - chrono::Duration::hours(24),
             ..KvCacheManifest::for_save(
                 "b11829-184f65360",
-                default,
+                default.url_name(),
                 &cfg_a,
                 1,
                 1,
@@ -2984,7 +2987,7 @@ mod kv_state_tests {
                 chrono::Utc::now(),
             )
         };
-        crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        inference_backends::llamacpp::slotcache::write_manifest_atomic(
             &dir,
             &slot_file_name("p0", &key),
             &old_sidecar,
@@ -3029,7 +3032,7 @@ mod kv_state_tests {
         let key = config_key_of(&cfg_a);
         let previous = KvCacheManifest::for_save(
             "b11829-184f65360",
-            default,
+            default.url_name(),
             &cfg_a,
             1,
             1,
@@ -3037,7 +3040,7 @@ mod kv_state_tests {
             4096,
             chrono::Utc::now(),
         );
-        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        let sidecar = inference_backends::llamacpp::slotcache::write_manifest_atomic(
             &dir,
             &slot_file_name("p0", &key),
             &previous,
@@ -3097,7 +3100,7 @@ mod kv_state_tests {
         let loader = Arc::new(TestLoader {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_persisted_service(
             llm,
             emb,
@@ -3117,7 +3120,7 @@ mod kv_state_tests {
         let key = config_key_of(&cfg_a);
         let previous = KvCacheManifest::for_save(
             "b11829-184f65360",
-            default,
+            default.url_name(),
             &cfg_a,
             1,
             1,
@@ -3125,7 +3128,7 @@ mod kv_state_tests {
             4096,
             chrono::Utc::now(),
         );
-        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        let sidecar = inference_backends::llamacpp::slotcache::write_manifest_atomic(
             &store_dir,
             &slot_file_name("p0", &key),
             &previous,
@@ -3183,7 +3186,7 @@ mod kv_state_tests {
         let loader = Arc::new(TestLoader {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_persisted_service(
             llm,
             emb,
@@ -3204,7 +3207,7 @@ mod kv_state_tests {
         let key = config_key_of(&cfg_a);
         let previous = KvCacheManifest::for_save(
             "b11829-184f65360",
-            default,
+            default.url_name(),
             &cfg_a,
             1,
             1,
@@ -3212,7 +3215,7 @@ mod kv_state_tests {
             4096,
             chrono::Utc::now(),
         );
-        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        let sidecar = inference_backends::llamacpp::slotcache::write_manifest_atomic(
             &store_dir,
             &slot_file_name("p0", &key),
             &previous,
@@ -3403,7 +3406,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            Slot::default_slot(),
+            Slot::default_slot().url_name(),
             &cfg_a,
             model.len(),
             mtime_ns,
@@ -3416,7 +3419,7 @@ mod kv_state_tests {
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         std::fs::write(dir.join(&name), b"blob").unwrap();
         let sidecar =
-            crate::infrastructure::kv_cache_store::write_manifest_atomic(&dir, &name, &manifest)
+            inference_backends::llamacpp::slotcache::write_manifest_atomic(&dir, &name, &manifest)
                 .unwrap();
 
         service.restore_kv(profile("default"), &cfg_a).await;
@@ -3485,7 +3488,8 @@ mod kv_state_tests {
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         let blob = dir.join(&name);
         std::fs::write(&blob, b"blob").unwrap();
-        let sidecar = dir.join(crate::domain::model::manifest_file_name(&name).unwrap());
+        let sidecar =
+            dir.join(inference_backends::llamacpp::slotcache::manifest_file_name(&name).unwrap());
         // a half-written sidecar: not even JSON
         std::fs::write(&sidecar, b"this is not even json").unwrap();
 
@@ -3561,7 +3565,7 @@ mod kv_state_tests {
         let loader = Arc::new(TestLoader {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_persisted_service(
             llm,
             emb,
@@ -3591,7 +3595,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            Slot::default_slot(),
+            Slot::default_slot().url_name(),
             &cfg_a,
             model_meta.len(),
             mtime_ns,
@@ -3602,7 +3606,7 @@ mod kv_state_tests {
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         let blob2 = store_dir.join(&name);
         std::fs::write(&blob2, b"blob").unwrap();
-        let sidecar2 = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        let sidecar2 = inference_backends::llamacpp::slotcache::write_manifest_atomic(
             &store_dir, &name, &manifest,
         )
         .unwrap();
@@ -3663,7 +3667,7 @@ mod kv_state_tests {
                 ("modelB".to_owned(), cfg_b.clone()),
             ]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_persisted_service(
             llm,
             emb,
@@ -3687,7 +3691,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            Slot::default_slot(),
+            Slot::default_slot().url_name(),
             &cfg_b,
             model_b_meta.len(),
             mtime_ns,
@@ -3698,7 +3702,7 @@ mod kv_state_tests {
         let name = slot_file_name("p0", &config_key_of(&cfg_a));
         let blob = store_dir.join(&name);
         std::fs::write(&blob, b"blob").unwrap();
-        let sidecar = crate::infrastructure::kv_cache_store::write_manifest_atomic(
+        let sidecar = inference_backends::llamacpp::slotcache::write_manifest_atomic(
             &store_dir, &name, &manifest,
         )
         .unwrap();
@@ -3722,7 +3726,7 @@ mod kv_state_tests {
         // the honest manifest claims the planted 4-byte blob; truncate it
         std::fs::write(&blob, b"bl").unwrap();
 
-        let check = crate::infrastructure::kv_cache_store::check_manifest_for_restore(
+        let check = inference_backends::llamacpp::slotcache::check_manifest_for_restore(
             &store_dir,
             &slot_file_name("p0", &config_key_of(&cfg_a)),
             &[TEST_BUILD.to_owned()],
@@ -3730,7 +3734,7 @@ mod kv_state_tests {
         )
         .unwrap();
         match check {
-            crate::infrastructure::kv_cache_store::ManifestCheck::Rejected(reason) => {
+            inference_backends::llamacpp::slotcache::ManifestCheck::Rejected(reason) => {
                 assert!(reason.contains("bytes"), "{reason}");
             }
             other => panic!("expected Rejected, got {other:?}"),
@@ -3802,7 +3806,7 @@ mod kv_state_tests {
         let loader = Arc::new(TestLoader {
             configs: HashMap::from([("modelA".to_owned(), cfg_a.clone())]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         let service = build_persisted_service(
             llm,
             emb,
@@ -3845,7 +3849,7 @@ mod kv_state_tests {
             .as_nanos() as u64;
         let manifest = KvCacheManifest::for_save(
             TEST_BUILD,
-            profile("default"),
+            profile("default").url_name(),
             cfg,
             model.len(),
             mtime_ns,
@@ -3861,7 +3865,7 @@ mod kv_state_tests {
             .open(&blob)
             .unwrap();
         file.set_len(size_bytes).unwrap();
-        crate::infrastructure::kv_cache_store::write_manifest_atomic(dir, &name, &manifest)
+        inference_backends::llamacpp::slotcache::write_manifest_atomic(dir, &name, &manifest)
             .unwrap();
         name
     }
@@ -3903,14 +3907,16 @@ mod kv_state_tests {
 
         assert!(!dir.join(&old).exists(), "the oldest blob went");
         assert!(
-            !dir.join(crate::domain::model::manifest_file_name(&old).unwrap())
+            !dir.join(inference_backends::llamacpp::slotcache::manifest_file_name(&old).unwrap())
                 .exists(),
             "the sidecar went with it"
         );
         let new_name = slot_file_name(default.file_stem(), &config_key_of(&cfg_a));
         assert!(
-            dir.join(crate::domain::model::manifest_file_name(&new_name).unwrap())
-                .exists(),
+            dir.join(
+                inference_backends::llamacpp::slotcache::manifest_file_name(&new_name).unwrap()
+            )
+            .exists(),
             "the save's own manifest landed"
         );
         assert!(
@@ -3960,7 +3966,7 @@ mod kv_state_tests {
 
         assert!(dir.join(&old).exists(), "within the budget, nothing goes");
         assert!(
-            dir.join(crate::domain::model::manifest_file_name(&old).unwrap())
+            dir.join(inference_backends::llamacpp::slotcache::manifest_file_name(&old).unwrap())
                 .exists(),
             "the sidecar stays with it"
         );
@@ -4153,7 +4159,7 @@ mod kv_state_tests {
                 ("modelB".to_owned(), cfg_b.clone()),
             ]),
         });
-        let client = KvSlotClient::create_adapter(port, Arc::new(NoSecurityConfig));
+        let client = KvSlotClient::create_adapter(port, None);
         (
             build_persisted_service(
                 llm,
@@ -4578,7 +4584,7 @@ mod kv_state_tests {
             emb,
             loader,
             kv.clone(),
-            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            KvSlotClient::create_adapter(1, None),
             dir.clone(),
             2048,
             64,
@@ -4633,7 +4639,7 @@ mod kv_state_tests {
             emb,
             loader,
             kv.clone(),
-            KvSlotClient::create_adapter(1, Arc::new(NoSecurityConfig)),
+            KvSlotClient::create_adapter(1, None),
             dir.clone(),
             2048,
             64,
