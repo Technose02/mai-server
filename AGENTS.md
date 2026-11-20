@@ -231,6 +231,15 @@ fired.
   catches it and the task answers an HTTP error (`GGML_ASSERT` is **not** compiled out in Release —
   the old premise of D11/D26, corrected in unreviewed-areas §25c). The blob itself carries magic +
   version and nothing else (`state_write_data`'s own TODO), so the manifest is the only identity gate.
+* **The slot cache belongs to the engine** (B1a/B1b/B1c, 2026-11-20): the store, the blob header,
+  the `/slots` client and the whole save/restore protocol live in
+  `inference-backends/src/llamacpp/slotcache/` (`store.rs`, `manifest.rs`, `client.rs`, `cache.rs`).
+  `gw-server` reaches them only through **`SlotCacheOutPort`** (`capability`, `save(slot)`,
+  `restore(slot)`, `usage`, `slot_state`): there is **no** `.slot` file name, no `manifest.json`
+  and no `config_key_of` in the gateway, and no `KvSlotState.dirty` — the engine compares the token
+  count on disk with the count in the slot. The controller adapter teaches the cache which
+  configuration is running (`note_running`), because a cache describes a *process*. Do not
+  reintroduce naming, headers or a cache key on the gateway side.
 * The KV-cache directory is claimed with `flock(<dir>/.lock)` at startup and held for the life of the
   process. A second gateway that points at the same directory starts anyway and runs **without**
   persistence (D30) — that is what makes a probe instance safe; the hazard is only ever the backend
@@ -309,7 +318,8 @@ unless the step is about loading a model on purpose.
   `slots.count` stays **S=1**, and a stream-key registry, if built, is keyed by **slot**.
   **D75 closed the alias-reload question** (aliases of one group share the process; the answer's `model`
   is rewritten for non-streaming bodies, §39). The 2026-11-17/18 session then closed **P5.6/D76** (the
-  tracked chat model persists in `<kv-dir>/chat_model.json`), **P3.3's cold-box arm** (`ngram-simple`
+  tracked chat model persists in `<cache root>/chat_model.json` — the gateway's own state dir,
+  moved there by B1c), **P3.3's cold-box arm** (`ngram-simple`
   +62 % on structured text, shipped as **D77** on the mlock 104 GiB slot only), **R5** (the kolibri blob
   is the KV to the byte; checkpoints cost a fixed 80.17 MiB) and **§29e → D78 (B3)** — a dropped SD body
   used to leave `sd-cli` rendering while a chat load killed it; the borrow now lives until the child

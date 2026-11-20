@@ -41,7 +41,9 @@ slot switch **saves and restores** (3182 tokens, 500 MB blobs).
    `--kv-cache-root` + `MAI_KV_CACHE_ROOT`; **always logged at startup**; delete unusable (alias gone,
    unreadable header, other build) and aged entries. Design note §4 and §9-A3.
 3. **B1** — `SlotCacheOutPort` + move `KvCacheStore`/manifest/sweep into the llama.cpp engine
-   (`inference-backends::llamacpp::slotcache`); the 32 store tests travel. §9-B1.
+   (`inference-backends::llamacpp::slotcache`); 49 store tests travelled. §9-B1. **DONE 2026-11-20**
+   (B1a `9133f6d`, B1b `aaa7869`, B1c): the port is `SlotCacheOutPort`, and the gateway has no
+   `.slot` / `manifest.json` / `config_key_of` left. **Next: B3, then B2.**
 4. **C1** — `EngineLaunch`/`EngineState`: get `LlamaCppConfigArgs`/`LlamaCppProcessState` **out of the
    port signatures** (measured: 239 `LlamaCpp*` refs in gw-server, two of them in traits). §9-C1; it
    depends on B1 because `config_key` moves with the store.

@@ -1058,7 +1058,8 @@ in its chunks. That limit is stated in `docs/unreviewed-areas.md` §39; a per-ch
 cosmetic field for that invariant.
 
 **D76 (2026-11-17) — the tracked chat model survives a restart (P5.6).** `KvSlotState.chat_model_alias`
-(D44) is persisted as `<kv-dir>/chat_model.json` — written on every successful chat-route activation,
+(D44) is persisted as `<kv-dir>/chat_model.json` (since B1c: `<cache root>/chat_model.json`, see the
+amendment at the end of this entry) — written on every successful chat-route activation,
 removed on the forget path (an alias that no longer resolves), restored at startup **only while the
 name still resolves** (a file left behind by a renamed/retired agent is ignored and overwritten by the
 first activation, never a pin). The name is one the §12 sweep structurally ignores — the sweep matches

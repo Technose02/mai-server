@@ -542,7 +542,8 @@ Operator decision: first, because it is the only step that changes user-visible 
 * New port: `capability() -> None|SaveRestore|SaveOnly`, `save(slot, path)`, `restore(slot, path)`,
   `usage() -> Option<u64>`, `enforce(CachePolicy)`.
 * `gw-server/src/infrastructure/kv_cache_store.rs` + `gw-server/src/domain/model/kvcache.rs` move into
-  `inference-backends/src/llamacpp/slotcache/` — the 32 store tests travel with the code, and the
+  `inference-backends/src/llamacpp/slotcache/` — the store tests travel with the code (**measured
+  2026-11-20: 49**, not 32), and the
   manifest's `llama_build` becomes the *engine's* header, not the gateway's.
 * Acceptance: `rg` over `gw-server/src` finds no `*.slot`, no `manifest.json`, no `config_key_of`;
   the port is proven by the engine's own tests plus one gateway test with a fake engine that reports

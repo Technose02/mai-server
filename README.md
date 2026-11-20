@@ -35,7 +35,7 @@ Four consequences run through the whole codebase:
 | crate | owns |
 | --- | --- |
 | `staticmodelconfig` | profile configuration files, GGUF metadata, the models payload. No processes, no HTTP. |
-| `inference-backends` | how a backend is turned into a child process: argv, env, readiness, the process identity (`group_key`) |
+| `inference-backends` | how a backend is turned into a child process: argv, env, readiness, the process identity (`group_key`) — and, since B1, its **slot cache** (`llamacpp::slotcache`: the blob store, its header, the `/slots` client and the save/restore protocol) |
 | `managed-process` | the generic "one child process behind a state machine" helper (start/stop/restart, cancel channel) |
 | `gw-server` | the HTTP surface, routing, and the policy for which model is served when |
 
@@ -390,9 +390,10 @@ because every variable that used to be set there was a no-op or harmful (see the
 
 ```bash
 cargo check --workspace --lib --bins --tests -j 1   # 31 examples excluded
- cargo test  --workspace --lib          # 149 run + 1 ignored (130 gw-server, 9 staticmodelconfig, 10 inference-backends)
-cargo test  -p gw-server --bin gw-server         # 13 tests: KV flag/env parsing + the shutdown save order — --lib does NOT run bin tests
-cargo test  -p gw-server --test chat_ui_integration   # 32 tests, frozen-API + slot-routing guard
+cargo test  --workspace --lib          # 89 gw-server + 83 inference-backends (1 ignored) + 13 staticmodelconfig
+cargo test  -p gw-server --bin gw-server         # 16 tests: flags/env, the cache-root resolver and the startup lines — --lib does NOT run bin tests
+cargo test  -p gw-server --test chat_ui_integration   # 43 tests, frozen-API + slot-routing guard
+cargo test  --release --workspace -- --test-threads=1  # the full gate: 244 tests in five suites
 
 # inspect what the gateway will derive from a model
 cargo run -p staticmodelconfig --example inspect_gguf -- /path/to/model.gguf

@@ -351,7 +351,9 @@ between production and a probe instance. Delete the stale directory once by hand
 > there from `gw-server` by step B1** (design note §9-B1: the engine decides everything about
 > persistence, the gateway supplies `(slot, alias)` and the policy numbers). All called from `main`
 > before any controller exists, and `slot_save_path` passed into the LLM controller as of 2.4.
-> Step 4 (policy state in the service) is the pending one.
+> **Step 4 is moot since B1c**: the service keeps no policy and no KV state beyond `current_slot` —
+> it asks `SlotCacheOutPort` for a save or a restore and the engine answers. Moving the *policy
+> itself* (cap, age, min-tokens) to construction is step **B3**.
 >
 > **D33 (reap order, review F2):** the orphan reaping and the port wait run in `main` **above**
 > the store open and the sweep. An orphan from a signal-killed run no longer holds the flock
@@ -463,6 +465,12 @@ per deletion at `info`, a summary at the end.
 
 ## 13. Budget, eviction and the dirty flag
 
+> **B1c amendment (2026-11-20):** there is no dirty flag in the gateway any more. The engine keeps the
+> token count of what it last persisted (or restored) per `(slot, config key)` and compares it with
+> the slot's `n_prompt_tokens` from `GET /slots`: equal means "nothing changed, do not write". That is
+> the same SSD-wear protection with a fact instead of a flag — and it cannot drift from what is
+> actually on disk. The rest of this section is implemented as written, in the engine.
+
 * **Dirty tracking**: a flag per `(slot, config_key)` that starts `false`, is set when a chat
   request is forwarded to the slot, and cleared on a successful save. A clean slot is never
   written — this is the main protection against SSD wear (a full-context `swift15` blob is ~16 GiB;
@@ -507,16 +515,20 @@ per deletion at `info`, a summary at the end.
 
 ## 16. Files to touch
 
+> **This table is the original plan (phases 2/3), kept for the reasoning. Where things actually
+> landed is marked inline: since B1 the whole cache lives in
+> `inference-backends::llamacpp::slotcache`, and `gw-server` holds only the port and its adapter.**
+
 | file | change |
 | --- | --- |
 | `gw-server/src/domain/slot.rs` *(new)* | `ProfileDef`, `PROFILES`, `Slot` handle, `from_url_segment`, `file_stem`, enabled-subset helper |
 | `inference-backends/src/llamacpp/slotcache/cache.rs` | the engine's side of the protocol: `save(slot_index)` / `restore(slot_index)` — the §8 manifest-first order, the `min_tokens` gate, the "a clean slot is never written" rule (the token count last persisted per `(slot, config key)`), the pre-save `statfs`, the post-save budget, and `usage()`. It owns the running configuration (`note_running`), which is why the gateway never needs a llama.cpp type to ask for a save |
 | `gw-server/src/domain/model/kvcache.rs` *(new)* | `KvCachePolicy` (budget/age/min-tokens), `Manifest` (serde), `config_key()`, pure `evict_candidates()`, `should_persist(n_tokens, dirty)` — **moved 2026-11-20 to `inference-backends/src/llamacpp/slotcache/manifest.rs` (B1)**
-| `gw-server/src/domain/ports/mod.rs` | `KvCacheStoreOutPort { save, restore, refresh_last_used, report }`; `ensure_*` methods gain a `Slot` parameter |
-| `gw-server/src/infrastructure/adapter/kvcachestore.rs` *(new)* | dir resolution, `flock`, `statvfs`, startup sweep, save/restore via HTTP, atomic manifest write, accounting + eviction |
+| `gw-server/src/domain/ports/mod.rs` | **shipped as `SlotCacheOutPort { capability, save(slot), restore(slot), usage, slot_state }`** (B1c); `refresh_last_used` is internal to the engine now, and `ensure_*` gained their `Slot` parameter in phase 3 |
+| `gw-server/src/infrastructure/adapter/kvcachestore.rs` *(new)* | dir resolution, `flock`, `statvfs`, startup sweep, save/restore via HTTP, atomic manifest write, accounting + eviction — **shipped as `inference-backends/src/llamacpp/slotcache/store.rs` + `cache.rs` (B1); the gateway kept only `SlotCacheAdapter`** |
 | `gw-server/src/infrastructure/adapter/kvslotclient.rs` *(new)* | **live 2.5**: minimal hyper client for `GET /slots` and `POST /slots/{id_slot}?action=save\|restore` with the API key; no timeouts (D20); not wired into a service yet (phase 3) — **moved 2026-11-20 to `inference-backends/src/llamacpp/slotcache/client.rs` (B1)**; it now takes the key string, not the gateway's `SecurityConfig` |
 | `inference-backends/src/llamacpp/mod.rs` | `LlamaCppBackend.slot_save_path: Option<String>`; emit `--slot-save-path` when `Some` |
-| `gw-server/src/domain/service/defaultmodelsservice.rs` | `current_profile`, `last_known_cfg`, dirty flags; orchestration from §9; drop `llamacpp_parallel_processings` (parallel is a constant 1 now that `/api/{n_parallel}` is gone) |
+| `gw-server/src/domain/service/defaultmodelsservice.rs` | `current_slot`, `last_known_cfg`; orchestration from §9; drop `llamacpp_parallel_processings` (parallel is a constant 1 now that `/api/{n_parallel}` is gone) — **B1c deleted the dirty flags and the protocol; B2 collapses the orchestration into `start(target)`/`stop()`** |
 | `gw-server/src/application/openairouter.rs` | per-slot nests; stateless router bound to `Default`; remove `/agent/…`, `/api/{n_parallel}/…`, `forced_agent`; stream registry key + slot; `warn` on unmatched root paths |
 | `gw-server/src/main.rs` | new flags/env; startup sequence §11; pass `slot_save_path` and the KV store into the service/router |
 | `gw-server/tests/chat_ui_integration.rs` | mocks implement the new signatures; tests for slot routing and removal of the old routes |
