@@ -20,8 +20,10 @@ measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow; shap
 * **aliases of one group share the process** (D75); `slots.count` stays **S=1** (D71); a stream-key
   registry, if ever built, is keyed by **profile** (D72).
 
-**Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — it is the live guide (state, the rules as
-implemented, the catalogue, open work in priority order, the traps, and a two-minute verification recipe).
+**Read `agentic-state/HANDOFF-NEXT-SESSION.md` first** — rewritten 2026-11-20: state, the vocabulary,
+the rules as implemented, the ordered open work (A3 → B1 → C1 → B2/B3 → C2 → C3), the twelve traps and
+the ten-minute verification recipe. `agentic-state/SESSION-PROMPT.md` is the ready-to-paste first
+message for the next session.
 
 **Backend abstraction (agreed 2026-11-19; first steps landed, the rest planned):** the design is written down in
 `agentic-state/BACKEND_ABSTRACTION_DESIGN.md` — gw-server supplies only `(slot, alias)`, the engine owns
