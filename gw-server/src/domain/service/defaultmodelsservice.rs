@@ -122,7 +122,9 @@ pub struct DefaultModelsService {
     /// the identity of the llama.cpp build this run spawns (`b<build>-<commit>`), the
     /// manifest's `llama_build` field (3.3a) — `None` when the binary did not answer
     /// `--version`, in which case no manifest is written (never guessed at)
-    kv_llama_build: Option<String>,
+    /// `(executable, build identity)` for every binary this run can spawn. A save records the build
+    /// of the binary the configuration names; a restore accepts any build in this list (A2c).
+    kv_llama_builds: Vec<(String, String)>,
     /// the activation lock for the single LLM slot (D40): switch detection, the wait for the
     /// wanted configuration and the KV-state update run under it, so concurrent requests for
     /// different models serialize on the one slot instead of cancelling each other's loads
@@ -263,7 +265,7 @@ impl DefaultModelsService {
         kv_store_dir: Option<PathBuf>,
         kv_min_tokens: usize,
         kv_max_gb: u64,
-        kv_llama_build: Option<String>,
+        kv_llama_builds: Vec<(String, String)>,
     ) -> Arc<DefaultModelsService> {
         Arc::new(Self {
             llamacpp_languagemodel_controller,
@@ -280,7 +282,7 @@ impl DefaultModelsService {
             kv_store_dir,
             kv_min_tokens,
             kv_max_gb,
-            kv_llama_build,
+            kv_llama_builds,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
             chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
@@ -712,7 +714,14 @@ impl DefaultModelsService {
         let Some(store_dir) = &self.kv_store_dir else {
             return Err("no store directory for this run".to_owned());
         };
-        let Some(llama_build) = &self.kv_llama_build else {
+        // the build of *this configuration's* binary (falls back to the first known one)
+        let llama_build = self
+            .kv_llama_builds
+            .iter()
+            .find(|(exe, _)| cfg.executable.as_deref() == Some(exe.as_str()))
+            .map(|(_, build)| build.clone())
+            .or_else(|| self.kv_llama_builds.first().map(|(_, b)| b.clone()));
+        let Some(llama_build) = llama_build else {
             return Err(
                 "this run could not read the llama.cpp build - the manifest is skipped".to_owned(),
             );
@@ -736,7 +745,7 @@ impl DefaultModelsService {
                 )
             })?;
         let manifest = KvCacheManifest::for_save(
-            llama_build,
+            &llama_build,
             profile,
             cfg,
             model.len(),
@@ -788,7 +797,11 @@ impl DefaultModelsService {
         let manifest = match crate::infrastructure::kv_cache_store::check_manifest_for_restore(
             store_dir,
             &filename,
-            self.kv_llama_build.as_deref(),
+            &self
+                .kv_llama_builds
+                .iter()
+                .map(|(_, b)| b.clone())
+                .collect::<Vec<_>>(),
             cfg,
         ) {
             Ok(crate::infrastructure::kv_cache_store::ManifestCheck::Restorable(manifest)) => {
@@ -1349,7 +1362,7 @@ mod kv_state_tests {
             temp_store_dir("d65"),
             2048,
             64,
-            Some(TEST_BUILD.to_owned()),
+            vec![("/usr/bin/true".to_owned(), TEST_BUILD.to_owned())],
         );
 
         service
@@ -1402,7 +1415,7 @@ mod kv_state_tests {
             temp_store_dir("d65lazy"),
             2048,
             64,
-            Some(TEST_BUILD.to_owned()),
+            vec![("/usr/bin/true".to_owned(), TEST_BUILD.to_owned())],
         );
 
         service
@@ -1658,7 +1671,7 @@ mod kv_state_tests {
             kv_store_dir: None,
             kv_min_tokens: 2048,
             kv_max_gb: 64,
-            kv_llama_build: None,
+            kv_llama_builds: Vec::new(),
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
             chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -1675,7 +1688,7 @@ mod kv_state_tests {
         kv_store_dir: PathBuf,
         kv_min_tokens: usize,
         kv_max_gb: u64,
-        kv_llama_build: Option<String>,
+        kv_llama_builds: Vec<(String, String)>,
     ) -> DefaultModelsService {
         DefaultModelsService {
             llamacpp_languagemodel_controller: llm,
@@ -1692,7 +1705,7 @@ mod kv_state_tests {
             kv_store_dir: Some(kv_store_dir),
             kv_min_tokens,
             kv_max_gb,
-            kv_llama_build,
+            kv_llama_builds,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
             chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -2569,7 +2582,7 @@ mod kv_state_tests {
                 min_tokens,
                 max_gb,
                 // 3.3a: this run knows its build identity, so the manifest is written
-                Some("b11829-184f65360".to_owned()),
+                vec![("/usr/bin/true".to_owned(), "b11829-184f65360".to_owned())],
             ),
             kv,
             cfg_a,
@@ -2761,7 +2774,7 @@ mod kv_state_tests {
             temp_store_dir("unavail"),
             2048,
             64,
-            Some("b11829-184f65360".to_owned()),
+            vec![("/usr/bin/true".to_owned(), "b11829-184f65360".to_owned())],
         );
 
         service.save_kv(Some(default), &cfg_a).await;
@@ -3094,7 +3107,7 @@ mod kv_state_tests {
             store_dir.clone(),
             2048,
             64,
-            None, // the build identity is unknown for this run
+            Vec::new(), // no build identity known for this run
         );
         let default = profile("default");
         kv.lock()
@@ -3180,7 +3193,7 @@ mod kv_state_tests {
             store_dir.clone(),
             2048,
             64,
-            Some("b11829-184f65360".to_owned()),
+            vec![("/usr/bin/true".to_owned(), "b11829-184f65360".to_owned())],
         );
         let default = profile("default");
         kv.lock()
@@ -3558,7 +3571,7 @@ mod kv_state_tests {
             store_dir.clone(),
             2048,
             64,
-            Some(TEST_BUILD.to_owned()),
+            vec![("/usr/bin/true".to_owned(), TEST_BUILD.to_owned())],
         );
 
         // the weights changed size
@@ -3660,7 +3673,7 @@ mod kv_state_tests {
             store_dir.clone(),
             2048,
             64,
-            Some(TEST_BUILD.to_owned()),
+            vec![("/usr/bin/true".to_owned(), TEST_BUILD.to_owned())],
         );
 
         // an honest entry for cfg_b, filed under cfg_a's blob name: the manifest is
@@ -3712,7 +3725,7 @@ mod kv_state_tests {
         let check = crate::infrastructure::kv_cache_store::check_manifest_for_restore(
             &store_dir,
             &slot_file_name("p0", &config_key_of(&cfg_a)),
-            Some(TEST_BUILD),
+            &[TEST_BUILD.to_owned()],
             &cfg_a,
         )
         .unwrap();
@@ -3799,7 +3812,7 @@ mod kv_state_tests {
             store_dir.clone(),
             2048,
             64,
-            None, // the build identity is unknown for this run
+            Vec::new(), // no build identity known for this run
         );
         let (blob, sidecar) = plant_valid_entry(&store_dir, "p0", &cfg_a, TEST_BUILD);
 
@@ -4152,7 +4165,7 @@ mod kv_state_tests {
                 min_tokens,
                 64,
                 // 3.3a: this run knows its build identity, so the manifest is written
-                Some("b11829-184f65360".to_owned()),
+                vec![("/usr/bin/true".to_owned(), "b11829-184f65360".to_owned())],
             ),
             kv,
             cfg_a,
@@ -4569,7 +4582,7 @@ mod kv_state_tests {
             dir.clone(),
             2048,
             64,
-            Some(TEST_BUILD.to_owned()),
+            vec![("/usr/bin/true".to_owned(), TEST_BUILD.to_owned())],
         );
 
         std::fs::write(dir.join("chat_model.json"), "{\"alias\": \"modelA\"}").unwrap();
@@ -4624,7 +4637,7 @@ mod kv_state_tests {
             dir.clone(),
             2048,
             64,
-            Some(TEST_BUILD.to_owned()),
+            vec![("/usr/bin/true".to_owned(), TEST_BUILD.to_owned())],
         );
 
         service

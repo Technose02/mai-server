@@ -352,6 +352,42 @@ fn log_kv_cache_store(store: &KvCacheStoreStatus) {
 ///
 /// `None` = could not be determined (no binary, unparseable output). The sweep then skips its
 /// `llama_build` rule rather than deleting every blob it cannot match.
+/// Every `(executable, build)` this run can spawn: the catalogue's profiles, deduplicated by binary
+/// (A2c - the profile names the binary, so several build trees may be pinned at once).
+fn catalogue_build_identities(execdir: &str) -> Vec<(String, String)> {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../staticmodelconfig/static_config_files");
+    let mut executables: Vec<String> = match staticmodelconfig::load_profiles(&dir) {
+        Ok((profiles, _)) => profiles
+            .iter()
+            .map(|p| {
+                p.configuration
+                    .backend
+                    .executable()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect(),
+        Err(error) => {
+            warn!("cannot read the catalogue to learn its binaries: {error}");
+            Vec::new()
+        }
+    };
+    executables.sort();
+    executables.dedup();
+    executables
+        .into_iter()
+        .filter_map(|exe| {
+            llama_build_identity(&exe, execdir)
+                .map(|build| (exe.clone(), build))
+                .or_else(|| {
+                    warn!("cannot read the llama.cpp build of '{exe}'");
+                    None
+                })
+        })
+        .collect()
+}
+
 fn llama_build_identity(command: &str, execdir: &str) -> Option<String> {
     let output = Command::new(command)
         .current_dir(execdir)
@@ -393,21 +429,23 @@ fn parse_build_identity_text(text: &str) -> Option<String> {
 fn run_kv_cache_sweep(
     store: &gw_server::infrastructure::kv_cache_store::KvCacheStore,
     kv_cache: &KvCacheConfig,
-    current_build: Option<String>,
-    llama_command: &str,
-    llama_execdir: &str,
+    builds: &[(String, String)],
 ) {
-    match &current_build {
-        Some(build) => info!(
-            "kv-cache sweep: current llama.cpp build '{build}' (from '{llama_command}' in '{llama_execdir}')"
-        ),
-        None => warn!(
-            "cannot read the llama.cpp build of '{llama_command}' in '{llama_execdir}' - the sweep cannot match blobs to a build, so it keeps entries it cannot verify instead of deleting them"
-        ),
+    // A2c: one identity per binary the catalogue can spawn. All 49 profiles pinning one commit is the
+    // normal case (one entry); pinning two is legal and then both builds' blobs must survive.
+    if builds.is_empty() {
+        warn!(
+            "cannot read a llama.cpp build from any configured executable - the sweep cannot match blobs to a build, so it keeps entries it cannot verify instead of deleting them"
+        );
+    } else {
+        for (exe, build) in builds {
+            info!("kv-cache sweep: '{build}' (from '{exe}')");
+        }
     }
+    let known: Vec<String> = builds.iter().map(|(_, b)| b.clone()).collect();
     match store.sweep(&SweepPolicy {
         max_age_days: kv_cache.max_age_days,
-        current_build: current_build.as_deref(),
+        current_builds: &known,
     }) {
         Ok(report) => {
             for deletion in &report.deleted {
@@ -678,7 +716,7 @@ impl SecurityConfig for MySecurityConfig {
 struct KvCacheStartup {
     config: KvCacheConfig,
     slot_save_path: Option<String>,
-    current_build: Option<String>,
+    llama_builds: Vec<(String, String)>,
 }
 
 async fn create_app(
@@ -803,7 +841,7 @@ async fn create_app(
         // `effective_budget_gib(max_gb)` of a fresh statfs
         kv_startup.config.max_gb,
         // 3.3a: the build identity the manifest's `llama_build` field carries
-        kv_startup.current_build.clone(),
+        kv_startup.llama_builds.clone(),
     );
 
     // P5.6: the tracked chat model survives a restart — restore it before any request can read
@@ -1219,17 +1257,12 @@ async fn main() {
     // the policy line (design §11), and above all before any controller exists, so no backend of
     // this run can be running while files are deleted. The build identity is asked of the
     // binary once and shared: the sweep's `llama_build` rule and the manifest's field (3.3a).
-    let current_build = kv_store.store().and_then(|_| {
-        llama_build_identity(LLAMACPP_FALLBACK_EXECUTABLE, &backend_config.llm_execdir)
-    });
+    let llama_builds = kv_store
+        .store()
+        .map(|_| catalogue_build_identities(&backend_config.llm_execdir))
+        .unwrap_or_default();
     if let Some(store) = kv_store.store() {
-        run_kv_cache_sweep(
-            store,
-            &kv_cache,
-            current_build.clone(),
-            LLAMACPP_FALLBACK_EXECUTABLE,
-            &backend_config.llm_execdir,
-        );
+        run_kv_cache_sweep(store, &kv_cache, &llama_builds);
     }
     log_kv_cache_policy(&kv_cache, &kv_store);
 
@@ -1252,7 +1285,7 @@ async fn main() {
                 }
             }
         }),
-        current_build,
+        llama_builds,
         config: kv_cache,
     };
 

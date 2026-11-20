@@ -544,7 +544,7 @@ impl KvCacheStore {
             remaining_blobs: surviving.len(),
             remaining_bytes,
             remaining_by_stem: remaining_by_stem.into_iter().collect(),
-            build_rule_skipped: saw_any_blob && policy.current_build.is_none(),
+            build_rule_skipped: saw_any_blob && policy.current_builds.is_empty(),
         })
     }
 
@@ -612,12 +612,14 @@ impl KvCacheStore {
         // run cannot determine the build (the binary did not answer `--version`), the rule stays
         // silent: keeping one stale blob is recoverable, deleting every blob is not.
         // `filter` keeps the `Some` only on a mismatch — the same check without a nested if.
-        let current_build = policy
-            .current_build
-            .filter(|cb| manifest.llama_build != *cb);
-        if let Some(current_build) = current_build {
+        let known = policy
+            .current_builds
+            .iter()
+            .any(|cb| manifest.llama_build == *cb);
+        if !known && !policy.current_builds.is_empty() {
+            let started = policy.current_builds.join(", ");
             return Ok(Some(format!(
-                "saved by llama.cpp '{}', this run starts '{current_build}' - never restorable",
+                "saved by llama.cpp '{}', this run starts one of [{started}] - never restorable",
                 manifest.llama_build
             )));
         }
@@ -805,7 +807,7 @@ pub enum ManifestCheck {
 pub fn check_manifest_for_restore(
     dir: &Path,
     slot_name: &str,
-    current_build: Option<&str>,
+    current_builds: &[String],
     cfg: &LlamaCppConfigArgs,
 ) -> io::Result<ManifestCheck> {
     let sidecar_name = manifest_file_name(slot_name).ok_or_else(|| {
@@ -861,14 +863,15 @@ pub fn check_manifest_for_restore(
             Ok(_) => {}
         }
     }
-    let Some(current_build) = current_build else {
+    if current_builds.is_empty() {
         return Ok(ManifestCheck::UnverifiableBuild(format!(
-            "this run could not read the llama.cpp build - the manifest of '{slot_name}' cannot be matched to a build; the restore is skipped and nothing is deleted"
+            "this run could not read a llama.cpp build - the manifest of '{slot_name}' cannot be matched to a build; the restore is skipped and nothing is deleted"
         )));
-    };
-    if manifest.llama_build != current_build {
+    }
+    if !current_builds.iter().any(|cb| manifest.llama_build == *cb) {
+        let started = current_builds.join(", ");
         return Ok(ManifestCheck::Rejected(format!(
-            "saved by llama.cpp '{}', this run starts '{current_build}' - never restorable",
+            "saved by llama.cpp '{}', this run starts one of [{started}] - never restorable",
             manifest.llama_build
         )));
     }
@@ -1156,15 +1159,17 @@ pub fn enforce_budget(dir: &Path, max_gb: u64, just_written: &str) -> io::Result
     Ok(report)
 }
 
-/// What one startup sweep should enforce. `current_build` is the identity of the llama.cpp binary
-/// this run will spawn, in `llama_build_info()` form (`b<build>-<commit>`); `None` means this run
-/// could not read it and the `llama_build` rule will be skipped (reported, never guessed at).
+/// What one startup sweep should enforce. `current_builds` are the identities of **every** llama.cpp
+/// binary this run can spawn (the profile decides the binary, so several build trees may be pinned at
+/// once), in `llama_build_info()` form (`b<build>-<commit>`). A blob survives when its manifest's build
+/// is *any* of them; an empty set means this run could not read a build and the rule is skipped
+/// (reported, never guessed at).
 #[derive(Clone, Copy, Debug)]
 pub struct SweepPolicy<'a> {
     /// `--kv-cache-max-age-days`: entries whose last use is older than this are deleted
     pub max_age_days: u64,
     /// the current llama.cpp build, `None` = unknown (skip the build rule)
-    pub current_build: Option<&'a str>,
+    pub current_builds: &'a [String],
 }
 
 /// One file the sweep removed, with the reason the startup log shows.
@@ -1598,10 +1603,10 @@ mod kv_cache_store_tests {
 
     const TEST_BUILD: &str = "b11829-184f65360";
 
-    fn sweep_policy<'a>(current_build: Option<&'a str>) -> SweepPolicy<'a> {
+    fn sweep_policy<'a>(current_builds: &'a [String]) -> SweepPolicy<'a> {
         SweepPolicy {
             max_age_days: 6,
-            current_build,
+            current_builds,
         }
     }
 
@@ -1681,7 +1686,9 @@ mod kv_cache_store_tests {
     fn an_empty_store_sweeps_quietly_and_reports_zero_everything() {
         let base = TempPath::new("sweep-empty");
         let store = KvCacheStore::open(base.path()).unwrap();
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(report.deleted.is_empty(), "{:?}", report.deleted);
         assert_eq!(report.remaining_blobs, 0);
         assert_eq!(report.remaining_bytes, 0);
@@ -1700,7 +1707,9 @@ mod kv_cache_store_tests {
         let model = write_model(base.path(), 8192);
         let (blob, sidecar) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(report.deleted.is_empty(), "{:?}", report.deleted);
         assert_eq!(report.remaining_blobs, 1);
         assert_eq!(report.remaining_bytes, 4096);
@@ -1731,7 +1740,9 @@ mod kv_cache_store_tests {
         let blob = plant_blob(&dir, &name, 4096);
         let sidecar = plant_manifest(&dir, &name, &manifest);
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert_eq!(report.deleted.len(), 2, "blob and sidecar");
         assert!(
             report.deleted[0]
@@ -1756,7 +1767,9 @@ mod kv_cache_store_tests {
             path
         };
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert_eq!(report.remaining_blobs, 0);
         assert_eq!(report.deleted.len(), 2, "{:?}", report.deleted);
         assert!(!orphan_blob.exists());
@@ -1783,6 +1796,63 @@ mod kv_cache_store_tests {
 
     /// P5.6: the persisted chat model (`chat_model.json`) lives in the same directory as the
     /// blobs — the sweep matches only `*.slot` / `*.manifest.json`, so it must leave it alone.
+    /// A2c: the binary is per profile, so several build trees may be pinned at once. A blob is only
+    /// stale when its manifest's build is in **none** of them - a single-value rule would delete the
+    /// other build's valid cache (cache loss, not a save). Each row gets its own ctx so the blob names
+    /// differ; the build is the only thing the rule under test reads.
+    #[test]
+    fn a_blob_from_any_pinned_build_survives_and_a_third_one_does_not() {
+        let base = TempPath::new("sweep-multi-build");
+        let store = KvCacheStore::open(&base.join("kv")).unwrap();
+        let dir = store.dir().to_path_buf();
+        let model = write_model(base.path(), 8192);
+
+        let pinned = ["b12557-b94959a64", "b12315-dd6b945be"];
+        let mut names = Vec::new();
+        for (build, ctx) in [
+            ("b12557-b94959a64", 4096u64),
+            ("b12315-dd6b945be", 2048u64),
+            ("b99999-deadbeef", 8192u64),
+        ] {
+            let mut manifest = honest_manifest(&model);
+            manifest.llama_build = build.to_string();
+            manifest.ctx_size = ctx;
+            manifest.config_key = kv_cache_config_key(
+                &manifest.model_path,
+                ctx,
+                &manifest.cache_type_k,
+                &manifest.cache_type_v,
+                &manifest.flash_attn,
+            );
+            let name = format!("p0__{}.slot", manifest.config_key);
+            plant_blob(&dir, &name, 1024);
+            plant_manifest(&dir, &name, &manifest);
+            names.push((name, build));
+        }
+
+        let known: Vec<String> = pinned.iter().map(|b| b.to_string()).collect();
+        let report = store
+            .sweep(&SweepPolicy {
+                max_age_days: 6,
+                current_builds: &known,
+            })
+            .unwrap();
+
+        for (name, build) in &names {
+            let exists = dir.join(name).exists();
+            if pinned.contains(build) {
+                assert!(exists, "a blob of pinned build {build} must survive");
+            } else {
+                assert!(
+                    !exists,
+                    "a blob of build {build} is neither pinned build and must go"
+                );
+            }
+        }
+        // only the unpinned build goes - its blob and the sidecar are both reported
+        assert_eq!(report.deleted.len(), 2, "{:?}", report.deleted);
+    }
+
     #[test]
     fn the_sweep_ignores_the_persisted_chat_model_file() {
         let base = TempPath::new("sweep-chat-model");
@@ -1791,7 +1861,9 @@ mod kv_cache_store_tests {
         let chat_model = dir.join("chat_model.json");
         fs::write(&chat_model, "{\"alias\": \"modelA\"}").unwrap();
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
 
         assert!(
             chat_model.exists(),
@@ -1834,7 +1906,9 @@ mod kv_cache_store_tests {
         );
         let future_sidecar = plant_manifest(&dir, &future_name, &from_the_future);
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert_eq!(report.remaining_blobs, 0, "both entries are untrustworthy");
         // 4 files: two blobs + two sidecars, the sidecars logged as "sidecar of …"
         assert_eq!(report.deleted.len(), 4, "{:?}", report.deleted);
@@ -1866,7 +1940,9 @@ mod kv_cache_store_tests {
         let blob = plant_blob(&dir, &name, 10);
         plant_manifest(&dir, &name, &manifest);
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists(), "another build's blob must not survive");
         let reason = &report.deleted[0].reason;
         assert!(reason.contains("b99999-123456789"), "{reason}");
@@ -1886,7 +1962,7 @@ mod kv_cache_store_tests {
         let blob = plant_blob(&dir, &name, 10);
         plant_manifest(&dir, &name, &manifest);
 
-        let report = store.sweep(&sweep_policy(None)).unwrap();
+        let report = store.sweep(&sweep_policy(&[])).unwrap();
         assert!(
             blob.exists(),
             "with no build to compare against, the sweep must keep, not clear the store"
@@ -1908,7 +1984,9 @@ mod kv_cache_store_tests {
         let model = write_model(base.path(), 8192);
         let (blob, _) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
         fs::remove_file(&model).unwrap();
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         assert!(
             report.deleted[0].reason.contains("is gone"),
@@ -1922,7 +2000,9 @@ mod kv_cache_store_tests {
         let model = write_model(base.path(), 8192);
         let (blob, _) = plant_valid_entry(&store.dir().to_path_buf(), "p0", &model);
         fs::write(&model, vec![b'y'; 9000]).unwrap();
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         assert!(
             report.deleted[0].reason.contains("8192 -> 9000 bytes"),
@@ -1939,7 +2019,9 @@ mod kv_cache_store_tests {
         file.set_modified(SystemTime::now() + std::time::Duration::from_secs(3600))
             .unwrap();
         drop(file);
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         assert!(
             report.deleted[0].reason.contains("mtime changed"),
@@ -1960,7 +2042,9 @@ mod kv_cache_store_tests {
         let name = slot_file_name("p0", &manifest.config_key);
         let blob = plant_blob(&dir, &name, 10);
         plant_manifest(&dir, &name, &manifest);
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         assert!(
             report.deleted[0]
@@ -1979,7 +2063,9 @@ mod kv_cache_store_tests {
         let wrong_name = slot_file_name("p0", "4444444444444444");
         let blob = plant_blob(&dir, &wrong_name, 10);
         plant_manifest(&dir, &wrong_name, &manifest);
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         assert!(
             report.deleted[0]
@@ -2001,7 +2087,9 @@ mod kv_cache_store_tests {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         assert!(
             report.deleted[0]
@@ -2032,7 +2120,9 @@ mod kv_cache_store_tests {
         let model = write_model(base.path(), 8192);
         let (blob, _) = plant_valid_entry(&dir, "p0", &model);
         age_blob(&blob, 30);
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(blob.exists(), "a restored entry is young, not 30 days old");
         assert!(report.deleted.is_empty(), "{:?}", report.deleted);
 
@@ -2048,7 +2138,9 @@ mod kv_cache_store_tests {
         let blob = plant_blob(&dir, &name, 10);
         plant_manifest(&dir, &name, &manifest);
         age_blob(&blob, 30);
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert!(!blob.exists());
         let reason = &report.deleted[0].reason;
         assert!(reason.contains("unused for 30 days"), "{reason}");
@@ -2068,7 +2160,7 @@ mod kv_cache_store_tests {
         let report = store
             .sweep(&SweepPolicy {
                 max_age_days: 0,
-                current_build: Some(TEST_BUILD),
+                current_builds: &[TEST_BUILD.to_owned()],
             })
             .unwrap();
         assert!(
@@ -2093,7 +2185,9 @@ mod kv_cache_store_tests {
         let doomed_sidecar = dir.join(manifest_file_name(&doomed_name).unwrap());
         fs::write(&doomed_sidecar, b"{}").unwrap();
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         assert_eq!(report.remaining_blobs, 2);
         assert_eq!(report.remaining_bytes, 8192);
         assert_eq!(report.deleted.len(), 2, "{:?}", report.deleted);
@@ -2131,7 +2225,9 @@ mod kv_cache_store_tests {
         let model = write_model(base.path(), 8192);
         let (blob, sidecar) = plant_valid_entry(&dir, "p0", &model);
 
-        let report = store.sweep(&sweep_policy(Some(TEST_BUILD))).unwrap();
+        let report = store
+            .sweep(&sweep_policy(&[TEST_BUILD.to_owned()]))
+            .unwrap();
         // the non-UTF-8 blob has no readable manifest → gone as "no manifest"; its sidecar name
         // does not exist, nothing else goes; the .tmp and the lock stay (not in any rule)
         assert_eq!(report.remaining_blobs, 1, "{:?}", report.deleted);
