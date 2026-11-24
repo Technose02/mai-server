@@ -241,6 +241,12 @@ backend. The stamp is per **binary**, and the binaries differ in build too: 49 p
 tree a profile names is load-bearing, and deleting one makes that profile fail **when it is asked to
 load** (the spawn errors); nothing checks the executable at startup.
 
+**Adding a model is a procedure, not a copy-paste.** [`docs/model-onboarding.md`](docs/model-onboarding.md)
+is the order things get decided in: read the GGUF header before trusting the filename (a repo can ship
+one model in two layouts), check whether the pinned engine knows the architecture, build a versioned
+tree when it does not, prove the load on a bounded job, set `memory-gib` from the `MemAvailable` a real
+start consumes, and bench both stacks with the profile's own flags at a real context depth.
+
 What stays deployment-wide is **environment**, and both scripts set it: `GGML_VK_VISIBLE_DEVICES=0`
 and `RADV_PERFTEST=nogttspill` are read by the Vulkan builds and ignored by the ROCm ones (that build
 has no Vulkan backend), and no profile sets `env` itself.
@@ -434,7 +440,8 @@ Documentation map:
 | [`AGENTS.md`](AGENTS.md) | **how to work in this tree**: what the free memory allows, the verification gates, step discipline |
 | [`docs/PLAN.md`](docs/PLAN.md) | decisions, phases, API compatibility contract, measured results |
 | [`docs/llamacpp-runtime-audit.md`](docs/llamacpp-runtime-audit.md) | the audit that started this: findings with evidence |
-| [`docs/kv-persistence-and-slots.md`](docs/kv-persistence-and-slots.md) | slot/group/slot design, KV persistence |
+| [`docs/model-onboarding.md`](docs/model-onboarding.md) | **adding a model and comparing builds/backends**: header vs engine, `memory-gib`, bench method, the measured Vulkan-vs-ROCm table |
+| [`docs/kv-persistence-and-agents.md`](docs/kv-persistence-and-agents.md) | agent/group/slot design, KV persistence |
 | [`docs/unreviewed-areas.md`](docs/unreviewed-areas.md) | **regions not yet examined in depth, and why they matter** |
 
 ---

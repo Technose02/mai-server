@@ -10,7 +10,7 @@ is measured on this box unless it says "planned".
 | gates | `cargo test --release --workspace -- --test-threads=1` → **89 + 16 + 43 + 83 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
 | workspace | **no untracked files** (cleaned 2026-11-20) |
 | catalogue | **50 profiles = 50 process groups**, **110 model ids** (50 names + 60 aliases), **613 `/v1/models` entries**; every file has `"backend": {"kind": "llama-cpp", "config": {"executable": …}}`; **46 Vulkan, 4 ROCm** |
-| engine | 49 profiles on llama.cpp **`b94959a64` (build 12557, 1.0.0-dev)** via `build-{vulkan,rocm}-b94959a64d/`; `inkling-2-mini-ud-q8-k-xl-cq8` (added 2026-11-24, D81) pins **`af5c58347f` (build 12679)** in `build-vulkan-af5c58347f/` because its `inkling2_loop` layout needs upstream #32694+#32704. The previous `dd6b945be` (build 12315) trees and the two original `build-*` dirs are still on disk as rollback |
+| engine | 49 profiles on llama.cpp **`b94959a64` (build 12557, 1.0.0-dev)** via `build-{vulkan,rocm}-b94959a64d/`; `inkling-2-mini-ud-q8-k-xl-cq8` (added 2026-11-24, D81) pins **`af5c58347f` (build 12679)** in `build-vulkan-af5c58347f/` because its `inkling2_loop` layout needs upstream #32694+#32704. `build-rocm-af5c58347f/` also exists (D82) — built only to measure the backend comparison, **no profile names it**. The previous `dd6b945be` (build 12315) trees and the two original `build-*` dirs are still on disk as rollback |
 | box | nothing of the session left running |
 | tools | this repo: `tools/llama-build/` (build trees), `tools/probes/` (measurement harnesses). Examination repo: `audit_profile_configs.py`, `apply_profile_configs.py`, `adopt_build.py`, `bench_profiles.py`, `fold_alias_configs.py` |
 
@@ -57,9 +57,23 @@ Read in this order: §1 state → §2 vocabulary → §3 rules as implemented �
   131072 and 262144 because 40 of the 48 cache slots are windowed at 1024. Its unverified list is §42 of
   `docs/unreviewed-areas.md` (NVFP4 kernel path, the pinned-memory warning, KV save/restore, effort
   aliases, dspark).
+* **D82 (2026-11-24): D81 re-checked, and the onboarding procedure became a document.** The model file was
+  renamed `.gguf_file` → `.gguf` (operator: consistency; the loader never reads extensions — the layout is
+  `general.architecture: inkling2_loop` + 744 tensors) and the load was re-verified through the gateway
+  (613 ids, `n_ctx_slot = 65536`, 200, `CLEAN`). `build-rocm-af5c58347f` was built so the backend choice
+  became a **measurement instead of inherited policy**: same flags, live desktop, `-d 24576` → Vulkan
+  `mlock` 199.96/200.26/191.12 pp and **15.38 tg**, ROCm `mlock` 133.12/130.16/122.19 and 12.16, ROCm
+  `-lm none` 133.84/129.93/121.76 and 11.69 — **Vulkan wins 1.55× pp / 1.27× tg, so D52 holds**; two
+  inherited claims shrank (ROCm's `-lm none` fast path is not faster here; D64's ctx-init hang belonged to
+  `mmap` + GPU experts at 104 GiB, not to ROCm). Live-desktop `MemAvailable` consumption 26.70 GiB at
+  `-large` and 30.10 GiB at `-moderate` (quiet box 28.54) — `memory-gib: 29` stays as the upper side.
+  Device limits bound the quants: Vulkan `fp16: dot2 | bf16: 0 | fp4: 0`, ROCm `gfx1151, VMM: no` — the 40
+  NVFP4 and 330 BF16 tensors are dequantized on both paths. The procedure + harnesses are
+  **`docs/model-onboarding.md`**; dspark drafting was dropped as not relevant.
 * **Tooling**: `tools/llama-build/` (versioned `build-<backend>-<sha>` trees from a `git worktree`, an
-  `ldd` self-containment guard, `builds.csv`), `tools/probes/` (the five measurement harnesses the docs
-  cite, incl. the P5.0 driver).
+  `ldd` self-containment guard, `builds.csv`), `tools/probes/` (the measurement harnesses the docs cite:
+  the five older ones plus `gateway-load-probe.sh`, `bench-build.sh`, `mkpayload.py` added 2026-11-24 for
+  D81/D82).
 
 **Verified live at the end of the session** (the deliverable): `qwen3.8-flash-next-ud-q4-k-xl-262k-cq8`
 loaded on its own ROCm tree, answered at **~16.8–18.1 t/s**, and a slot switch produced
@@ -150,6 +164,15 @@ missing `model-path`); the alternative is failing the whole load. Nothing else i
 
 **Not started, not scheduled:** the §29e leftover (a *second* concurrent SD request on the same config),
 and measuring the whole catalogue's `memory-gib` per profile instead of deriving it.
+**Queued by the operator (2026-11-24, D82): the catalogue-wide build-adoption pass.** 49 profiles still
+run build 12557 while one runs 12679; the pass is `tools/probes/p33-coldbox.py` to capture each profile's
+real argv, then bench that argv on `b94959a64d` vs `af5c58347f` per backend (`tools/probes/bench-build.sh`,
+or `/data0/dev/qwen38_flash_next_examination/bench_profiles.py --argv-file …`, which the two build scripts
+print as their epilogue), recording pp/tg at a realistic depth **and** the `MemAvailable` delta, and only
+then repoint `backend.config.executable` in bulk (`apply_profile_configs.py`, or `adopt_build.py` — a
+blanket `--executable` moves the cpu-moe profiles to Vulkan and breaks them). Serial runs only, one
+variable per run, and read `bench.csv` before appending. Do **not** fold this into a model-onboarding
+step: it is its own measured pass over 49 profiles.
 
 ## 2. Vocabulary (one word per concept — do not mix them)
 
@@ -227,6 +250,19 @@ and measuring the whole catalogue's `memory-gib` per profile instead of deriving
     by backend, and moving the cpu-moe profiles to Vulkan would break them.
 11. Two sessions can commit into this checkout: check `git log` before and after a long edit.
 12. A `/model` name ending in `-<digits>`/`-small`/`-min`/`-max` is parsed as a ctx suffix.
+13. ★ **Never inline a chat body in a shell `-d`.** `-d "$(python3 -c 'json.dumps(…)')"` truncates and the
+    gateway answers `error deserializing payload (expected json object): trailing characters at line 1
+    column 54766` — and nothing loads, so `MemAvailable` looks unchanged and you chase the wrong thing.
+    Write the body with `tools/probes/mkpayload.py` and send `-d @file`.
+14. ★ **`pkill -f llama-bench` kills your own probe script** (its command line contains the pattern) →
+    exit 137, no `CLEAN`. Match the exact name: `pkill -x llama-bench`. Same family as trap 2.
+15. ★ **A big prompt is not a big context.** pp/tg are identical at equal prompt length on ctx 131072 and
+    262144 for this model (SWA window 1024), so "262k is slower" was a prompt-length effect. Record the
+    KV depth a bench ran at (`llama-bench -d`): pp512 @ `-d 8192` is 257.57 t/s, @ `-d 24576` is 199.96.
+16. ★ **`awk 'NR==2' /proc/meminfo` is `MemFree`, not `MemAvailable`** — the guard and `memory-gib` are
+    defined on `MemAvailable`, so measure with `python2/3 psutil` or `free -g` column 7.
+17. ★ **An `edit` call is atomic**: one `oldText` that does not match silently reverts the whole call.
+    Grep after a multi-edit call.
 
 ## 5. Verify in ten minutes
 
@@ -275,4 +311,6 @@ before running it; they load real models.
 | the abstraction design + steps + decisions | `agentic-state/BACKEND_ABSTRACTION_DESIGN.md` |
 | the reviews of recent work | `docs/unreviewed-areas.md` §31–§41 |
 | the SD borrow as measured (B3) | `agentic-state/SD_POOL_BORROW_TASK.md` + `docs/unreviewed-areas.md` §35 |
+| how to add a model and compare builds/backends | `docs/model-onboarding.md` (harnesses: `tools/probes/gateway-load-probe.sh`, `bench-build.sh`, `mkpayload.py`) |
+| inkling 2 Mini: header check, load lines, memory, Vulkan-vs-ROCm table | `docs/unreviewed-areas.md` §42, §42.1; `/data0/inference/llama.cpp/builds.csv` (both `af5c58347f` rows) |
 | step history | `agentic-state/SESSION-LOG.md` (2026-11-14 →) |

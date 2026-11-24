@@ -1,7 +1,7 @@
 {
   "profile": "inkling-2-mini-ud-q8-k-xl-cq8",
   "model": {
-    "model-path": "/model_data/huggingface/unsloth/Inkling-2-Mini-GGUF/Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf_file",
+    "model-path": "/model_data/huggingface/unsloth/Inkling-2-Mini-GGUF/Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Inkling-2-Mini-GGUF/mmproj-F16.gguf"
   },
   "backend": {

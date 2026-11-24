@@ -1849,9 +1849,64 @@ binary is not `b94959a64`: it pins `/data0/inference/llama.cpp/build-vulkan-af5c
 * **dspark drafting.** `--spec-type draft-dspark` exists in build 12679 and unsloth ships
   `dspark-Inkling-2-Mini-Q8_0.gguf`, but nothing in this catalogue wires it for this model and no draft
   for inkling has been merged upstream (`origin/pwilkin/inkling2-dspark` is an open branch).
-* **`memory-gib: 29` is a quiet-box number.** No desktop GPU work was running while it was measured, and
-  §4's rule is that a quiet-box number is not a desktop number. The `mmap` arm consumed 27.56 GiB and
-  put 883.41 MiB in `CPU_Mapped` — under D60's 60 GiB line, but `mlock` is what ships.
+* **`memory-gib: 29` under a heavier desktop.** The quiet-box number is now backed by live-desktop
+  measurements (42.1 below: 26.70 and 30.10 GiB with gnome-shell, a compositor and firefox holding the
+  GPU), but nothing heavier was run while loading, and the `mmap` arm (27.56 GiB, with 883.41 MiB in
+  `CPU_Mapped`) stays unshipped under D60's 60 GiB line anyway.
+
+### 42.1 Measured after D81 shipped (2026-11-24, D82)
+
+The model file was renamed `Inkling-2-Mini-UD-Q8_K_XL.gguf_file` → `.gguf` (operator's call: consistency
+with every other file in the catalogue), the profile path follows it, and the load was re-verified
+through the gateway: 613 ids / 24 inkling ids, `n_ctx_slot = 65536` for the `-moderate` alias, request
+200, teardown `CLEAN`.
+
+Measured **with the desktop live** — 31 processes holding `/dev/dri/renderD128` (gnome-shell,
+mutter-x11-frames, Xwayland, firefox, nautilus, code), which is the condition §4 demands:
+
+| what | number |
+| --- | --- |
+| `MemAvailable` consumed, `-large` (ctx 131072) | **26.70 GiB** (116.09 → 89.39) |
+| `MemAvailable` consumed, `-moderate` (ctx 65536) | **30.10 GiB** (116.01 → 85.91) — repeat run 30.07 |
+| gateway pp / tg, 11 573-token prompt | 257.68 / 14.11 t/s (first request 48.97 s wall) |
+| gateway tg with 11 057 tokens cached | 14.81 t/s, pp 204.43 on the 525 new tokens |
+| gateway pp / tg, 2 022-token prompt at ctx 65536 | 287.38 / 14.89 t/s |
+
+The spread (26.7–30.1 GiB) is why the declaration is 29 and not 28: the guard is a refusal threshold, and
+the higher reading is the honest one.
+
+**The backend question is now measured, not inherited.** Same model (21.29 GiB, 26.07 B), same build
+(12679 — `build-rocm-af5c58347f` built for the comparison), same flags (`-ngl 99 -fa on -b 2048 -ub 512
+-ctk q8_0 -ctv q8_0 -t 16 -r 1 --no-warmup -p 512,2048,8192 -n 128 -d 24576`), serial runs, live desktop:
+
+| backend | load mode | pp512 | pp2048 | pp8192 | tg128 |
+| --- | --- | --- | --- | --- | --- |
+| Vulkan | `mlock` | 199.96 | 200.26 | 191.12 | **15.38** |
+| ROCm | `mlock` | 133.12 | 130.16 | 122.19 | 12.16 |
+| ROCm | `none` (pinned) | 133.84 | 129.93 | 121.76 | 11.69 |
+
+Vulkan wins 1.55× prefill and 1.27× decode, so **D52 holds for this model** and the profile stays
+Vulkan. Two things this disproves about the inherited policy: ROCm's historical fast path (`-lm none`,
+which beat Vulkan on the 104 GiB MoE) is not faster here, and ROCm did **not** hang at context init for a
+21 GiB model — the D64 hang belonged to `mmap` + GPU experts at 104 GiB, not to the backend.
+
+Capability lines worth keeping (they bound what the quants can do): Vulkan
+`fp16: dot2 | bf16: 0 | fp4: 0 | warp size: 64 | matrix cores: KHR_coopmat`, ROCm
+`gfx1151 (0x1151), VMM: no, Wave Size: 32`. With `fp4: 0` the 40 NVFP4 tensors cannot be MMA'd on either
+backend — which sharpens the open "which kernel runs" question above and makes the
+`Q4_K_XL`-vs-`Q8_K_XL` comparison the next measurement worth doing.
+
+Depth is part of every number here: Vulkan pp512 at `-d 8192` is 257.57 and tg32 is 16.21, against
+199.96 / 15.38 at `-d 24576`. The harnesses are now tracked — `tools/probes/gateway-load-probe.sh`,
+`tools/probes/bench-build.sh`, `tools/probes/mkpayload.py` — and the procedure is
+[`docs/model-onboarding.md`](model-onboarding.md).
+
+**Still open, and queued by the operator (2026-11-24):** the catalogue-wide build-adoption pass —
+bench each of the other 49 profiles' captured argv on `b94959a64d` (12557) versus `af5c58347f` (12679),
+pp/tg at a realistic depth plus the `MemAvailable` delta, and only then repoint
+`backend.config.executable`. Until that runs, 45 profiles stay on the Vulkan 12557 tree and 4 on the
+ROCm 12557 tree. The NVFP4 kernel question, the pinned-memory warning, KV save/restore of an
+`inkling2_loop` context, the effort aliases as behaviour and dspark drafting stay open as above.
 
 **Trap:** the root `Inkling-2-Mini-UD-Q8_K_XL.gguf` is *not* a mainline file. Pointing a profile at it
 fails on missing `blk.N.loop_msg_query` tensors — it is not a silent-garbage case, but it is also not

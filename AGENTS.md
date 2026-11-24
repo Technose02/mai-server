@@ -10,8 +10,9 @@ Authoritative documents, in reading order:
 | --- | --- |
 | `agentic-state/PROGRESS.md` | task list, exact current step, resume recipe |
 | `docs/kv-cache-slots.md` | KV-cache slot design (§4 routing, §5 slots, §10-13 flags/policy, §17 phases) |
-| `docs/PLAN.md` | decision log D1-D35 (34 entries, no D34) + the OPEN lines, §3.1 API compatibility contract, measured results (§3's `/slot/…` paragraph is the pre-slot design — superseded by D23 and the status block's DROPPED line) |
+| `docs/PLAN.md` | decision log D1-D82 (no D34) + the OPEN lines, §3.1 API compatibility contract, measured results (§3's `/slot/…` paragraph is the pre-slot design — superseded by D23 and the status block's DROPPED line) |
 | `docs/llamacpp-runtime-audit.md` | why the runtime looks the way it does (evidence) |
+| `docs/model-onboarding.md` | **adding a model**: GGUF header vs engine compatibility, versioned builds, how `memory-gib` is measured, how builds/backends/quantizations are compared (harnesses in `tools/probes/`) |
 | `docs/unreviewed-areas.md` | what is **not** verified |
 | `README.md` | operator-facing surface, flags, behaviour |
 
@@ -101,8 +102,9 @@ sweep has confirmed it. The reason is measured, not theoretical: on 2026-11-11 a
 12 GB backend were left running while the slot kept working, and the operator's own driving model
 starved to ~0.8 t/s. `free -g` says how much room there is; it says nothing about who is *using* it
 while you type. A fire drill of the teardown (gateway up, no request sent, group-killed) runs before
-any weights move. Working harness: `tmp/p5-0-job.sh` (untracked) — 133 s end to end, `timeout` never
-fired.
+any weights move. Working harnesses: `tools/probes/p5-0-job.sh` (the 133 s P5.0 job, `timeout` never
+fired) and `tools/probes/gateway-load-probe.sh` (the generic one: any profile through the gateway on
+spare ports, printing the `MemAvailable` delta, the load lines and `CLEAN`) — both tracked.
 
 ## 2. Step discipline
 

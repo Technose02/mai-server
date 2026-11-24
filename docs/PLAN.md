@@ -20,6 +20,11 @@ measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow; shap
 * a **refusal is one attempt with its reason in the `503` body** (D68);
 * the catalogue **folds to aliases**: 50 files = 50 process groups / 110 names (D73/D74; renamed 2026-11-17,
   `inkling-2-mini` added 2026-11-24 by D81);
+* **one profile runs on a newer engine than the rest**: `inkling-2-mini` pins build **12679**, the other 49
+  stay on **12557**, and its Vulkan-over-ROCm choice is measured rather than inherited (**D82**). The
+  catalogue-wide build-adoption pass is **queued, not run**; the procedure for all of this —
+  engine compatibility, `memory-gib`, bench method, backend comparison — is
+  [`docs/model-onboarding.md`](model-onboarding.md);
 * **aliases of one group share the process** (D75); `slots.count` stays **S=1** (D71); a stream-key
   registry, if ever built, is keyed by **profile** (D72).
 
@@ -1136,9 +1141,45 @@ windows, and the context flag costs memory and headroom, not speed.
 Sampling is unsloth's own (`temperature 1.0, top-p 1.0, top-k 0, min-p 0.0`), `vocab-type: 2` (a gpt2
 BPE tokenizer with `tokenizer.ggml.pre = inkling2`), vision is on (`mmproj-F16.gguf`,
 `projector_type inkling2v`) and the `reasoning-effort` aliases feed the template's own `effort_map`
-(none 0.0 / low 0.2 / medium 0.7; unset is 0.9). The model path keeps the **`.gguf_file`** extension: only
-Hugging Face's file listing cares about it, and the odd suffix records that this file is the
-mainline-layout variant rather than the root one.
+(none 0.0 / low 0.2 / medium 0.7; unset is 0.9).
+
+**D82 (2026-11-24) — the onboarding procedure becomes a document, the backend choice becomes a
+measurement, and a build-adoption pass is queued.** Three things came out of D81 being checked after it
+shipped.
+
+*The file was renamed* `Inkling-2-Mini-UD-Q8_K_XL.gguf_file` → `.gguf` (operator: "rename, more
+consistent"). The odd suffix was unsloth's listing convention — "so that tools listing this repo do not
+mix the two layouts", their README tells you to rename after download — and the loader never reads
+extensions, so keeping it bought nothing and cost a path that looks wrong. What identifies the file is
+`general.architecture: inkling2_loop` plus its 744 tensors, and that is what a profile must be pointed
+at; the load was re-verified after the rename (613 ids, `n_ctx_slot = 65536`, 200, `CLEAN`).
+
+*The backend choice is measured, not inherited.* `build_rocm_versioned.sh --no-fetch af5c58347f` produced
+`build-rocm-af5c58347f` (build 12679) so the same model could be benched on both stacks with identical
+flags and one variable per run, on the **live desktop** (31 processes on `/dev/dri/renderD128`), at
+`-d 24576`: Vulkan `mlock` 199.96 / 200.26 / 191.12 pp and **15.38** tg; ROCm `mlock` 133.12 / 130.16 /
+122.19 and 12.16; ROCm `-lm none` 133.84 / 129.93 / 121.76 and 11.69. **Vulkan wins 1.55× prefill and
+1.27× decode, so D52 holds for this model.** Two inherited claims shrink: ROCm's historical fast path
+(`-lm none`, which beat Vulkan on the 104 GiB MoE) is not faster here, and ROCm does not hang at context
+init for a 21 GiB model — D64's hang belonged to `mmap` + GPU experts at 104 GiB, not to the backend.
+The device capability lines bound the quants: Vulkan `fp16: dot2 | bf16: 0 | fp4: 0`, ROCm
+`gfx1151, VMM: no, Wave Size: 32` — no FP4 and no bf16 cooperative matmul anywhere, so the 40 NVFP4 and
+330 BF16 tensors are dequantized on both paths.
+
+*Memory was re-measured where it matters*: live-desktop `MemAvailable` consumption is **26.70 GiB** at the
+`-large` alias (ctx 131072) and **30.10 GiB** at `-moderate` (ctx 65536), against 28.54 GiB on a quiet
+box. The declaration stays **29** and is read as the upper side of that spread, because the guard is a
+refusal threshold. Gateway-side speed with a warm prefix: pp 257.68 / tg 14.11 on an 11 573-token prompt,
+then tg 14.81 with 11 057 tokens cached; pp 287.38 / tg 14.89 on a 2 022-token prompt at ctx 65536.
+Depth belongs in the number: the same Vulkan run at `-d 8192` is 257.57 pp / 16.21 tg.
+
+The procedure, the harnesses (`tools/probes/gateway-load-probe.sh`, `tools/probes/bench-build.sh`,
+`tools/probes/mkpayload.py`) and the learnings are written up in
+[`docs/model-onboarding.md`](model-onboarding.md). **Queued, not run (operator 2026-11-24):** the
+catalogue-wide build-adoption pass — each of the other 49 profiles' captured argv benched on
+`b94959a64d` (12557) against `af5c58347f` (12679), pp/tg at a realistic depth plus the `MemAvailable`
+delta, and only then `backend.config.executable` repointed in bulk. dspark drafting for inkling is
+dropped as not relevant (same message).
 
 ## 3. Target architecture (one paragraph)
 
