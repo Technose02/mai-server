@@ -1,0 +1,71 @@
+{
+  "profile": "inkling-2-mini-ud-q8-k-xl-cq8",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/Inkling-2-Mini-GGUF/Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf_file",
+    "mmproj-path": "/model_data/huggingface/unsloth/Inkling-2-Mini-GGUF/mmproj-F16.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-af5c58347f/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "load-mode": "mlock",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "memory-gib": 29
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 0,
+    "top-p": 1.0,
+    "min-p": 0.0,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0
+  },
+  "capabilities": [
+    "completion",
+    "multimodal"
+  ],
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "inkling-2-mini-none-ud-q8-k-xl-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 0,
+        "top-p": 1.0,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "none"
+      }
+    },
+    {
+      "name": "inkling-2-mini-low-ud-q8-k-xl-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 0,
+        "top-p": 1.0,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "low"
+      }
+    },
+    {
+      "name": "inkling-2-mini-medium-ud-q8-k-xl-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 0,
+        "top-p": 1.0,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "medium"
+      }
+    }
+  ]
+}

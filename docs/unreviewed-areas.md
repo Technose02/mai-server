@@ -1799,3 +1799,60 @@ the first version of the launcher patch would have started the gateway *without*
 `--memfree-reserve-gib 6` and the profile flag, with the remaining words run as a second command
 (reproduced with a three-line bash script before fixing). `bash -n` does **not** catch it; looking at the
 spawned argv or the `profiles=N … routed:` log line does.
+
+## 42. Inkling 2 Mini on build 12679 (2026-11-24, D81)
+
+`staticmodelconfig/static_config_files/inkling-2-mini-ud-q8-k-xl-cq8.json` is the first profile whose
+binary is not `b94959a64`: it pins `/data0/inference/llama.cpp/build-vulkan-af5c58347f/bin/llama-server`
+(build 12679), because the `inkling2_loop` layout needs upstream #32694 + #32704.
+
+**Verified** (bounded jobs on the spare ports `--port 18443 --llamacpp-llm-port 11999
+--llamacpp-embeddings-port 11988`, each with a group-kill trap and a 5-minute `timeout`, each printing
+`CLEAN`; no production backend was live):
+
+* the file is the mainline layout: GGUF v3, 744 tensors, `general.architecture inkling2_loop`,
+  `inkling2_loop.block_count 24` with `loop.start 6 / end 18 / count 3 / gate_rank 64 / varying 0`, and
+  every `blk.6..17.loop_msg_query|loop_{q,k,v}_ctrl_{down,gain,forget}|loop_ffn_ctrl_*` present at the
+  shape mainline asks for (checked against `src/models/inkling2-loop.cpp`'s `create_tensor` calls);
+* it loads fully offloaded: `offloaded 49/49 layers to GPU`, `type nvfp4: 40 tensors`,
+  `Vulkan0 model buffer size = 20913.27 MiB` under `--load-mode mlock`, device
+  `Vulkan0 : AMD Radeon 8060S Graphics (RADV STRIX_HALO)`;
+* through the gateway: `/model inkling-2-mini-ud-q8-k-xl-cq8-large` → served in 4 s, `MemAvailable`
+  116.42 → 87.88 (**28.54 GiB consumed**, hence `memory-gib: 29`), a text completion 200 with pp 52.7 /
+  tg 17.03 t/s, and a 640×640 PNG described correctly (pp 208.1 t/s on 281 prompt tokens) — vision works
+  with the root `mmproj-F16.gguf` (`projector_type inkling2v`);
+* KV geometry as predicted by `llama_kv_cache_iswa`: `non-SWA 262144 cells = 4352.00 MiB` and
+  `SWA 1536 cells = 127.50 MiB`, the SWA cache identical at 131072 and 262144;
+* pp/tg at equal prompt length are the same on both windows (§D81), and `/v1/models` lists 613 ids
+  (24 of them inkling) with `n_vocab 200058, n_ctx_train 1048576, n_embd 2304`.
+
+**Not verified:**
+
+* **which NVFP4 kernel runs.** `ggml-vulkan.cpp` uses the OCP microscaling path only when
+  `device->ocp_fp4` (extension + `shaderFloat4`) holds, else it dequantizes through a
+  `ue4m3_fp32_lut[256]` in push constants — RDNA 3.5 almost certainly takes the LUT path, and whether a
+  `Q4_K_XL` file would decode faster was never measured. The 15 t/s observed sits in the KB's
+  6.3 GiB/token band, which says the traffic is being read at a sane rate, not which kernel did it.
+* **two `W ggml_vulkan: Failed to allocate pinned memory` lines on every load** — in both load modes, at
+  both contexts, gateway-spawned and hand-spawned. The load succeeds and the weights still land in
+  `Vulkan0`; the cause and the consequence are unidentified, and it is the first thing to look at if
+  this profile ever behaves oddly under memory pressure.
+* **save/restore of an `inkling2_loop` context.** No blob was ever written: the policy's
+  `min-tokens=2048` was never reached (the probe sessions ended at 376 tokens). Upstream does not save
+  the loop control tensors ("the loop tensors are not saved and the cache slots are expanded at load"),
+  so a restore rebuilds them from the file — plausible, unproven. Also unproven is a blob written by
+  12679 and read by 12557, or the reverse.
+* **the `reasoning-effort` aliases as behaviour.** Only their values are checked (the template's
+  `effort_map` accepts none/minimal/low/medium/high/xhigh/max). With `max_tokens 64` the whole answer
+  arrived in `reasoning_content` and `content` was empty — a client that reads only `content` sees
+  nothing at the default effort, which is a caller-side trap, not a gateway bug.
+* **dspark drafting.** `--spec-type draft-dspark` exists in build 12679 and unsloth ships
+  `dspark-Inkling-2-Mini-Q8_0.gguf`, but nothing in this catalogue wires it for this model and no draft
+  for inkling has been merged upstream (`origin/pwilkin/inkling2-dspark` is an open branch).
+* **`memory-gib: 29` is a quiet-box number.** No desktop GPU work was running while it was measured, and
+  §4's rule is that a quiet-box number is not a desktop number. The `mmap` arm consumed 27.56 GiB and
+  put 883.41 MiB in `CPU_Mapped` — under D60's 60 GiB line, but `mlock` is what ships.
+
+**Trap:** the root `Inkling-2-Mini-UD-Q8_K_XL.gguf` is *not* a mainline file. Pointing a profile at it
+fails on missing `blk.N.loop_msg_query` tensors — it is not a silent-garbage case, but it is also not
+fixable by renaming anything: the layout differs.

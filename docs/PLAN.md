@@ -18,7 +18,8 @@ measured; P3.4 deep-reviewed in §37), **P6.1/P6.2 landed** (the SD borrow; shap
 * lazy + evicted embeddings (D65); the **whole catalogue's** page cache dropped before a cold-box start,
   never a file a process maps (D58/D69);
 * a **refusal is one attempt with its reason in the `503` body** (D68);
-* the catalogue **folds to aliases**: 49 files = 49 process groups / 106 names (D73/D74; renamed 2026-11-17);
+* the catalogue **folds to aliases**: 50 files = 50 process groups / 110 names (D73/D74; renamed 2026-11-17,
+  `inkling-2-mini` added 2026-11-24 by D81);
 * **aliases of one group share the process** (D75); `slots.count` stays **S=1** (D71); a stream-key
   registry, if ever built, is keyed by **profile** (D72).
 
@@ -1107,6 +1108,37 @@ fallback chain is unchanged (`/model` command → tracked alias → `DEFAULT_LLM
 switches that existed only for the chat UI — `skip_chatui_model_ensure` and `serve_chatui_pwa_service_worker`
 — left the shared `ApplicationConfig` trait for a `ChatUiOptions` value passed into
 `application::chat_router(...)`, so nothing chat-specific is visible to the services any more.
+
+**D81 (2026-11-24) — the catalogue gains Inkling 2 Mini, and it is the first profile that needs a newer
+engine than the rest.** Unsloth ships the same weights twice: the root `*.gguf` files are their **own**
+layout (`general.architecture: inkling2`, `loop.core_start/core_end`, `block_count 48` with only 24
+physical blocks and no `blk.N.loop_msg_query`), which mainline llama.cpp cannot load; the
+`Mainline_Support/*.gguf_file` files hold the same bytes in the **`inkling2_loop`** layout mainline reads
+(`block_count 24`, `loop.start/end/count/gate_rank/varying`, 744 tensors including
+`blk.6..17.loop_msg_query` `{2304,4}` and the q/k/v/ffn `ctrl_down|gain|forget` pairs). That layout needs
+upstream #32694 *and* #32704 — without the latter the second and third pass through the looped layers
+lose the per-expert NVFP4 scales, and unsloth measures perplexity 130 instead of 7.65. The engine is
+therefore **`af5c58347f` = build 12679** (`build_vulkan_versioned.sh --no-fetch af5c58347f` →
+`build-vulkan-af5c58347f`, recorded in `builds.csv`), adopted by **this profile only**: 122 commits of
+Vulkan/OpenCL movement across the other 49 profiles is its own measured pass, not a side effect of
+adding one model.
+
+Its numbers are measured, not derived (§42): `memory-gib: 29` is the `MemAvailable` a full start consumes
+(116.42 → 87.88 = 28.54 GiB, D67), weights sit in `Vulkan0 model buffer size = 20913.27 MiB` under
+`--load-mode mlock` with 49/49 layers offloaded, and the KV is `non-SWA 262144 cells = 4352 MiB` plus
+`SWA 1536 cells = 127.50 MiB`. **The SWA cache is 1536 cells at any context** — 40 of the 48 cache slots
+are windowed at 1024, so only the 8 full-attention slots pay for context, 2.1 GiB between 131072 and
+262144 — and pp/tg measured identical at equal prompt length on both windows (262144: 274.29/218.78/
+167.86 pp and 15.23/14.50/13.48 tg at ~12k/24k/49k positions; 131072: 274.13/219.41/169.78 and
+15.40/14.92/13.60). So one profile at ctx 262144 with the `-large`/`-moderate` aliases covers both
+windows, and the context flag costs memory and headroom, not speed.
+
+Sampling is unsloth's own (`temperature 1.0, top-p 1.0, top-k 0, min-p 0.0`), `vocab-type: 2` (a gpt2
+BPE tokenizer with `tokenizer.ggml.pre = inkling2`), vision is on (`mmproj-F16.gguf`,
+`projector_type inkling2v`) and the `reasoning-effort` aliases feed the template's own `effort_map`
+(none 0.0 / low 0.2 / medium 0.7; unset is 0.9). The model path keeps the **`.gguf_file`** extension: only
+Hugging Face's file listing cares about it, and the odd suffix records that this file is the
+mainline-layout variant rather than the root one.
 
 ## 3. Target architecture (one paragraph)
 

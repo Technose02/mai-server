@@ -233,9 +233,13 @@ PLAIN=1 ./run.sh
 Since A1/A2 the binary is a **per-profile** property (`backend.config.executable`) and the gateway
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
-longer exist (passing one only warns). The catalogue is stamped **45 Vulkan / 4 ROCm** — the four
+longer exist (passing one only warns). The catalogue is stamped **46 Vulkan / 4 ROCm** — the four
 `qwen3.8-flash-next-ud-q4-k-xl-*` profiles are the ROCm ones, and `-rco` in a name is history, not a
-backend.
+backend. The stamp is per **binary**, and the binaries differ in build too: 49 profiles pin
+`build-{vulkan,rocm}-b94959a64d` (build 12557), while `inkling-2-mini-ud-q8-k-xl-cq8` pins
+`build-vulkan-af5c58347f` (build 12679) because its `inkling2_loop` layout needs newer llama.cpp — so a
+tree a profile names is load-bearing, and deleting one makes that profile fail **when it is asked to
+load** (the spawn errors); nothing checks the executable at startup.
 
 What stays deployment-wide is **environment**, and both scripts set it: `GGML_VK_VISIBLE_DEVICES=0`
 and `RADV_PERFTEST=nogttspill` are read by the Vulkan builds and ignored by the ROCm ones (that build

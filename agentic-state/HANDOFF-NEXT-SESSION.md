@@ -9,8 +9,8 @@ is measured on this box unless it says "planned".
 | branch / tip | **`vibed`** (pinned 2026-11-20 from `chat-model-tracking`; pushed to `origin/vibed`), tip the commit that carries this file |
 | gates | `cargo test --release --workspace -- --test-threads=1` → **89 + 16 + 43 + 83 (+1 ignored) + 13**; `cargo fmt --all --check` **empty** (pinned toolchain 1.98.0) |
 | workspace | **no untracked files** (cleaned 2026-11-20) |
-| catalogue | **49 profiles = 49 process groups**, **106 model ids** (49 names + 57 aliases), **589 `/v1/models` entries**; every file has `"backend": {"kind": "llama-cpp", "config": {"executable": …}}`; **45 Vulkan, 4 ROCm** |
-| engine | llama.cpp **`b94959a64` (build 12557, 1.0.0-dev)** via `build-{vulkan,rocm}-b94959a64d/`; the previous `dd6b945be` (build 12315) trees and the two original `build-*` dirs are still on disk as rollback |
+| catalogue | **50 profiles = 50 process groups**, **110 model ids** (50 names + 60 aliases), **613 `/v1/models` entries**; every file has `"backend": {"kind": "llama-cpp", "config": {"executable": …}}`; **46 Vulkan, 4 ROCm** |
+| engine | 49 profiles on llama.cpp **`b94959a64` (build 12557, 1.0.0-dev)** via `build-{vulkan,rocm}-b94959a64d/`; `inkling-2-mini-ud-q8-k-xl-cq8` (added 2026-11-24, D81) pins **`af5c58347f` (build 12679)** in `build-vulkan-af5c58347f/` because its `inkling2_loop` layout needs upstream #32694+#32704. The previous `dd6b945be` (build 12315) trees and the two original `build-*` dirs are still on disk as rollback |
 | box | nothing of the session left running |
 | tools | this repo: `tools/llama-build/` (build trees), `tools/probes/` (measurement harnesses). Examination repo: `audit_profile_configs.py`, `apply_profile_configs.py`, `adopt_build.py`, `bench_profiles.py`, `fold_alias_configs.py` |
 
@@ -34,7 +34,8 @@ Read in this order: §1 state → §2 vocabulary → §3 rules as implemented �
   `{"kind": "llama-cpp", "config": {executable, env}}`; the loader validates/canonicalizes the binary
   like `model-path` (exists, is a file, is executable) and *skips* a profile that fails; a missing
   `backend`/unknown `kind` is a load error. All 49 files stamped: **45 Vulkan, 4 ROCm** (the four
-  `qwen3.8-flash-next-ud-q4-k-xl-*` profiles — the operator's measured exception).
+  `qwen3.8-flash-next-ud-q4-k-xl-*` profiles — the operator's measured exception). Since D81 the
+  catalogue is 50 files, **46 Vulkan / 4 ROCm**.
 * **A2a — the profile's binary and env reach the process** (`93f321a`): `LlamaCppConfigArgs` carries
   `executable` + `env`, **both in `group_key()`**; the spawn uses the configuration's binary; env is
   merged deployment-first, profile-second.
@@ -49,6 +50,13 @@ Read in this order: §1 state → §2 vocabulary → §3 rules as implemented �
 * **Engine upgrade**: llama.cpp `b94959a64` adopted in all 49 profiles (`7e0b97f`). Measured before
   adopting, same argv/prompts, median of 2: Flash-Next 262k **ROCm 17.05/16.53 → 18.08/18.22**
   (+6 % decode) and **Vulkan 21.87/21.85 → 23.08/32.71** (+5.5 % / +49.7 %).
+* **D81 (2026-11-24): the catalogue gains `inkling-2-mini-ud-q8-k-xl-cq8`** — the first profile on a newer
+  engine (`build-vulkan-af5c58347f`, build 12679). Data-only commit: one JSON file plus README/PLAN/
+  unreviewed-areas §42. Measured, not derived: `memory-gib: 29` (the `MemAvailable` a start consumes,
+  28.54 GiB), served in 4 s through the gateway with vision answering correctly, pp/tg identical at
+  131072 and 262144 because 40 of the 48 cache slots are windowed at 1024. Its unverified list is §42 of
+  `docs/unreviewed-areas.md` (NVFP4 kernel path, the pinned-memory warning, KV save/restore, effort
+  aliases, dspark).
 * **Tooling**: `tools/llama-build/` (versioned `build-<backend>-<sha>` trees from a `git worktree`, an
   `ldd` self-containment guard, `builds.csv`), `tools/probes/` (the five measurement harnesses the docs
   cite, incl. the P5.0 driver).
