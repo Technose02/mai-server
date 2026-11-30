@@ -1,0 +1,7 @@
+# Measured state worth carrying between sessions is tracked; everything a run produces is not.
+*
+!.gitignore
+!targets.tsv
+!forks.tsv
+!bench-log.csv
+!build-archive.tsv

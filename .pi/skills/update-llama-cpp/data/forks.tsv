@@ -1,0 +1,2 @@
+# profile	repo	branch	ref	commit	why	mainline-marker(file:grep)
+kolibri-1.1-q8	https://github.com/hirschsn/llama.cpp	sh/kolibri-1.1	refs/forks/hirschsn/kolibri-1.1	5f4d222898ddb12cf581edf1b7e841d80e0b2e17	PR #32891 model : add Kolibri-1.1 support (open, mergeable_state=dirty)	src/models/kolibri1.cpp:n_layer_dense_lead
