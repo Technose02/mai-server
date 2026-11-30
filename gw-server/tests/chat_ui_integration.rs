@@ -1689,7 +1689,7 @@ async fn llama_cpp_only_payload_fields_survive_the_pipeline() {
 async fn the_ui_service_worker_is_neutralised_instead_of_forwarded() {
     let app = TestApp::new(Some(TEST_KEY), true);
 
-    for uri in ["/chat/sw.js", "/sw.js"] {
+    for uri in ["/chat/sw.js", "/sw.js", "/chat/service-worker.js"] {
         let mut response = app.get(uri).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         assert_eq!(

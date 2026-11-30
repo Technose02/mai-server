@@ -86,8 +86,10 @@ pub fn create_router(
         .route("/chat", get(redirect_chat))
         .route("/chat/", get(chat_ui_document_handler))
         // the upstream ui registers its service worker relatively, so it lands
-        // on /chat/sw.js. see chat_ui_service_worker for why we do not forward it
+        // on /chat/sw.js (older bundles) or /chat/service-worker.js (the current
+        // naming). see chat_ui_service_worker for why we do not forward either
         .route("/chat/sw.js", get(chat_ui_service_worker))
+        .route("/chat/service-worker.js", get(chat_ui_service_worker))
         .route("/chat/{*path}", any(chat_ui_dispatch))
         .with_state(chat_ui_state.clone());
 
@@ -227,13 +229,21 @@ async fn chat_ui_document_for(
 }
 
 /// The llama.cpp ui installs its own workbox service worker with
-/// `register("./sw.js", {scope: "./"})`, i.e. at `/chat/sw.js` with scope
-/// `/chat/` when re-presented by the gateway. That worker precaches the *document*
-/// (`./`) plus the hashed bundle, and keeps serving them from cache. After a
-/// llama.cpp rebuild the page would keep running the previous build (which then
-/// talks to a newer backend) until the browser cache is cleared by hand.
+/// `register("./sw.js", {scope: "./"})` — or, in newer bundles, `./service-worker.js` —
+/// i.e. at `/chat/sw.js` / `/chat/service-worker.js` with scope `/chat/` when
+/// re-presented by the gateway. That worker precaches the *document* (`./`) plus the
+/// hashed bundle, and keeps serving them from cache. After a llama.cpp rebuild the page
+/// would keep running the previous build (which then talks to a newer backend) until the
+/// browser cache is cleared by hand.
 ///
-/// The gateway therefore answers the sw.js url itself with an inert worker: it has
+/// The stale worker is not merely cosmetic: the current bundle never re-registers, it
+/// only polls `registration.update()`, which re-fetches the *existing* registration's
+/// script url. And a document served from the precache never reaches the gateway, so
+/// the chat-model ensure on the document route never runs — measured 2026-11-30: no
+/// backend was ever started, every proxied `/props` answered `503`, and the ui looped
+/// on "loading model" forever. Neutralising only `sw.js` was therefore half the fix.
+///
+/// The gateway therefore answers both worker urls itself with an inert worker: it has
 /// no fetch handler and no precache, so it cannot serve anything stale, but it
 /// stays registered. It deletes every cache left behind by the old worker and
 /// reloads the controlled windows once (only when it actually cleaned something,

@@ -216,11 +216,14 @@ request today, all of them matter once KV persistence is switched on.
 
 **a. `/{profile}/chat/sw.js` is forwarded, not neutralised.** The stateless `/chat/sw.js` is answered
 by the gateway's inert kill-switch worker (see `chat_ui_service_worker` in `openairouter`), so a
-rebuilt llama.cpp UI cannot keep running a precached bundle. Under a profile prefix the request
+rebuilt llama.cpp UI cannot keep running a precached bundle. The upstream worker filename is
+`service-worker.js` in current bundles — that url is neutralised under `/chat` as well since
+2026-11-30 (see §44, which was the “loading model” loop). Under a profile prefix the request
 lands in the transparent forward of `/{profile}/chat/{*path}` and reaches the *real* upstream
 worker, which precaches the document at `/{profile}/chat/`. Risk: stale UI after a backend rebuild
 on the profile surface only. Fix (one route + one call, when it is wanted):
-`.route("/{profile}/chat/sw.js", get(profile_chat_service_worker))`.
+`.route("/{profile}/chat/sw.js", get(profile_chat_service_worker))` — and the same for
+`/{profile}/chat/service-worker.js`.
 
 **b. Resumable streams are keyed by conversation id only — and there is no gateway-side
 registry.** The design (`docs/kv-cache-slots.md` §4) assumed a gateway stream registry whose key
@@ -1935,3 +1938,39 @@ fixable by renaming anything: the layout differs.
   has no handler). Awaiting PR #32891 (open). No config ships; the gap is documented above.
 * **Qwen3.8-Flash-Next at 262144 ctx uses the whole pool on a quiet box** (~10 GiB free after load);
   on a live desktop this is the cold-box envelope — do not declare it the default chat model.
+
+## 44. The chat UI "loading model" loop of 2026-11-30 — stale service worker, fix half-verified
+
+`./run.sh`, browser on `/chat`: the UI looped on "loading model" forever and the log filled with
+`llama-server GET /props?autoload=false failed: client error (Connect)` + `503` every second.
+Diagnosed from `logs/gateway-20261130T061112Z.log`: **no `GET /chat/` document request reached the
+gateway at all** — the browser's *previous* visit (log `20261126T055647Z`, backend up) had fetched
+the real workbox worker from `/chat/service-worker.js` (18×200 that day) and precached the document.
+This run served the page from that cache, so the chat-model ensure on the document route
+(`chat_ui_document_for`) never ran, no backend was ever started, and every proxied `/props` answered
+`503`. The kill-switch worker existed only at `/chat/sw.js` — the upstream bundle renamed the
+registration to `service-worker.js`, and the current bundle never re-registers, it only polls
+`getRegistration(...).update()`, which re-fetches the *existing* registration's script url. Verified
+in the installed UI: `tools/server/public/bundle.js` contains `getRegistration(Ri||"/") ... t.update()`
+and no `register()`.
+
+Fix (shipped same day): `/chat/service-worker.js` is answered by the same inert kill-switch worker
+(`chat_router.rs`, test extended to the new uri). Verified on a spare-port gateway
+(18443/11999/11988, bounded job, CLEAN): the url answers 200 kill-switch JS with **no backend
+running**; `GET /chat/ --compressed` then triggers ensure → inkling-2-mini loads ("model loaded",
+~4 s) → document 200 (13556 B); `/chat/props` with the bearer answers 200
+(`model_alias: inkling-2-mini-ud-q8-k-xl-cq8-131072`, `total_slots: 1`).
+
+**What was NOT verified:**
+
+* **the browser side of the recovery.** The self-heal chain — `update()` fetches the kill switch →
+  worker replaced → `caches.delete` → `client.navigate` → document reaches the gateway — is the
+  existing design, exercised here only server-side. The operator's tab should recover on the next
+  load with the new binary; a hard reload (or DevTools → unregister) is the manual equivalent.
+* **`/chat/props` key shape on b12679**: it answers `model_alias`, not `model`/`model_loaded`
+  (b12855's props keys differ again). Unauthenticated reads answer `401 Invalid API Key` from the
+  *backend* — the gateway's "reads stay public" only covers its own bearer, so a UI without the
+  key sees 401/JSON errors, not 200s; not part of this failure but worth knowing when debugging.
+* **the root `/service-worker.js` url is unrouted** (deliberately): this box's browser has no
+  root-scoped registration (zero root fetches in every log), so serving the kill switch there
+  would only hide a future 404. Profile-prefixed chats still forward the real worker — §16a.
