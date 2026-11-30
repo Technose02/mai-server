@@ -220,6 +220,35 @@ edit. Method, per profile:
 `agentic-state/HANDOFF-NEXT-SESSION.md`; the inkling profile ships on 12679 while the other 49 stay on
 `b94959a64d` (45 Vulkan + 4 ROCm) until it says otherwise.
 
+## 6b. A profile mainline cannot load yet: the fork pin, and the build lifecycle
+
+When the model's architecture exists upstream only inside an **open PR**, the profile is pinned to a
+build of that PR's head. This is the one legitimate exception to "a profile pins a tree the update
+cycle produced" (kolibri 1.1, PR #32891, `build-vulkan-5f4d222898` / `b12572-5f4d22289`):
+
+1. **Fetch without moving anything.** `git -C /data0/inference/llama.cpp fetch --no-tags <fork-repo>
+   '<branch>:refs/forks/<user>/<branch>'`. This creates a ref, no branch, and leaves `HEAD`/`master`
+   where the operator left them — the versioned build script then builds `build-<backend>-<sha10>` from
+   the ref like any other commit. Never merge, never `git pull`, never repoint another profile at it.
+2. **Record the trigger for migrating away.** `data/forks.tsv` in the skill holds profile · repo ·
+   branch · ref · commit · why · marker (`file:string`, e.g. `src/models/kolibri1.cpp:n_layer_dense_lead`).
+   The marker is what makes the migration detectable when the merge arrives rewritten rather than
+   fast-forwarded.
+3. **Check it first, every cycle.** `fork-check.sh` (skill) tests `merge-base --is-ancestor <commit>
+   origin/master` or greps the marker in `origin/master`'s copy of the file. `MAINLINE-READY` (exit 3)
+   blocks the cycle: build mainline, load gate, A/B, `adopt`, delete the row, archive the fork trees.
+4. **Say it as FORK-PINNED in the report**, with the migration condition — never as an upgrade.
+
+**Build trees are book-kept and moved, never deleted.** `builds-audit.sh` classifies every
+`/data0/inference/llama.cpp/build-{vulkan,rocm}-*` as IN-USE (a catalogue executable points into it, a
+`forks.tsv` commit names it, or a backend runs from it) or `YOUNG` / `ARCHIVE-CANDIDATE`, and
+`--archive [--min-age-days N]` moves the dead ones to `/data0/inference/llama.cpp-archive/` — a sibling
+directory no catalogue path can reach — appending `data/build-archive.tsv`. The maintainer removes them
+later; the tool never does. Keep the tree a profile was just moved off for one cycle as a rollback
+target. Archiving is KV-safe: the startup sweep only drops blobs whose `llama_build` matches no
+*pinned* build, and an archived tree is by definition unpinned.
+
+
 ## 7. What a new profile file must say
 
 * **Only what differs.** The knobs that are constant across the shipped catalogue are serde defaults in
@@ -236,7 +265,6 @@ edit. Method, per profile:
 * Docs change in the same commit: a `docs/PLAN.md` decision entry, a `docs/unreviewed-areas.md` section
   naming what was **not** verified, README if the surface changed (`tools/probes/README.md` if a new
   harness shipped).
-
 ## 8. Learnings this session added, in one line each
 
 * Two layouts of one model in one repo: read the header before you trust the filename.

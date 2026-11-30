@@ -1933,9 +1933,9 @@ fixable by renaming anything: the layout differs.
   changed there. **Not** verified: both profiles on a live desktop (the probes ran on the quiet
   box); swift15's MTP drafting specifically is server-side and not benched here (llama-bench does
   not exercise it).
-* **Kolibri 1.1 remains unsupported** — the merged `kolibri1.cpp` cannot load the published
+* **Kolibri 1.1 remains unsupported by 12855** — the merged `kolibri1.cpp` cannot load the published
   Q8_0 (`blk.0.ffn_gate_inp.weight` not found; the dense prefix `blk.0/1.ffn_gate/ffn_up/ffn_down`
-  has no handler). Awaiting PR #32891 (open). No config ships; the gap is documented above.
+  has no handler). It ships instead on a build of PR #32891; see §45 (D85).
 * **Qwen3.8-Flash-Next at 262144 ctx uses the whole pool on a quiet box** (~10 GiB free after load);
   on a live desktop this is the cold-box envelope — do not declare it the default chat model.
 
@@ -1974,3 +1974,37 @@ running**; `GET /chat/ --compressed` then triggers ensure → inkling-2-mini loa
 * **the root `/service-worker.js` url is unrouted** (deliberately): this box's browser has no
   root-scoped registration (zero root fetches in every log), so serving the kill switch there
   would only hide a future 404. Profile-prefixed chats still forward the real worker — §16a.
+
+## 45. kolibri 1.1 on a build of PR #32891 (2026-11-30, D85) — what was NOT verified
+
+`staticmodelconfig/static_config_files/kolibri-1.1-q8.json` ships on `build-vulkan-5f4d222898`
+(`b12572-5f4d22289`), built from `refs/forks/hirschsn/kolibri-1.1` = `5f4d222898`, the head of an
+**open, `mergeable_state: dirty`** PR. Verified on a quiet box, spare ports, bounded jobs:
+
+* **Load and answer** — `Vulkan0 75911.77 MiB + Vulkan_Host 332.03 MiB`, 51/51 layers, 0 errors,
+  `MemAvailable 116.05 → 36.79` (≈79.3 GiB) at ctx 262144; one 64-token request through the gateway
+  (`http 200`, 9949 prompt tokens) and a coherent direct `/completion`. **Not** verified: a long
+  generation, a 262144-wide real prompt (the probe used ~10 k tokens), or the four-caller concurrency
+  the catalogue otherwise assumes.
+* **`memory-gib 80` is a quiet-box number** measured at ctx 262144 from a warm page cache; on a live
+  desktop with a 79 GiB resident set and only ~36 GiB left, the mlock pinning is the whole pool — this
+  is a cold-box-style profile, not a default chat model.
+* **Vulkan `llama-bench` instability on this shape** — 2 of 4 invocations that ran
+  `PP=512,2048,8192` **in one process** aborted with `vk::DeviceLostError` /
+  `vk::Queue::submit: ErrorDeviceLost`; every single-test run and the serving `llama-server` were
+  clean. Not explained; until it is, bench one PP per invocation and treat a lost device in a
+  multi-test run as a harness artefact, not a model defect. Prefill on this shape is also noisy
+  (984.15 vs 657.82 for the same command at depth 0) — repeat before believing a prefill delta.
+* **The ROCm fork tree is built but unused** (`build-rocm-5f4d222898`): measured 20 % slower decode
+  than Vulkan and no ROCm-specific advantage. It exists only so the comparison is reproducible.
+* **The PR can change.** `mergeable_state: dirty` means upstream has moved since the PR branched; if
+  the author force-pushes, `build-*-5f4d222898` keeps working but the migration marker in
+  `data/forks.tsv` must be updated by hand (`fork-check.sh` says so when the ref no longer matches).
+* **Builds archived so far** (moved, not deleted): `build-vulkan-dd6b945be2`, `build-rocm-dd6b945be2`,
+  `build-rocm-af5c58347f` → `/data0/inference/llama.cpp-archive/`. Not verified by a load: that no
+  *unwritten* consumer (a shell alias, a script outside this tree) names an archived path — the check
+  was `grep` over the catalogue only.
+* **The six remaining named targets have no row on build 12863** (`flint-q8-cq8`,
+  `inkling-2-mini-ud-q8-k-xl-cq8`, both 27B mtp shapes, `qwen3.8-27b-byteshaped-cq8`,
+  `qwen3.8-flash-next-ud-q4-k-xl-262k-cq8`): the skill reports them as missing baselines
+  (`self-check.sh`, 5 WARN); they stay on their pinned builds until measured.

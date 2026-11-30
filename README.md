@@ -233,13 +233,19 @@ PLAIN=1 ./run.sh
 Since A1/A2 the binary is a **per-profile** property (`backend.config.executable`) and the gateway
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
-longer exist (passing one only warns). The catalogue is stamped **46 Vulkan / 4 ROCm** — the four
+longer exist (passing one only warns). The catalogue is stamped **49 Vulkan / 3 ROCm** — the three
 `qwen3.8-flash-next-ud-q4-k-xl-*` profiles are the ROCm ones, and `-rco` in a name is history, not a
-backend. The stamp is per **binary**, and the binaries differ in build too: 49 profiles pin
-`build-{vulkan,rocm}-b94959a64d` (build 12557), while `inkling-2-mini-ud-q8-k-xl-cq8` pins
-`build-vulkan-af5c58347f` (build 12679) because its `inkling2_loop` layout needs newer llama.cpp — so a
-tree a profile names is load-bearing, and deleting one makes that profile fail **when it is asked to
-load** (the spawn errors); nothing checks the executable at startup.
+backend. The stamp is per **binary**, and the binaries differ in build too: 47 profiles pin
+`build-{vulkan,rocm}-b94959a64d` (build 12557), `inkling-2-mini-ud-q8-k-xl-cq8` pins
+`build-vulkan-af5c58347f` (12679) because its `inkling2_loop` layout needs newer llama.cpp,
+`kolibri-1-q8` and `ternary-bonsai-2.5-27b-q2-0-mtp` sit on `build-vulkan-808d1fed52` (12863) and
+`qwen3.8-flash-next-ud-q4-k-xl-262k-cq8` on `build-vulkan-9a278b02b8` (12855) — so a tree a profile
+names is load-bearing, and deleting one makes that profile fail **when it is asked to load** (the spawn
+errors); nothing checks the executable at startup. One profile is special: `kolibri-1.1-q8` pins
+`build-vulkan-5f4d222898`, a build of the **unmerged** upstream PR #32891, because mainline cannot load
+that architecture yet (D85) — it moves to a mainline build the moment the PR merges, and
+`docs/model-onboarding.md` §6b is the rule for that case. Unreferenced build trees are book-kept and
+moved to `/data0/inference/llama.cpp-archive/` (never deleted) rather than removed.
 
 **Adding a model is a procedure, not a copy-paste.** [`docs/model-onboarding.md`](docs/model-onboarding.md)
 is the order things get decided in: read the GGUF header before trusting the filename (a repo can ship

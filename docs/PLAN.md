@@ -1228,6 +1228,48 @@ it is a reasoning model: answers arrive in `reasoning_content` (D83), and `cache
 multimodal. The persisted tracked model (`~/.cache/mai-server/chat_model.json`) already carries the
 same alias, so the fallback chain (`/model` → tracked → `DEFAULT_LLM`, D44) agrees immediately.
 
+**D85 (2026-11-30, operator decision) — kolibri 1.1 ships, on a build of the unmerged PR #32891.** The
+D83 line said "building an unmerged PR is not done unattended"; the operator then asked for exactly
+that, so the rule is now narrower and written down: a PR build is allowed **for one named profile**,
+when it is recorded, and it must be migrated to mainline the day the support merges.
+
+*Mechanism, none of which disturbs the other 51 profiles.* The PR head
+(`hirschsn/llama.cpp` `sh/kolibri-1.1`, `5f4d222898ddb12cf581edf1b7e841d80e0b2e17`) is fetched into
+`refs/forks/hirschsn/kolibri-1.1` — a ref only, no branch, `HEAD`/`master` untouched — then built by the
+versioned script into `build-vulkan-5f4d222898` and `build-rocm-5f4d222898` (`b12572-5f4d22289`).
+Only `kolibri-1.1-q8` points at the Vulkan tree; nothing else in the catalogue changed.
+
+*Backend: Vulkan.* Measured with `tools/probes/bench-build.sh`, same flags
+(`-ngl 99 -lm mlock -fa on -b 2048 -ub 512 -ctk/ctv q8_0 -t 16`): depth 0 Vulkan 984.15 pp / **37.28** tg
+vs ROCm 900.29 / 29.96; depth 2048 Vulkan 1005.30 / **34.42** vs ROCm 1002.39 / 28.57; depth 8192 Vulkan
+667.93 / 31.03. Prefill parity, decode +20 % — and the PR adds no ggml-vulkan code (`GGML_OP_ROUND_NVFP4`
+lands in CPU/CUDA/Metal; ROCm compiles ggml-cuda), so the Vulkan tree is the plain upstream Vulkan stack.
+
+*Profile* `kolibri-1.1-q8`: 80 GB Q8_0 (74.6 GiB), `mlock`, ctx 262144, `memory-gib 80` (measured
+`Vulkan0 75911.77 MiB + Vulkan_Host 332.03 MiB`, `MemAvailable 116.05 → 36.79`, ≈79.3 GiB), request
+defaults from the card (temp 1.0 / top-p 0.99 / top-k 128), `vocab-type 2`, completion only. At ctx 131072
+the buffer is identical — sparse attention and K/V sharing keep the cache cheap. Gateway acceptance on
+spare ports: `http 200`, 64 completion / 9949 prompt tokens.
+
+*The migration is a standing obligation, not a note.* `data/forks.tsv` (skill) records the marker
+`src/models/kolibri1.cpp:n_layer_dense_lead`; `fork-check.sh` runs first in every update cycle and
+answers `MAINLINE-READY` (exit 3) when `origin/master` carries the commit or the marker, which blocks
+the cycle until the profile is repointed, the row deleted and the fork trees archived. Verified in both
+directions on 2026-11-30 (simulated-merged → rc 3 with the migration commands; live → rc 0).
+
+*Build lifecycle.* Versioned trees are now book-kept by `builds-audit.sh` (`data/build-status.tsv`:
+IN-USE = referenced by a catalogue executable, a `forks.tsv` commit or a running backend) and
+`--archive` **moves** unreferenced trees to `/data0/inference/llama.cpp-archive/` (sibling directory, no
+catalogue path reaches it), one row per move in `data/build-archive.tsv`. Nothing is deleted by the
+tool — the maintainer removes them later. First run: 3 trees, 1.6 GB (`build-vulkan-dd6b945be2`,
+`build-rocm-dd6b945be2`, `build-rocm-af5c58347f`), 0 references, verified by grepping the catalogue for
+the archive path.
+
+*Also measured this cycle, not adopted:* `ternary-bonsai-2.5-27b-q2-0-mtp` and `kolibri-1-q8` on
+`808d1fed52` (12863) — bonsai 22.07 / 35.30 t/s vs 21.83 / 34.15 (+1.1 %, gate passed) and kolibri-1
+1044.29 / 39.83 vs 1044.92 / 39.14 (parity) — both repointed; the six remaining named targets have no
+row on 12863 yet (`docs/unreviewed-areas.md` §45).
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
