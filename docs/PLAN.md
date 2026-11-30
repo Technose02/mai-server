@@ -1217,6 +1217,17 @@ not a config. `docs/unreviewed-areas.md` §43 lists what remains.
 239.61 → 239.02 / 232.93 → 231.64 / 225.13 → 224.43 (<1 %). The Vulkan-over-ROCm and build claims
 from D82/D52 hold; keeping it on `build-vulkan-b94959a64d` (12557) is the honest call.
 
+**D84 (2026-11-30, operator decision) — the default chat model is `ternary-bonsai-2.5-27b-q2-0-mtp-max`.**
+`.env` `DEFAULT_LLM` moved from `qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max` to the D83 profile with the
+`-max` suffix (= ctx 262144, the slot's `runtime.ctx-size`; D19 transport). Safe as a *desktop*
+default per D54: the declared footprint is 28 GiB — well under half of 124.9 GiB — and the guard
+passes at the run.sh reserve of 6 GiB (measured on a spare-port instance: `needs 28 GiB + 6 GiB
+reserve; MemAvailable 116.7 GiB - ok`, document route 200 in 3 s, `/props` `model_alias
+ternary-bonsai-2.5-27b-q2-0-mtp-max`, `model_ftype Q2_0`, teardown CLEAN, memory returned). Remember
+it is a reasoning model: answers arrive in `reasoning_content` (D83), and `cache_reuse` is dropped by
+multimodal. The persisted tracked model (`~/.cache/mai-server/chat_model.json`) already carries the
+same alias, so the fallback chain (`/model` → tracked → `DEFAULT_LLM`, D44) agrees immediately.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
