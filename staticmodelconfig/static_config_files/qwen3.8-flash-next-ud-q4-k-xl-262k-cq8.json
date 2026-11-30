@@ -7,7 +7,7 @@
   "backend": {
     "kind": "llama-cpp",
     "config": {
-      "executable": "/data0/inference/llama.cpp/build-rocm-b94959a64d/bin/llama-server"
+      "executable": "/data0/inference/llama.cpp/build-vulkan-9a278b02b8/bin/llama-server"
     }
   },
   "runtime": {

@@ -1181,6 +1181,42 @@ catalogue-wide build-adoption pass — each of the other 49 profiles' captured a
 delta, and only then `backend.config.executable` repointed in bulk. dspark drafting for inkling is
 dropped as not relevant (same message).
 
+**D83 (2026-11-30) — the latest upstream build (12855, 9a278b02b), adopted for the two named
+profiles only.** Built via `build_vulkan_versioned.sh --no-fetch 9a278b02b…` →
+`build-vulkan-9a278b02b8` (build 12855). Not a catalogue-wide pass: the other 49 profiles stay on
+12557, and the queued operator task (capture argv → bench → `apply_profile_configs.py`) is
+unchanged.
+
+*Ternary Bonsai 2.5 27B (first profile of the `qwen35` family)* ships as
+`ternary-bonsai-2.5-27b-q2-0-mtp.json` — 7.4 GiB Q2_0-mtp + 0.9 GiB mmproj, `mlock`, ctx 262144,
+`spec-type: draft-mtp` / `spec-draft-n-max: 3`, `memory-gib 28` (measured delta 27.75–28.10 GiB,
+warm 28.10), multimodal (`loaded multimodal model`), vocab-type 2. Decode via the gateway: 33.08 t/s
+first request / 28.57 t/s warm, `draft_n` 110–113, `draft_n_accepted` 89. Reasoning model — thinks by
+default; content arrives in `reasoning_content`. The name must not end in `-<digits>` (the alias
+parser reads the last `-`-part as the ctx-size suffix; `…-0` parses as a custom 0-token context).
+Note the profile name carries no ctx hint: the ctx comes from `runtime.ctx-size` and the alias is
+just the process identity. Known: `cache_reuse is not supported by multimodal, it will be disabled`
+(same notice as every multimodal profile — the default 256 is silently dropped).
+
+*Kolibri 1.1 is NOT supported by 12855.* The merged `kolibri1.cpp` creates
+`blk.N.ffn_gate_inp.weight` for every layer with no dense-prefix handling; the published Q8_0 has
+2 dense layers (`blk.0/1.ffn_gate/ffn_up/ffn_down`) + 48 MoE layers. Verified at load:
+`check_tensor_dims: tensor 'blk.0.ffn_gate_inp.weight' not found`, and the gateway answers a load
+failure then 4-in-a-row deaths. The Aleph-Alpha card asks for PR #32891 (open, +979/−105,
+hirschsn:sh/kolibri-1.1). Building an unmerged PR is not done unattended — this is the open item,
+not a config. `docs/unreviewed-areas.md` §43 lists what remains.
+
+*qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 moves to 12855/Vulkan.* Old: ROCm 12557 tg 14.20 t/s
+(pp 299.49/297.04/285.35); new: Vulkan 12855 tg **20.93 t/s** (+47 %), pp 343.42/327.39/321.32
+(+14–18 %) at `-d 24576`, identical flags (mlock, q8_0/q8_0, fa on, b 2048 ub 512, ngl 99).
+`backend.config.executable` repointed; everything else kept (cache-ram 2048,
+`per_layer_token_embd=CPU`, `memory-gib 111` — re-measured on the new build: 111.89 GiB consumed,
+~10 GiB spare at the deep ctx, the same cold-box envelope as the shipped config).
+
+*qwen3.8-27b-swift15-gsq-rco-iq3-cq8 does NOT move.* tg 13.52 → 13.46 t/s (within noise), pp
+239.61 → 239.02 / 232.93 → 231.64 / 225.13 → 224.43 (<1 %). The Vulkan-over-ROCm and build claims
+from D82/D52 hold; keeping it on `build-vulkan-b94959a64d` (12557) is the honest call.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

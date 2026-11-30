@@ -1911,3 +1911,27 @@ ROCm 12557 tree. The NVFP4 kernel question, the pinned-memory warning, KV save/r
 **Trap:** the root `Inkling-2-Mini-UD-Q8_K_XL.gguf` is *not* a mainline file. Pointing a profile at it
 fails on missing `blk.N.loop_msg_query` tensors — it is not a silent-garbage case, but it is also not
 fixable by renaming anything: the layout differs.
+
+## 43. Ternary Bonsai 2.5 27B on build 12855 (2026-11-30, D83) — what was NOT verified
+
+`staticmodelconfig/static_config_files/ternary-bonsai-2.5-27b-q2-0-mtp.json` ships on
+`build-vulkan-9a278b02b8` (build 12855). Verified on a quiet box, spare ports, bounded jobs:
+
+* **Multimodal load works** — `loaded multimodal model` (mmproj-BF16.gguf), one 128-token
+  multimodal-capable request at ctx 262144, decode 33.08 t/s first / 28.57 t/s with a warm prefix,
+  `draft_n` 110–113, `draft_n_accepted` 89. **Not** verified: an actual image-carrying request
+  (the probe sends text; `image=no`), so the vision tower is loaded but not proven to answer.
+* **Memory** — 27.75→28.10 GiB measured on the quiet box at depth 0; `memory-gib 28` is a
+  quiet-box number, not a live-desktop one; a `-d 24576`+desktop number is what the declaration
+  ideally reads.
+* **Qwen-named profiles**: flash-next moved to the new Vulkan build and re-verified live
+  (decode 23.14 t/s first / 22.13 t/s warm, `memory-gib 111` unchanged — measured 111.89 GiB).
+  The **swift15** profile stays on 12557: the new build is not faster (within noise), so nothing
+  changed there. **Not** verified: both profiles on a live desktop (the probes ran on the quiet
+  box); swift15's MTP drafting specifically is server-side and not benched here (llama-bench does
+  not exercise it).
+* **Kolibri 1.1 remains unsupported** — the merged `kolibri1.cpp` cannot load the published
+  Q8_0 (`blk.0.ffn_gate_inp.weight` not found; the dense prefix `blk.0/1.ffn_gate/ffn_up/ffn_down`
+  has no handler). Awaiting PR #32891 (open). No config ships; the gap is documented above.
+* **Qwen3.8-Flash-Next at 262144 ctx uses the whole pool on a quiet box** (~10 GiB free after load);
+  on a live desktop this is the cold-box envelope — do not declare it the default chat model.
