@@ -213,8 +213,7 @@ pub enum ProfileAlias {
         )]
         request_defaults: Option<RequestDefaults>,
         /// Which context-size variants `/v1/models` advertises for this name (operator,
-        /// 2026-11-30). Absent = advertise every known size up to the profile's maximum (the
-        /// historical behaviour); empty = advertise nothing for this name; non-empty = exactly the
+        /// 2026-11-30). Empty (the default) = advertise nothing for this name; non-empty = exactly the
         /// listed spellings (`"max"`, `"131072"`, …), each advertised as `<name>-<entry>`.
         ///
         /// Listing never gates requests: a variant that is not advertised is still served when a
@@ -222,9 +221,9 @@ pub enum ProfileAlias {
         #[serde(
             rename = "listed-variants",
             default,
-            skip_serializing_if = "Option::is_none"
+            skip_serializing_if = "Vec::is_empty"
         )]
-        listed_variants: Option<Vec<String>>,
+        listed_variants: Vec<String>,
     },
 }
 
@@ -245,14 +244,14 @@ impl ProfileAlias {
         }
     }
 
-    /// The variants `/v1/models` advertises for this alias (`None` = advertise every known size,
-    /// `Some` = exactly these). See [`Profile::listed_variants`].
-    pub fn listed_variants(&self) -> Option<&[String]> {
+    /// The variants `/v1/models` advertises for this alias (empty = advertise nothing for it).
+    /// See [`Profile::listed_variants`].
+    pub fn listed_variants(&self) -> &[String] {
         match self {
-            ProfileAlias::Name(_) => None,
+            ProfileAlias::Name(_) => &[],
             ProfileAlias::WithDefaults {
                 listed_variants, ..
-            } => listed_variants.as_deref(),
+            } => listed_variants,
         }
     }
 }
@@ -342,14 +341,13 @@ pub struct Profile {
     pub aliases: Vec<ProfileAlias>,
 
     /// Which context-size variants `/v1/models` advertises for the profile's **own name**
-    /// (operator, 2026-11-30). Absent = advertise every known size up to the configured maximum
-    /// (the historical behaviour); empty = advertise nothing for this name; non-empty = exactly the
-    /// listed spellings, each advertised as `<profile>-<entry>`.
+    /// (operator, 2026-11-30). Empty (the default) = advertise nothing for this name; non-empty =
+    /// exactly the listed spellings, each advertised as `<profile>-<entry>`.
     ///
-    /// Per-name, not inherited: an alias carries its own `listed-variants` (or none). Listing never
-    /// gates requests — an unadvertised variant is still served by id. Purely discovery.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub listed_variants: Option<Vec<String>>,
+    /// Per-name, not inherited: an alias carries its own `listed-variants` (empty if it has none).
+    /// Listing never gates requests — an unadvertised variant is still served by id. Purely discovery.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub listed_variants: Vec<String>,
 
     pub model: ModelIdentity,
 
@@ -432,9 +430,9 @@ impl Profile {
 
     /// Every `(name, listed-variants)` pair this profile advertises: its own name first, then each
     /// alias in file order. Used both to build `/v1/models` and to validate the entries at load.
-    pub fn advertised_names(&self) -> Vec<(&str, Option<&[String]>)> {
+    pub fn advertised_names(&self) -> Vec<(&str, &[String])> {
         let mut names = Vec::with_capacity(1 + self.aliases.len());
-        names.push((self.profile.as_str(), self.listed_variants.as_deref()));
+        names.push((self.profile.as_str(), self.listed_variants.as_slice()));
         names.extend(
             self.aliases
                 .iter()
@@ -447,8 +445,7 @@ impl Profile {
     /// removed here — [`LoadedProfile::advertised_model_ids`] silently skips them — but the operator
     /// gets a loud line at load instead of wondering why an entry never appeared.
     pub fn warn_about_invalid_listed_variants(&self, file: &Path) {
-        for (name, listed) in self.advertised_names() {
-            let Some(entries) = listed else { continue };
+        for (name, entries) in self.advertised_names() {
             for entry in entries {
                 if let Err(error) = ContextSizeAwareAlias::parse_variant(entry) {
                     warn!(
@@ -519,8 +516,8 @@ impl From<ModelConfiguration> for Profile {
         Self {
             profile: legacy.alias,
             aliases: Vec::new(),
-            // a legacy flat file has no `listed-variants`; keep the historical full list
-            listed_variants: None,
+            // a legacy flat file has no `listed-variants`, so it advertises nothing (D87)
+            listed_variants: Vec::new(),
             model: ModelIdentity {
                 model_path: legacy.model_path,
                 mmproj_path: legacy.mmproj_path,
@@ -618,48 +615,24 @@ impl LoadedProfile {
 
     /// The `/v1/models` ids this profile advertises, in listing order.
     ///
-    /// Each name the profile answers to (its own name first, then every alias) is filtered by its
-    /// `listed-variants`:
-    ///
-    /// * **absent** — every known size up to the configured maximum, spelled with the standard
-    ///   hints (`-min`, `-tiny`, `-small`, `-moderate`, `-large`, `-max`): the historical list.
-    /// * **empty** — nothing for this name.
-    /// * **non-empty** — exactly `"<name>-<entry>"`, in file order, duplicate spellings dropped;
-    ///   an entry that does not parse as a variant is skipped (warned about at load).
+    /// Each name the profile answers to (its own name first, then every alias) advertises exactly its
+    /// own `listed-variants`: nothing by default (an absent key and `[]` mean the same thing, D87),
+    /// otherwise `"<name>-<entry>"` in file order. Duplicate spellings are dropped and an entry that
+    /// does not parse as a variant is skipped (warned about at load).
     ///
     /// The advertised spelling is the operator's: a numeric entry stays numeric
     /// (`gemma-4-12b-it-262144`) rather than being re-rendered as a hint, so the list says what the
-    /// file said.
+    /// file said. Listing never gates requests — an unadvertised variant is still served by id.
     pub fn advertised_model_ids(&self) -> Vec<String> {
-        let configured = self.ctx_size();
         let mut ids = Vec::new();
-        for (name, listed) in self.configuration.advertised_names() {
-            match listed {
-                None => {
-                    for ctx_size in [
-                        ContextSize::T8192,
-                        ContextSize::T16384,
-                        ContextSize::T32768,
-                        ContextSize::T65536,
-                        ContextSize::T131072,
-                        ContextSize::T262144,
-                    ] {
-                        if Into::<u64>::into(&ctx_size) > Into::<u64>::into(&configured) {
-                            break;
-                        }
-                        ids.push(ContextSizeAwareAlias::from((name.to_owned(), ctx_size)).alias());
-                    }
+        for (name, entries) in self.configuration.advertised_names() {
+            for entry in entries {
+                if ContextSizeAwareAlias::parse_variant(entry).is_err() {
+                    continue;
                 }
-                Some(entries) => {
-                    for entry in entries {
-                        if ContextSizeAwareAlias::parse_variant(entry).is_err() {
-                            continue;
-                        }
-                        let id = format!("{name}-{entry}");
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
+                let id = format!("{name}-{entry}");
+                if !ids.contains(&id) {
+                    ids.push(id);
                 }
             }
         }
@@ -1052,7 +1025,7 @@ mod tests {
         let configuration = Profile {
             profile: "x".into(),
             aliases: Vec::new(),
-            listed_variants: None,
+            listed_variants: Vec::new(),
             model: ModelIdentity {
                 model_path: "/m".into(),
                 mmproj_path: None,
@@ -1105,7 +1078,7 @@ mod tests {
         let config = Profile {
             profile: "x".into(),
             aliases: Vec::new(),
-            listed_variants: None,
+            listed_variants: Vec::new(),
             model: ModelIdentity {
                 model_path: "/m".into(),
                 mmproj_path: None,
@@ -1237,28 +1210,44 @@ mod tests {
         assert!(ContextSizeAwareAlias::parse_variant("").is_err());
     }
 
-    /// Absent = the historical full ladder up to the configured maximum (unchanged behaviour).
+    /// Nothing advertised by default: an absent key and an explicit `[]` are the same thing (D87),
+    /// so a freshly written profile is silent until the operator lists what to publish.
     #[test]
-    fn absent_listed_variants_keep_the_full_ladder() {
-        let agent = loaded(&profile_json(""));
-        assert_eq!(
-            agent.advertised_model_ids(),
-            [
-                "gemma-min",
-                "gemma-tiny",
-                "gemma-small",
-                "gemma-moderate",
-                "gemma-large",
-                "gemma-max",
-            ]
+    fn an_absent_or_empty_list_advertises_nothing() {
+        assert!(loaded(&profile_json("")).advertised_model_ids().is_empty());
+        assert!(
+            loaded(&profile_json(r#", "listed-variants": []"#))
+                .advertised_model_ids()
+                .is_empty()
         );
     }
 
-    /// Empty = the name is not advertised at all.
+    /// Tolerance (D87): the key is optional. An absent key, an explicit `[]` and a missing alias key
+    /// all deserialize to the same profile — nothing to publish, nothing to fix.
     #[test]
-    fn an_empty_list_advertises_nothing() {
-        let agent = loaded(&profile_json(r#", "listed-variants": []"#));
-        assert!(agent.advertised_model_ids().is_empty());
+    fn the_key_is_optional_and_an_empty_list_is_the_same_as_absent() {
+        let absent: Profile = serde_json::from_str(&profile_json("")).unwrap();
+        let empty: Profile =
+            serde_json::from_str(&profile_json(r#", "listed-variants": []"#)).unwrap();
+        assert_eq!(absent, empty);
+        assert!(absent.listed_variants.is_empty());
+
+        let aliases: Profile = serde_json::from_str(&profile_json(
+            r#", "aliases": ["plain", { "name": "object" }]"#,
+        ))
+        .unwrap();
+        for alias in &aliases.aliases {
+            assert!(alias.listed_variants().is_empty(), "{}", alias.name());
+        }
+    }
+
+    /// The same holds for an alias: a name nobody listed is not published.
+    #[test]
+    fn an_unlisted_alias_advertises_nothing() {
+        let agent = loaded(&profile_json(
+            r#", "listed-variants": ["max"], "aliases": ["old-name"]"#,
+        ));
+        assert_eq!(agent.advertised_model_ids(), ["gemma-max"]);
     }
 
     /// A non-empty list advertises exactly the spellings the operator wrote, in order, spilling the
@@ -1298,26 +1287,6 @@ mod tests {
         assert_eq!(
             agent.advertised_model_ids(),
             ["gemma-max", "qlora-max", "qlora-65536"]
-        );
-    }
-
-    /// A plain string alias has no list of its own -> it keeps the historical ladder.
-    #[test]
-    fn a_plain_string_alias_keeps_the_ladder() {
-        let agent = loaded(&profile_json(
-            r#", "listed-variants": ["max"], "aliases": ["old-name"]"#,
-        ));
-        assert_eq!(
-            agent.advertised_model_ids(),
-            [
-                "gemma-max",
-                "old-name-min",
-                "old-name-tiny",
-                "old-name-small",
-                "old-name-moderate",
-                "old-name-large",
-                "old-name-max",
-            ]
         );
     }
 }

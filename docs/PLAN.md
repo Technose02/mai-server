@@ -1275,9 +1275,9 @@ unchanged.** The list is discovery, not an authorization gate: an unlisted varia
 when a client asks for it by id. New optional key `listed-variants` on the profile **and** on each
 object-form alias (`{ "name": …, "listed-variants": [...] }`):
 
-* **absent** = today's behaviour (every hint up to the configured maximum) — the catalogue is
-  untouched by this decision, so the shipped list only shrinks where a file opts in;
-* `[]` = nothing for that name;
+* ~~**absent** = every hint up to the configured maximum (today's behaviour)~~ — **superseded the same
+  day by D87: absent = nothing**;
+* `[]` = nothing for that name (D87 made this the default too, so both spellings agree);
 * a non-empty list = exactly those spellings, in file order, advertised as `<name>-<entry>`.
 
 Per name, not inherited — an alias with `[]` is unlisted while the profile keeps its own entries.
@@ -1289,6 +1289,21 @@ at load and skipped. The filter is `LoadedProfile::advertised_model_ids`, comput
 cached `ModelList`; `get_models()` no longer walks a fixed ladder of sizes. Motivation: 625 entries
 served for the catalogue on 2026-11-30, which buries every client's model picker. Contract note: the
 payload stays additive (§3.1) — nothing is removed, a hidden variant is simply not listed.
+
+**D87 (2026-11-30, operator decision) — the default is *nothing published*: the list opts in.** D86 had
+tolerated the flood for whoever did not edit a file; the operator's call is the other way round ("make
+empty lists as defaults for now, I will opt-in what I need"). So `listed-variants` is a plain
+`Vec<String>` with `#[serde(default)]` on both the profile and the object-form alias: **an absent key and
+`[]` are the same thing**, and a profile that lists nothing publishes nothing. Consequences, all
+deliberate:
+
+* `/v1/models` now answers an **empty list** (and `?names-only=true` an empty string) until a file opts
+  in — that is the point: the operator curates, the catalogue does not speak for them.
+* **Serving is unaffected.** The alias is resolved from the catalogue, never from this list, so chat,
+  slots, `/model`, KV save/restore and the chat-UI ensure all keep working with an empty list.
+* The fixed ladder of context sizes is gone from `advertised_model_ids`; publishing the old six entries
+  for a name is now an explicit `["min", "tiny", "small", "moderate", "large", "max"]`.
+* A legacy flat file (converted in memory) also publishes nothing.
 
 ## 3. Target architecture (one paragraph)
 

@@ -93,7 +93,7 @@ Files live in `staticmodelconfig/static_config_files/*.json`. The path is compil
   },
   "capabilities": ["completion", "multimodal"],          // optional override
   "vocab-type": 2,                                       // optional override
-  "listed-variants": ["max", "131072"]                  // optional: which variants /v1/models lists
+  "listed-variants": ["max", "131072"]                  // which variants /v1/models lists (default: none)
 }
 ```
 
@@ -128,24 +128,25 @@ client sends:
 
 Rules (`LoadedAgent::ctx_for`): a suffix can ask for **less** than the configured `ctx-size`,
 never more; a bare name means the configured maximum; the configured maximum itself is capped
-to the model's training context. By default the files advertise every hint up to the
-configured maximum, so the models page lists one entry per context size.
+to the model's training context.
 
 ### Which variants `/v1/models` lists: `listed-variants`
 
-Every name a profile answers to — its own name and each alias — can filter the variants the
-`/v1/models` list advertises. It is **discovery only**: an unlisted variant is still served when
-a client asks for it by id; routing, KV state and process identity are untouched.
+**Nothing is published unless a name lists it** (D87). Every name a profile answers to — its own name
+and each alias — declares the variants the `/v1/models` list advertises, and an absent key means none.
+It is **discovery only**: an unlisted variant is still served when a client asks for it by id;
+routing, KV state and process identity are untouched.
 
 | value | advertised |
 | --- | --- |
-| key absent | every hint up to the configured maximum (historical behaviour) |
-| `[]` | nothing for that name (the name is absent from the list) |
+| key absent | nothing for that name (the name is absent from the list) |
+| `[]` | same as absent — the name is absent from the list |
 | `["max"]` | only `<name>-max` |
 | `["max", "131072"]` | `<name>-max` and `<name>-131072`, in file order |
 
-It is per name, not inherited: an alias with `[]` is unlisted while the profile keeps its own
-entries (and vice versa). Entries are hints (`min`/`tiny`/`small`/`moderate`/`large`/`max`) or a
+It is per name, not inherited: listing the profile's own name does not publish its aliases, and a
+plain-string alias (`"old-name"`) publishes nothing. Entries are hints
+(`min`/`tiny`/`small`/`moderate`/`large`/`max`) or a
 positive number; the advertised id uses the spelling the file wrote (`131072` stays numeric, it is
 not re-rendered as `large`). A bad entry is warned about at load and skipped. Each alias needs the
 **object form** to carry its own list:
@@ -153,8 +154,8 @@ not re-rendered as `large`). A bad entry is warned about at load and skipped. Ea
 ```jsonc
 "listed-variants": ["max"],
 "aliases": [
-  "old-name",                                             // no list of its own: advertised like the profile would be
-  { "name": "no-think", "listed-variants": [] },          // hidden
+  "old-name",                                             // plain string: no list of its own, publishes nothing
+  { "name": "no-think", "listed-variants": [] },          // hidden (same as omitting the key)
   { "name": "fast", "listed-variants": ["max", "65536"] }
 ]
 ```

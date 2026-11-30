@@ -866,9 +866,9 @@ impl ModelsServiceInPort for DefaultModelsService {
 
             for agent in loaded_agents.iter() {
                 let capabilities = agent.configuration.capabilities();
-                // Every name the profile answers to (its own + aliases, P5.3), filtered by the
-                // per-name `listed-variants` field (`None` = every known size, the historical list;
-                // `Some` = exactly the listed spellings). Listing only trims discovery - an
+                // Every name the profile answers to (its own + aliases, P5.3), each filtered by its
+                // own `listed-variants` (D87: nothing is advertised unless the file lists it; an
+                // absent key and `[]` mean the same). Listing only trims discovery - an
                 // unadvertised id is still served when a client asks for it.
                 for id in agent.advertised_model_ids() {
                     trace!("adding model '{id}' to list");
@@ -2846,11 +2846,8 @@ mod kv_state_tests {
         assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
     }
 
-    /// `/v1/models` obeys each name's `listed-variants`. The filtering itself lives in
-    /// `LoadedProfile::advertised_model_ids` (tested in `staticmodelconfig`); this proves the
-    /// gateway actually drives the list from it and not from the old fixed ladder.
-    #[test]
-    fn the_model_list_honours_listed_variants() {
+    /// The `names-only` string `/v1/models` would answer for a catalogue holding exactly `json`.
+    fn served_model_names(json: &str) -> String {
         use staticmodelconfig::{GgufMeta, LoadedProfile, Profile};
 
         struct OneLoader(Vec<LoadedProfile>);
@@ -2867,17 +2864,6 @@ mod kv_state_tests {
             }
         }
 
-        let json = r#"{
-            "profile": "gemma",
-            "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } },
-            "model": { "model-path": "/m.gguf" },
-            "runtime": { "ctx-size": 262144 },
-            "listed-variants": ["max"],
-            "aliases": [
-                { "name": "no-think", "listed-variants": [] },
-                { "name": "large", "listed-variants": ["large"] }
-            ]
-        }"#;
         let profile = LoadedProfile {
             configuration: serde_json::from_str::<Profile>(json).unwrap(),
             meta: GgufMeta {
@@ -2919,8 +2905,49 @@ mod kv_state_tests {
             chat_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
 
+        service.get_model_names()
+    }
+
+    /// `/v1/models` obeys each name's `listed-variants`. The filtering itself lives in
+    /// `LoadedProfile::advertised_model_ids` (tested in `staticmodelconfig`); this proves the
+    /// gateway actually drives the list from it and not from a fixed ladder of sizes.
+    #[test]
+    fn the_model_list_honours_listed_variants() {
         // `gemma` advertises only its `-max`; the `no-think` alias advertises nothing; the `large`
         // alias advertises only its `-large`. Order follows the file: profile name, then aliases.
-        assert_eq!(service.get_model_names(), "gemma-max,large-large");
+        assert_eq!(
+            served_model_names(
+                r#"{
+                    "profile": "gemma",
+                    "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } },
+                    "model": { "model-path": "/m.gguf" },
+                    "runtime": { "ctx-size": 262144 },
+                    "listed-variants": ["max"],
+                    "aliases": [
+                        { "name": "no-think", "listed-variants": [] },
+                        { "name": "large", "listed-variants": ["large"] }
+                    ]
+                }"#
+            ),
+            "gemma-max,large-large"
+        );
+    }
+
+    /// D87: a profile that lists nothing publishes nothing, so `/v1/models` can be an empty list
+    /// without the gateway failing (`names-only` answers `""`). Serving is unaffected — the alias is
+    /// resolved from the catalogue, never from this list.
+    #[test]
+    fn a_profile_without_a_list_publishes_nothing() {
+        assert_eq!(
+            served_model_names(
+                r#"{
+                    "profile": "gemma",
+                    "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } },
+                    "model": { "model-path": "/m.gguf" },
+                    "runtime": { "ctx-size": 262144 }
+                }"#
+            ),
+            ""
+        );
     }
 }
