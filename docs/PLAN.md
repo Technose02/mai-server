@@ -1305,6 +1305,33 @@ deliberate:
   for a name is now an explicit `["min", "tiny", "small", "moderate", "large", "max"]`.
 * A legacy flat file (converted in memory) also publishes nothing.
 
+**D88 (2026-11-30, operator decision) — kolibri-1 is deprecated and gone; kolibri-1.1 gains a `-cq8`
+sibling.** The operator's words: "let's remove kolibri-1 (NOT 1.1) completely, it is now deprecated".
+Both `kolibri-1` profiles are deleted from the catalogue (`kolibri-1-q8` on `build-vulkan-808d1fed52`,
+`kolibri-1-q8-cq8` on `build-vulkan-b94959a64d`), which leaves 51 profiles: **48 Vulkan / 3 ROCm**, 43
+on the shared `b94959a64d` stamp, and `808d1fed52` referenced only by `ternary-bonsai-2.5-27b-q2-0-mtp`
+(the book-keeping in README and the skill's `inventory.sh` output follow the catalogue, not the other
+way round). `kolibri-1-q8` appears in D60/D66 rows and in the R5 evidence — those stay as history.
+
+*New* `kolibri-1.1-q8-cq8` follows the catalogue's `-cq8` convention exactly (a sibling file, not an
+alias): same GGUF, same `build-vulkan-5f4d222898`, same `mlock` and ctx 262144 and request defaults,
+plus `cache-type-k/v: q8_0` and `memory-gib 78`. Measured 2026-11-30 on the production argv (captured
+in `archive/evidence/argv_kolibri-1.1-q8.txt`), spare backend port, the model's page cache dropped
+first, one arithmetic difference between the arms:
+
+| arm | `MemAvailable` | KV allocated | model buffers |
+| --- | --- | --- | --- |
+| f16 (as shipped in `kolibri-1.1-q8`) | 117.03 → 38.18 GiB, **delta 78.85** | 100.00 MiB (1280 SWA cells, 40 layers) + 2048.00 MiB (262144 cells, 4 layers) | `Vulkan0 75911.77 MiB` + `Vulkan_Host 332.03 MiB` |
+| `q8_0` KV (new `-cq8`) | 116.86 → 39.53 GiB, **delta 77.33** | 53.12 MiB + 1088.00 MiB | same weights, plus `init_rotation` ≈3.4 MiB |
+
+So the q8_0 KV cache is worth **~1.0 GiB** here, not the ~11 GiB it is worth on `kolibri-1`: this
+architecture is SWA+sparse (`llama_kv_cache_iswa`, 40 of 51 layers in a 1280-cell window, 4 dense
+layers sharing K/V), which is why D85 saw "identical buffer at ctx 131072". `memory-gib 78` is the
+measured delta rounded up, the same convention as `kolibri-1.1-q8`'s 80 against its 78.85. Load took
+34 s, `offloaded 51/51`, `Vulkan0` (device buffer, robust) — and the build logs
+`cache_reuse is not supported by this context, it will be disabled`, so `--cache-reuse 256` is
+inert on this architecture (kept in the argv because it is the shared default).
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

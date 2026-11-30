@@ -1,12 +1,12 @@
 {
-  "profile": "kolibri-1-q8-cq8",
+  "profile": "kolibri-1.1-q8-cq8",
   "model": {
-    "model-path": "/model_data/converted_for_llamacpp/Kolibri-1-Q8_0.gguf"
+    "model-path": "/model_data/huggingface/Aleph-Alpha/Kolibri-1.1-GGUF/Kolibri-1.1-Q8_0.gguf"
   },
   "backend": {
     "kind": "llama-cpp",
     "config": {
-      "executable": "/data0/inference/llama.cpp/build-vulkan-b94959a64d/bin/llama-server"
+      "executable": "/data0/inference/llama.cpp/build-vulkan-5f4d222898/bin/llama-server"
     }
   },
   "runtime": {
@@ -14,12 +14,12 @@
     "load-mode": "mlock",
     "cache-type-k": "q8_0",
     "cache-type-v": "q8_0",
-    "memory-gib": 97
+    "memory-gib": 78
   },
   "request-defaults": {
     "temperature": 1.0,
     "top-k": 128,
-    "top-p": 0.97
+    "top-p": 0.99
   },
   "capabilities": [
     "completion"
