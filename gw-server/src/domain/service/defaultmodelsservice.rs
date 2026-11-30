@@ -4,10 +4,8 @@ use crate::domain::ports::{
 };
 use crate::domain::slot::Slot;
 use async_trait::async_trait;
-use inference_backends::{
-    ContextSize, LlamaCppConfigArgs, LlamaCppProcessState, LlamaCppRunConfig,
-};
-use staticmodelconfig::{ContextSizeAwareAlias, ModelList};
+use inference_backends::{LlamaCppConfigArgs, LlamaCppProcessState, LlamaCppRunConfig};
+use staticmodelconfig::ModelList;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -867,39 +865,19 @@ impl ModelsServiceInPort for DefaultModelsService {
             let mut model_list = ModelList::with_capacity(loaded_agents.len());
 
             for agent in loaded_agents.iter() {
-                let max_ctx_size = agent.ctx_size();
                 let capabilities = agent.configuration.capabilities();
-                // every name the profile answers to (its own + aliases, P5.3) is advertised with the
-                // same context-size suffixes, so `/v1/models` keeps listing every id a client may send
-                let mut names = vec![agent.configuration.profile.clone()];
-                names.extend(
-                    agent
-                        .configuration
-                        .aliases
-                        .iter()
-                        .map(|alias| alias.name().to_owned()),
-                );
-                'inner: for ctx_size in [
-                    ContextSize::T8192,
-                    ContextSize::T16384,
-                    ContextSize::T32768,
-                    ContextSize::T65536,
-                    ContextSize::T131072,
-                    ContextSize::T262144,
-                ] {
-                    if ctx_size > max_ctx_size {
-                        break 'inner;
-                    }
-                    for name in &names {
-                        let caa = ContextSizeAwareAlias::from((name.clone(), ctx_size));
-                        trace!("adding model '{}' to list", caa.alias());
-                        model_list.add_agent(
-                            caa.alias(),
-                            capabilities.clone(),
-                            &agent.meta,
-                            agent.configuration.vocab_type.unwrap_or(0),
-                        );
-                    }
+                // Every name the profile answers to (its own + aliases, P5.3), filtered by the
+                // per-name `listed-variants` field (`None` = every known size, the historical list;
+                // `Some` = exactly the listed spellings). Listing only trims discovery - an
+                // unadvertised id is still served when a client asks for it.
+                for id in agent.advertised_model_ids() {
+                    trace!("adding model '{id}' to list");
+                    model_list.add_agent(
+                        id,
+                        capabilities.clone(),
+                        &agent.meta,
+                        agent.configuration.vocab_type.unwrap_or(0),
+                    );
                 }
             }
 
@@ -2866,5 +2844,83 @@ mod kv_state_tests {
             .unwrap();
         assert!(result.is_ok());
         assert_eq!(llm.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// `/v1/models` obeys each name's `listed-variants`. The filtering itself lives in
+    /// `LoadedProfile::advertised_model_ids` (tested in `staticmodelconfig`); this proves the
+    /// gateway actually drives the list from it and not from the old fixed ladder.
+    #[test]
+    fn the_model_list_honours_listed_variants() {
+        use staticmodelconfig::{GgufMeta, LoadedProfile, Profile};
+
+        struct OneLoader(Vec<LoadedProfile>);
+        #[async_trait]
+        impl ModelLoaderOutPort for OneLoader {
+            fn get_loaded_profiles(&self) -> Vec<LoadedProfile> {
+                self.0.clone()
+            }
+            async fn get_model_configuration(
+                &self,
+                _alias: &str,
+            ) -> Result<Arc<LlamaCppConfigArgs>, ()> {
+                Err(())
+            }
+        }
+
+        let json = r#"{
+            "profile": "gemma",
+            "backend": { "kind": "llama-cpp", "config": { "executable": "/usr/bin/true" } },
+            "model": { "model-path": "/m.gguf" },
+            "runtime": { "ctx-size": 262144 },
+            "listed-variants": ["max"],
+            "aliases": [
+                { "name": "no-think", "listed-variants": [] },
+                { "name": "large", "listed-variants": ["large"] }
+            ]
+        }"#;
+        let profile = LoadedProfile {
+            configuration: serde_json::from_str::<Profile>(json).unwrap(),
+            meta: GgufMeta {
+                arch: "test".into(),
+                n_layer: 1,
+                n_ctx_train: 262144,
+                n_embd: 1,
+                n_vocab: 1,
+                n_params: 1,
+                size: 1,
+                split_count: 1,
+            },
+        };
+
+        let llm = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let emb = TestController::new(
+            Arc::new(std::sync::Mutex::new(LlamaCppProcessState::Stopped)),
+            None,
+            false,
+        );
+        let kv = Arc::new(std::sync::Mutex::new(KvSlotState::default()));
+        let service = DefaultModelsService {
+            llamacpp_languagemodel_controller: llm,
+            llamacpp_embeddingmodel_controller: emb,
+            model_loader: Arc::new(OneLoader(vec![profile])),
+            parallel: 1,
+            threads: 1,
+            threads_batch: 1,
+            environment_args: Arc::new(HashMap::new()),
+            cached_model_list: OnceLock::new(),
+            kv_state: kv,
+            kv_slot_cache: None,
+            state_dir: None,
+            activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            chat_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+
+        // `gemma` advertises only its `-max`; the `no-think` alias advertises nothing; the `large`
+        // alias advertises only its `-large`. Order follows the file: profile name, then aliases.
+        assert_eq!(service.get_model_names(), "gemma-max,large-large");
     }
 }

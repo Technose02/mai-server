@@ -25,6 +25,27 @@ const CTX_SIZE_HINT_T8192: &str = "min";
 pub struct ContextSizeAwareAlias(String, ContextSize);
 
 impl ContextSizeAwareAlias {
+    /// Parse a bare context-size **variant spelling** — the value a profile's `listed-variants`
+    /// entry holds (`"max"`, `"large"`, `"131072"`, …).
+    ///
+    /// This is exactly the suffix half of a request id, so an entry that parses here is guaranteed
+    /// to resolve at request time through the same [`TryFrom`] path a client takes. A profile does
+    /// not have to know its own name to validate an entry, which is why the probe name `x` is
+    /// used: only the part after the last `-` is inspected.
+    ///
+    /// Rejects (a) anything that is neither a known hint nor a number, and (b) a zero context size
+    /// (`-0` decodes to `Custom(0)`, which llama.cpp reads as “use the model’s own context”, not a
+    /// real variant).
+    pub fn parse_variant(entry: &str) -> Result<ContextSize, String> {
+        let decoded = ContextSizeAwareAlias::try_from(format!("x-{entry}"))?;
+        if u64::from(&decoded.context_size()) == 0 {
+            return Err(format!(
+                "variant '{entry}' is not a positive context size (0 means the model's own context)"
+            ));
+        }
+        Ok(decoded.context_size())
+    }
+
     pub fn model(&self) -> String {
         self.0.clone()
     }

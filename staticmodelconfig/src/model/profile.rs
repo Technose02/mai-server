@@ -10,6 +10,7 @@
 //! Legacy `static_config_files/*.json` (flat `alias`/`model-path`/... layout) are still read and
 //! converted in memory, so nothing has to be migrated in one go.
 
+use super::contextsizeawarealias::ContextSizeAwareAlias;
 use super::ggufmeta::GgufMeta;
 use super::modelconfiguration::ModelConfiguration;
 use crate::{Error, Result};
@@ -211,6 +212,19 @@ pub enum ProfileAlias {
             skip_serializing_if = "Option::is_none"
         )]
         request_defaults: Option<RequestDefaults>,
+        /// Which context-size variants `/v1/models` advertises for this name (operator,
+        /// 2026-11-30). Absent = advertise every known size up to the profile's maximum (the
+        /// historical behaviour); empty = advertise nothing for this name; non-empty = exactly the
+        /// listed spellings (`"max"`, `"131072"`, …), each advertised as `<name>-<entry>`.
+        ///
+        /// Listing never gates requests: a variant that is not advertised is still served when a
+        /// client asks for it by id. This only trims discovery.
+        #[serde(
+            rename = "listed-variants",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        listed_variants: Option<Vec<String>>,
     },
 }
 
@@ -228,6 +242,17 @@ impl ProfileAlias {
             ProfileAlias::WithDefaults {
                 request_defaults, ..
             } => request_defaults.as_ref(),
+        }
+    }
+
+    /// The variants `/v1/models` advertises for this alias (`None` = advertise every known size,
+    /// `Some` = exactly these). See [`Profile::listed_variants`].
+    pub fn listed_variants(&self) -> Option<&[String]> {
+        match self {
+            ProfileAlias::Name(_) => None,
+            ProfileAlias::WithDefaults {
+                listed_variants, ..
+            } => listed_variants.as_deref(),
         }
     }
 }
@@ -316,6 +341,16 @@ pub struct Profile {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub aliases: Vec<ProfileAlias>,
 
+    /// Which context-size variants `/v1/models` advertises for the profile's **own name**
+    /// (operator, 2026-11-30). Absent = advertise every known size up to the configured maximum
+    /// (the historical behaviour); empty = advertise nothing for this name; non-empty = exactly the
+    /// listed spellings, each advertised as `<profile>-<entry>`.
+    ///
+    /// Per-name, not inherited: an alias carries its own `listed-variants` (or none). Listing never
+    /// gates requests — an unadvertised variant is still served by id. Purely discovery.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub listed_variants: Option<Vec<String>>,
+
     pub model: ModelIdentity,
 
     /// The engine and its configuration. **Required** — a profile *is* a binding to a backend kind and
@@ -339,7 +374,6 @@ pub struct Profile {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub vocab_type: Option<u8>,
 }
-
 impl RequestDefaults {
     /// Apply `other` on top of `self`, field by field: `None` in `other` keeps `self`'s value.
     fn merge_over(&mut self, other: &RequestDefaults) {
@@ -393,6 +427,37 @@ impl Profile {
             vec!["completion".to_string(), "multimodal".to_string()]
         } else {
             vec!["completion".to_string()]
+        }
+    }
+
+    /// Every `(name, listed-variants)` pair this profile advertises: its own name first, then each
+    /// alias in file order. Used both to build `/v1/models` and to validate the entries at load.
+    pub fn advertised_names(&self) -> Vec<(&str, Option<&[String]>)> {
+        let mut names = Vec::with_capacity(1 + self.aliases.len());
+        names.push((self.profile.as_str(), self.listed_variants.as_deref()));
+        names.extend(
+            self.aliases
+                .iter()
+                .map(|alias| (alias.name(), alias.listed_variants())),
+        );
+        names
+    }
+
+    /// Warn about `listed-variants` entries that would not resolve to a real variant. Nothing is
+    /// removed here — [`LoadedProfile::advertised_model_ids`] silently skips them — but the operator
+    /// gets a loud line at load instead of wondering why an entry never appeared.
+    pub fn warn_about_invalid_listed_variants(&self, file: &Path) {
+        for (name, listed) in self.advertised_names() {
+            let Some(entries) = listed else { continue };
+            for entry in entries {
+                if let Err(error) = ContextSizeAwareAlias::parse_variant(entry) {
+                    warn!(
+                        "{}: profile '{}' lists invalid variant '{entry}' for '{name}': {error}",
+                        file.display(),
+                        self.profile
+                    );
+                }
+            }
         }
     }
 
@@ -454,6 +519,8 @@ impl From<ModelConfiguration> for Profile {
         Self {
             profile: legacy.alias,
             aliases: Vec::new(),
+            // a legacy flat file has no `listed-variants`; keep the historical full list
+            listed_variants: None,
             model: ModelIdentity {
                 model_path: legacy.model_path,
                 mmproj_path: legacy.mmproj_path,
@@ -547,6 +614,56 @@ pub struct LoadedProfile {
 impl LoadedProfile {
     pub fn ctx_size(&self) -> ContextSize {
         self.configuration.effective_ctx_size(&self.meta)
+    }
+
+    /// The `/v1/models` ids this profile advertises, in listing order.
+    ///
+    /// Each name the profile answers to (its own name first, then every alias) is filtered by its
+    /// `listed-variants`:
+    ///
+    /// * **absent** — every known size up to the configured maximum, spelled with the standard
+    ///   hints (`-min`, `-tiny`, `-small`, `-moderate`, `-large`, `-max`): the historical list.
+    /// * **empty** — nothing for this name.
+    /// * **non-empty** — exactly `"<name>-<entry>"`, in file order, duplicate spellings dropped;
+    ///   an entry that does not parse as a variant is skipped (warned about at load).
+    ///
+    /// The advertised spelling is the operator's: a numeric entry stays numeric
+    /// (`gemma-4-12b-it-262144`) rather than being re-rendered as a hint, so the list says what the
+    /// file said.
+    pub fn advertised_model_ids(&self) -> Vec<String> {
+        let configured = self.ctx_size();
+        let mut ids = Vec::new();
+        for (name, listed) in self.configuration.advertised_names() {
+            match listed {
+                None => {
+                    for ctx_size in [
+                        ContextSize::T8192,
+                        ContextSize::T16384,
+                        ContextSize::T32768,
+                        ContextSize::T65536,
+                        ContextSize::T131072,
+                        ContextSize::T262144,
+                    ] {
+                        if Into::<u64>::into(&ctx_size) > Into::<u64>::into(&configured) {
+                            break;
+                        }
+                        ids.push(ContextSizeAwareAlias::from((name.to_owned(), ctx_size)).alias());
+                    }
+                }
+                Some(entries) => {
+                    for entry in entries {
+                        if ContextSizeAwareAlias::parse_variant(entry).is_err() {
+                            continue;
+                        }
+                        let id = format!("{name}-{entry}");
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        ids
     }
 
     /// The context size a request actually gets.
@@ -705,6 +822,8 @@ pub fn load_profiles(dir: &Path) -> Result<(Vec<LoadedProfile>, Vec<PathBuf>)> {
             }
         };
 
+        // loud feedback for a `listed-variants` typo, once at load; advertising skips bad entries
+        configuration.warn_about_invalid_listed_variants(&path);
         json_files.push(path);
         profiles.push(LoadedProfile {
             configuration,
@@ -933,6 +1052,7 @@ mod tests {
         let configuration = Profile {
             profile: "x".into(),
             aliases: Vec::new(),
+            listed_variants: None,
             model: ModelIdentity {
                 model_path: "/m".into(),
                 mmproj_path: None,
@@ -985,6 +1105,7 @@ mod tests {
         let config = Profile {
             profile: "x".into(),
             aliases: Vec::new(),
+            listed_variants: None,
             model: ModelIdentity {
                 model_path: "/m".into(),
                 mmproj_path: None,
@@ -1062,5 +1183,141 @@ mod tests {
         let agent = two_name_agent();
         let names: Vec<&str> = agent.aliases.iter().map(ProfileAlias::name).collect();
         assert_eq!(names, ["think", "no-think"]);
+    }
+
+    // ---------------------------------------------------------------- listed-variants (2026-11-30)
+
+    fn loaded(json: &str) -> LoadedProfile {
+        LoadedProfile {
+            configuration: serde_json::from_str(json).expect("profile parses"),
+            meta: GgufMeta {
+                arch: "test".into(),
+                n_layer: 1,
+                n_ctx_train: 262144,
+                n_embd: 1,
+                n_vocab: 1,
+                n_params: 1,
+                size: 1,
+                split_count: 1,
+            },
+        }
+    }
+
+    fn profile_json(extra: &str) -> String {
+        format!(
+            r#"{{
+                "profile": "gemma",
+                "backend": {{ "kind": "llama-cpp", "config": {{ "executable": "/usr/bin/true" }} }},
+                "model": {{ "model-path": "/m.gguf" }},
+                "runtime": {{ "ctx-size": 262144 }}{extra}
+            }}"#
+        )
+    }
+
+    /// A variant spelling is exactly a request-id suffix: hints and numbers parse, junk does not.
+    #[test]
+    fn variant_entries_parse_like_request_suffixes() {
+        assert_eq!(
+            ContextSizeAwareAlias::parse_variant("max").unwrap(),
+            ContextSize::T262144
+        );
+        assert_eq!(
+            ContextSizeAwareAlias::parse_variant("131072").unwrap(),
+            ContextSize::Custom(131072)
+        );
+        assert_eq!(
+            ContextSizeAwareAlias::parse_variant("small").unwrap(),
+            ContextSize::T32768
+        );
+        assert!(
+            ContextSizeAwareAlias::parse_variant("0").is_err(),
+            "0 is not a variant"
+        );
+        assert!(ContextSizeAwareAlias::parse_variant("nonsense").is_err());
+        assert!(ContextSizeAwareAlias::parse_variant("").is_err());
+    }
+
+    /// Absent = the historical full ladder up to the configured maximum (unchanged behaviour).
+    #[test]
+    fn absent_listed_variants_keep_the_full_ladder() {
+        let agent = loaded(&profile_json(""));
+        assert_eq!(
+            agent.advertised_model_ids(),
+            [
+                "gemma-min",
+                "gemma-tiny",
+                "gemma-small",
+                "gemma-moderate",
+                "gemma-large",
+                "gemma-max",
+            ]
+        );
+    }
+
+    /// Empty = the name is not advertised at all.
+    #[test]
+    fn an_empty_list_advertises_nothing() {
+        let agent = loaded(&profile_json(r#", "listed-variants": []"#));
+        assert!(agent.advertised_model_ids().is_empty());
+    }
+
+    /// A non-empty list advertises exactly the spellings the operator wrote, in order, spilling the
+    /// numeric spelling literally instead of re-rendering it as a hint.
+    #[test]
+    fn a_list_advertises_exactly_what_was_written() {
+        let agent = loaded(&profile_json(
+            r#", "listed-variants": ["max", "131072", "small"]"#,
+        ));
+        assert_eq!(
+            agent.advertised_model_ids(),
+            ["gemma-max", "gemma-131072", "gemma-small"]
+        );
+    }
+
+    /// Invalid entries are skipped (warned about at load), not advertised as broken ids.
+    #[test]
+    fn invalid_entries_are_skipped() {
+        let agent = loaded(&profile_json(
+            r#", "listed-variants": ["max", "0", "nonsense", "small"]"#,
+        ));
+        assert_eq!(agent.advertised_model_ids(), ["gemma-max", "gemma-small"]);
+    }
+
+    /// Each name is filtered on its own: the profile's list does not leak onto an alias, and an
+    /// alias with `[]` is silent while the profile still advertises its own variants.
+    #[test]
+    fn aliases_are_filtered_independently() {
+        let agent = loaded(&profile_json(
+            r#",
+                "listed-variants": ["max"],
+                "aliases": [
+                    { "name": "no-think", "listed-variants": [] },
+                    { "name": "qlora", "listed-variants": ["max", "65536"] }
+                ]"#,
+        ));
+        assert_eq!(
+            agent.advertised_model_ids(),
+            ["gemma-max", "qlora-max", "qlora-65536"]
+        );
+    }
+
+    /// A plain string alias has no list of its own -> it keeps the historical ladder.
+    #[test]
+    fn a_plain_string_alias_keeps_the_ladder() {
+        let agent = loaded(&profile_json(
+            r#", "listed-variants": ["max"], "aliases": ["old-name"]"#,
+        ));
+        assert_eq!(
+            agent.advertised_model_ids(),
+            [
+                "gemma-max",
+                "old-name-min",
+                "old-name-tiny",
+                "old-name-small",
+                "old-name-moderate",
+                "old-name-large",
+                "old-name-max",
+            ]
+        );
     }
 }

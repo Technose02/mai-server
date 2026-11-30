@@ -5,7 +5,17 @@ The live handoff is **`agentic-state/HANDOFF-NEXT-SESSION.md`** (rewritten 2026-
 
 | | |
 |---|---|
-| branch / tip | `vibed`, tip = the commit carrying this file |
-| gates | **89 + 16 + 43 + 83 (+1 ignored) + 13**, `cargo fmt --all --check` empty |
-| done | vocabulary rename, A0 (ten slots), A1 (required `backend`), A2a/A2b/A2c (per-profile executable → identity → build set), A5 (SD executable), D80, engine upgrade to llama.cpp `b94959a64` (adopted in all 49 profiles), A3 + B1a/B1b/B1c (`SlotCacheOutPort`), **D81: `inkling-2-mini-ud-q8-k-xl-cq8` added — 50 profiles, first one on build 12679**, **D82: file renamed to `.gguf`, backend choice measured (Vulkan 1.55× pp / 1.27× tg over ROCm on the same model), `memory-gib` re-measured on the live desktop (26.70/30.10 GiB), `docs/model-onboarding.md` + three tracked probe harnesses** |
-| next | C1 (`EngineLaunch`) → B2/B3 → C2 → C3. **Queued (operator 2026-11-24): the catalogue-wide build-adoption pass** — each profile's captured argv benched on 12557 vs 12679 per backend, pp/tg + `MemAvailable` delta, then repoint `backend.config.executable` in bulk (procedure in `docs/model-onboarding.md` §6, work item in `HANDOFF-NEXT-SESSION.md` §1) |
+| branch / tip | `vibed`, tip = **`e394ad9`** (skill: update-llama-cpp scripts) ← `bba61f3` (D85 kolibri) ← `c0a225c`/`cb5ba91` (bonsai), 2026-11-30 |
+| gates | **90 + 16 + 43 + 83 (+1 ignored) + 20**, `cargo fmt --all --check` empty |
+| done | vocabulary rename, A0 (ten slots), A1 (required `backend`), A2a/A2b/A2c (per-profile executable → identity → build set), A5 (SD executable), D80, engine upgrade to llama.cpp `b94959a64` (adopted in all 49 profiles), A3 + B1a/B1b/B1c (`SlotCacheOutPort`), **D81: `inkling-2-mini-ud-q8-k-xl-cq8` added**, **D82: onboarding doc + measured backend choice**, **D83/D84: ternary-bonsai-2.5-27b-q2-0-mtp is the default chat model**, **D85: kolibri 1.1 ships on a build of PR #32891 (`build-vulkan-5f4d222898`, `b12572-5f4d22289`), with `data/forks.tsv` + `fork-check.sh` and `builds-audit.sh` book-keeping**, **D86: `listed-variants` filters what `/v1/models` advertises (discovery only; routing unchanged)** |
+| next | C1 (`EngineLaunch`) → B2/B3 → C2 → C3. **Queued (operator 2026-11-24): the catalogue-wide build-adoption pass** — procedure in `docs/model-onboarding.md` §6, work item in `HANDOFF-NEXT-SESSION.md` §1. **Queued (operator 2026-11-30): apply `listed-variants` to the catalogue** — the feature (D86) is live but no shipped file opts in yet, so the list is still 625 entries; the operator's stated shape is `"listed-variants": ["max"]` on each profile and `[]` on each alias |
+
+## Kolibri 1.1 — SHIPPED 2026-11-30 (D85)
+
+`kolibri-1.1-q8` serves on `build-vulkan-5f4d222898` (PR #32891 head, `b12572-5f4d22289`), the
+75 GB Q8_0 at `mlock`, ctx 262144, `memory-gib 80`; measured 984 pp / 37.3 tg (Vulkan). Verified
+live 2026-11-30: the gateway loaded it and answered a completion. The earlier "cannot be loaded"
+section is obsolete — the merged `kolibri1.cpp` creates `ffn_gate_inp` for every layer while the GGUF
+has 2 dense leading layers, which is exactly what the PR fixes. `fork-check.sh` must answer
+`MAINLINE-READY` the day the support merges, at which point the profile is repointed and the row in
+`data/forks.tsv` deleted (D85). Details: `docs/PLAN.md` D85, `docs/unreviewed-areas.md` §43.

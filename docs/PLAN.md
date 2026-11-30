@@ -1270,6 +1270,26 @@ the archive path.
 1044.29 / 39.83 vs 1044.92 / 39.14 (parity) — both repointed; the six remaining named targets have no
 row on 12863 yet (`docs/unreviewed-areas.md` §45).
 
+**D86 (2026-11-30, operator decision) — a profile filters what `/v1/models` advertises; routing is
+unchanged.** The list is discovery, not an authorization gate: an unlisted variant is still served
+when a client asks for it by id. New optional key `listed-variants` on the profile **and** on each
+object-form alias (`{ "name": …, "listed-variants": [...] }`):
+
+* **absent** = today's behaviour (every hint up to the configured maximum) — the catalogue is
+  untouched by this decision, so the shipped list only shrinks where a file opts in;
+* `[]` = nothing for that name;
+* a non-empty list = exactly those spellings, in file order, advertised as `<name>-<entry>`.
+
+Per name, not inherited — an alias with `[]` is unlisted while the profile keeps its own entries.
+Entries are the same vocabulary the request suffix uses (`min`/`tiny`/`small`/`moderate`/`large`/
+`max` or a positive number), parsed by `ContextSizeAwareAlias::parse_variant` — exactly the route a
+client takes — so an entry that validates also resolves. The id keeps the operator's spelling
+(`131072` stays numeric rather than being re-rendered as `large`); bad entries are warned about once
+at load and skipped. The filter is `LoadedProfile::advertised_model_ids`, computed once into the
+cached `ModelList`; `get_models()` no longer walks a fixed ladder of sizes. Motivation: 625 entries
+served for the catalogue on 2026-11-30, which buries every client's model picker. Contract note: the
+payload stays additive (§3.1) — nothing is removed, a hidden variant is simply not listed.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

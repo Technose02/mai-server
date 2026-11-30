@@ -4,6 +4,18 @@ Rewritten **2026-11-20** at the end of the session that finished the vocabulary 
 table, the per-profile engine binding (A0/A1/A2a-c/A5) and adopted a newer llama.cpp. Everything here
 is measured on this box unless it says "planned".
 
+## Update 2026-11-30 (latest session — supersedes the table below where they differ)
+
+| | |
+|---|---|
+| tip | `6fd8193` (D84) ← `91f5f31` (SW fix) ← `46a4536` (D83) on `vibed` |
+| default chat model | **`ternary-bonsai-2.5-27b-q2-0-mtp-max`** — `.env` DEFAULT_LLM + `chat_model.json` agree (D84); reasoning model (answers in `reasoning_content`), 28 GiB footprint, guard ok at reserve 6 |
+| llama.cpp | new build `build-vulkan-9a278b02b8` (12855); only Ternary Bonsai + flash-next use it, swift15 stays on 12557 (measured no gain) |
+| chat UI | `/chat/service-worker.js` now gets the kill switch — fixes the "loading model" loop caused by the stale precached document (unreviewed §44). **Open: operator has not yet confirmed recovery in the real browser** — if it still loops after a hard reload, investigate from the log |
+| open tasks | Kolibri 1.1 (blocked on PR #32891, recipe in `PROGRESS.md`); catalogue-wide build-adoption pass (queued, operator); §29e second-concurrent-SD item; measure `memory-gib` per profile instead of deriving |
+| gates | unchanged: 89 + 16 + 43 + 83 (+1 ignored) + 13, fmt empty, `gw-server --lib` parallel green |
+| tree | clean except `agentic-state/` (working state); `tmp/` deleted per operator request (2026-11-30) |
+
 | | |
 |---|---|
 | branch / tip | **`vibed`** (pinned 2026-11-20 from `chat-model-tracking`; pushed to `origin/vibed`), tip the commit that carries this file |
