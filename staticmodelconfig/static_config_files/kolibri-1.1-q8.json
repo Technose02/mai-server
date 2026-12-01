@@ -1,6 +1,5 @@
 {
   "profile": "kolibri-1.1-q8",
-  "listed-variants": ["max"],
   "model": {
     "model-path": "/model_data/huggingface/Aleph-Alpha/Kolibri-1.1-GGUF/Kolibri-1.1-Q8_0.gguf"
   },

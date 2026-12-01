@@ -1,5 +1,6 @@
 {
   "profile": "qwen3.8-27b-swift15-gsq-rco-iq3-cq8",
+  "listed-variants": ["max"],
   "model": {
     "model-path": "/model_data/huggingface/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"

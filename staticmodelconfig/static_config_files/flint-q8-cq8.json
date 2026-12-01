@@ -1,5 +1,6 @@
 {
   "profile": "flint-q8-cq8",
+  "listed-variants": ["max"],
   "model": {
     "model-path": "/model_data/huggingface/unsloth/flint-GGUF/flint-Q8_0.gguf"
   },

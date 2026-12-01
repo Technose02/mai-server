@@ -1,5 +1,6 @@
 {
   "profile": "qwen3.8-flash-next-ud-q4-k-xl-262k-cq8",
+  "listed-variants": ["max"],
   "model": {
     "model-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf"
