@@ -5,16 +5,16 @@ qwen3.8-27b-swift15-gsq-rco-iq3-cq8	IN-CATALOGUE
 qwen3.8-27b-gsq-rco-iq3-cq8	IN-CATALOGUE
 qwen3.8-27b-byteshaped-cq8	IN-CATALOGUE
 ternary-bonsai-2.5-27b-q2-0-mtp	IN-CATALOGUE
-kolibri-1.1-q8	IN-CATALOGUE
-flint-q8	CANDIDATE (39.4 GiB, vulkan, completion)
+kolibri-1.1-q8	NOT-IN-CATALOGUE (blocked or removed)
 flint-q8-cq8	CANDIDATE (39.4 GiB, vulkan, completion)
-gemma-4-12b-it	CANDIDATE (22.2 GiB, vulkan, completion,multimodal)
-gemma-4-12b-it-mtp	CANDIDATE (22.2 GiB, vulkan, completion,multimodal)
-gemma-4-12b-it-mtp-ud-q8-k-xl	CANDIDATE (12.7 GiB, vulkan, completion,multimodal)
-gemma-4-12b-it-ud-q8-k-xl	CANDIDATE (12.7 GiB, vulkan, completion,multimodal)
-gemma-4-26b-a4b	CANDIDATE (47.0 GiB, vulkan, completion,multimodal)
-gemma-4-26b-a4b-it-mtp-qat-ud-q4-k-xl	CANDIDATE (13.3 GiB, vulkan, completion,multimodal)
-gemma-4-26b-a4b-it-qat-ud-q4-k-xl	CANDIDATE (13.3 GiB, vulkan, completion,multimodal)
-gemma-4-26b-a4b-mtp	CANDIDATE (47.0 GiB, vulkan, completion,multimodal)
-gemma-4-26b-a4b-mtp-ud-q8-k-xl	CANDIDATE (25.7 GiB, vulkan, completion,multimodal)
-gemma-4-26b-a4b-mtp-ud-q8-k-xl-non-thinking	CANDIDATE (47.0 GiB, vulkan, completion,multimodal)
+inkling-2-mini-gsq-rco-iq3-cq8	CANDIDATE (10.6 GiB, vulkan, completion,multimodal)
+inkling-2-mini-ud-q8-k-xl-cq8	CANDIDATE (21.3 GiB, vulkan, completion,multimodal)
+inkling-2-mini-uncensored-ad-q4-k-cq8	CANDIDATE (15.4 GiB, vulkan, completion,multimodal)
+kolibri-1.1-q8-cq8	CANDIDATE (74.5 GiB, vulkan, completion)
+qwen3.8-27b-byteshaped-cq8	CANDIDATE (12.2 GiB, vulkan, completion,multimodal)
+qwen3.8-27b-gsq-rco-iq3-cq8	CANDIDATE (11.3 GiB, vulkan, completion,multimodal)
+qwen3.8-27b-swift15-gsq-rco-iq3-cq8	CANDIDATE (11.3 GiB, vulkan, completion,multimodal)
+qwen3.8-27b-ud-q4-k-xl	CANDIDATE (16.4 GiB, vulkan, completion,multimodal)
+qwen3.8-27b-ud-q4-k-xl-cq8	CANDIDATE (16.4 GiB, vulkan, completion,multimodal)
+qwen3.8-27b-ud-q8-k-xl	CANDIDATE (29.3 GiB, vulkan, completion,multimodal)
+qwen3.8-27b-uncensored-q4-k-p-cq8	CANDIDATE (16.7 GiB, vulkan, completion,multimodal)

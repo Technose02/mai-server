@@ -1,0 +1,36 @@
+{
+  "profile": "inkling-2-mini-uncensored-ad-q4-k-cq8",
+  "listed-variants": [
+    "max"
+  ],
+  "model": {
+    "model-path": "/model_data/huggingface/AtomicChat/Inkling-2-Mini-Uncensored-GGUF/Inkling-2-Mini-Uncensored-AD-Q4_K.gguf",
+    "mmproj-path": "/model_data/huggingface/AtomicChat/Inkling-2-Mini-Uncensored-GGUF/mmproj-Inkling-2-Mini-Uncensored-BF16.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-ee4671584c/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "load-mode": "mlock",
+    "memory-gib": 24,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0"
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 50,
+    "top-p": 1.0,
+    "min-p": 0.0,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0
+  },
+  "capabilities": [
+    "completion",
+    "multimodal"
+  ],
+  "vocab-type": 2
+}

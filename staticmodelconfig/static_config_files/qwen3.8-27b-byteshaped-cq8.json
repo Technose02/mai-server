@@ -1,6 +1,8 @@
 {
   "profile": "qwen3.8-27b-byteshaped-cq8",
-  "listed-variants": ["max"],
+  "listed-variants": [
+    "max"
+  ],
   "model": {
     "model-path": "/model_data/huggingface/byteshape/Qwen3.8-27B-GGUF/Qwen3.8-27B-IQ4_XS-3.84bpw.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/Qwen3.8-27B-GGUF/mmproj-BF16.gguf"
@@ -8,7 +10,7 @@
   "backend": {
     "kind": "llama-cpp",
     "config": {
-      "executable": "/data0/inference/llama.cpp/build-vulkan-b94959a64d/bin/llama-server"
+      "executable": "/data0/inference/llama.cpp/build-vulkan-ee4671584c/bin/llama-server"
     }
   },
   "runtime": {

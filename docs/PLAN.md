@@ -1332,6 +1332,24 @@ measured delta rounded up, the same convention as `kolibri-1.1-q8`'s 80 against 
 `cache_reuse is not supported by this context, it will be disabled`, so `--cache-reuse 256` is
 inert on this architecture (kept in the argv because it is the shared default).
 
+**D89 (2026-12-04) — two Inkling-2-Mini profiles ship, both on the `build-vulkan-ee4671584c` build, listed as `max` only.**
+
+* `inkling-2-mini-gsq-rco-iq3-cq8` — ISTA-DASLab's IQ3_S GGUF (10.63 GiB, 26.07 B) + its mmproj + its DSpark draft
+  (`dspark-Inkling-2-Mini-BF16.gguf`, block_size 8, no confidence head), `spec-type: draft-dspark`,
+  `spec-draft-n-max: 7` (block_size 8, `sample_from_anchor: false` → n_draft_max = block_size − 1 = 7).
+- `inkling-2-mini-uncensored-ad-q4-k-cq8` — AtomicChat's Uncensored AD Q4_K (15.38 GiB) + its mmproj, no draft.
+
+Both: `ctx-size: 262144` (the `-max` suffix), `load-mode: mlock` (shard set fits pinned), `memory-gib` = the measured
+MemAvailable consumed (22 and 24), `q8_0` KV, `vocab-type: 2`, `completion` + `multimodal`, `listed-variants: ["max"]`
+(the sibling `inkling-2-mini-ud-q8-k-xl-cq8` shape). Both serve through the gateway (http 200, non-zero completion);
+the dspark profile shows `draft_n 81 / accepted 49` and `33–39 t/s` against the 0-token baseline.
+
+**Backend choice: Vulkan.** The one ROCm tree that existed (`build-rocm-5f4d222898`, b12572) cannot load
+`inkling2_loop` ("unknown model architecture"); the versioned build for the target sha was run and
+`build-rocm-ee4671584c` (b12949) measures **Vulkan wins both models**: gsq-rco pp512 441.16 vs 273.85 (1.62×),
+tg128 31.07 vs 23.50 (1.32×); uncensored-ad pp512 423.90 vs 274.70 (1.54×), tg128 27.32 vs 19.99 (1.37×) at
+depth 24576. `mlock` everywhere (both shard sets fit pinned; mmap+GPU-experts is not a candidate here).
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,

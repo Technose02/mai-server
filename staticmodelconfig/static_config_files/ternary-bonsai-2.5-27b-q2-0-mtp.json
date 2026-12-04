@@ -1,6 +1,8 @@
 {
   "profile": "ternary-bonsai-2.5-27b-q2-0-mtp",
-  "listed-variants": ["max"],
+  "listed-variants": [
+    "max"
+  ],
   "model": {
     "model-path": "/model_data/huggingface/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf",
     "mmproj-path": "/model_data/huggingface/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"
@@ -8,7 +10,7 @@
   "backend": {
     "kind": "llama-cpp",
     "config": {
-      "executable": "/data0/inference/llama.cpp/build-vulkan-808d1fed52/bin/llama-server"
+      "executable": "/data0/inference/llama.cpp/build-vulkan-ee4671584c/bin/llama-server"
     }
   },
   "runtime": {

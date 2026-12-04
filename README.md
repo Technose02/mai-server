@@ -73,6 +73,10 @@ matches, because several names can share one process.
 
 Files live in `staticmodelconfig/static_config_files/*.json`. The path is compiled in
 (`env!("CARGO_MANIFEST_DIR")`), so **binary and configs must ship from the same tree**.
+`staticmodelconfig/static_config_files/archived/` is the operator's off-catalogue shelf: any file
+under an `archived/` component is ignored — never loaded, never analyzed, never used by the
+llama.cpp-update skill. To take a profile out of service, move its file there (or delete it),
+not leave it in the catalogue.
 
 ```jsonc
 {

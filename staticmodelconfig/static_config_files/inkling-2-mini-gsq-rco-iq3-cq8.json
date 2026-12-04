@@ -1,0 +1,39 @@
+{
+  "profile": "inkling-2-mini-gsq-rco-iq3-cq8",
+  "listed-variants": [
+    "max"
+  ],
+  "model": {
+    "model-path": "/model_data/huggingface/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "mmproj-path": "/model_data/huggingface/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/mmproj-Inkling-2-Mini-BF16.gguf",
+    "model-draft": "/model_data/huggingface/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/dspark-Inkling-2-Mini-BF16.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-ee4671584c/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "load-mode": "mlock",
+    "spec-type": "draft-dspark",
+    "spec-draft-n-max": 7,
+    "memory-gib": 22,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0"
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 50,
+    "top-p": 1.0,
+    "min-p": 0.0,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0
+  },
+  "capabilities": [
+    "completion",
+    "multimodal"
+  ],
+  "vocab-type": 2
+}

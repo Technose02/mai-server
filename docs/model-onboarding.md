@@ -1,5 +1,9 @@
 # Onboarding a model: engine, memory, speed, backends
 
+**The off-catalogue shelf:** anything under `static_config_files/archived/` is ignored by every
+loader, analyzer and skill — running, inventory, llama.cpp updates. Moving a file there is the way
+to take a profile out of service.
+
 The procedure this repo uses when a model enters `staticmodelconfig/static_config_files/`, and the
 measurements that decide each field of the file. It came out of D81 (Inkling 2 Mini, 2026-11-24), where
 every step had to be discovered; D82 wrote it down so the next model is a checklist instead of an

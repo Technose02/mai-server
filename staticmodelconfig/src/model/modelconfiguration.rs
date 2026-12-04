@@ -19,6 +19,8 @@ use inference_backends::{ContextSize, LoadMode, OnOffAutoValue};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use super::profile::is_archived_path;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 pub struct ModelConfiguration {
@@ -146,6 +148,9 @@ fn default_to_false() -> bool {
 
 impl ModelConfiguration {
     pub fn load_from_json_file(file: &Path) -> Result<Self> {
+        if is_archived_path(file) {
+            return Err(Error::Archived(file.to_path_buf()));
+        }
         if !file.is_file()
             || !file
                 .file_name()
@@ -173,6 +178,7 @@ impl ModelConfiguration {
 
         while let Some(Ok(entry)) = read_dir.next() {
             if entry.path().is_file()
+                && !is_archived_path(&entry.path())
                 && entry
                     .file_name()
                     .to_string_lossy()

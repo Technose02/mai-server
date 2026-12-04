@@ -20,6 +20,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tracing::{trace, warn};
 
+/// `archived/` is the operator's off-catalogue shelf: a file under an `archived` component is
+/// ignored by every loader, whatever that loader does.
+pub(crate) fn is_archived_path(path: &Path) -> bool {
+    path.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("archived"))
+    })
+}
+
 /// Identity of the weights. Any change here is a different process and a different KV cache.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -481,6 +491,9 @@ impl Profile {
 
     /// Reads either the new nested format or a legacy flat file.
     pub fn load_from_json_file(file: &Path) -> Result<Self> {
+        if is_archived_path(file) {
+            return Err(Error::Archived(file.to_path_buf()));
+        }
         if !file.is_file()
             || !file
                 .file_name()
@@ -679,6 +692,7 @@ pub fn load_profiles(dir: &Path) -> Result<(Vec<LoadedProfile>, Vec<PathBuf>)> {
         .map(|entry| entry.path())
         .filter(|path| {
             path.is_file()
+                && !is_archived_path(path)
                 && path
                     .file_name()
                     .map(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".json"))
@@ -1288,5 +1302,34 @@ mod tests {
             agent.advertised_model_ids(),
             ["gemma-max", "qlora-max", "qlora-65536"]
         );
+    }
+
+    #[test]
+    fn archived_files_are_ignored_everywhere() {
+        let dir =
+            std::env::temp_dir().join(format!("mai-agentcfg-archived-{}", std::process::id()));
+        let archived = dir.join("archived");
+        std::fs::create_dir_all(&archived).unwrap();
+        let model = dir.join("m.gguf");
+        write_minimal_gguf(&model);
+        let body = |name: &str| {
+            format!(
+                r#"{{ "profile": "{name}", "backend": {{ "kind": "llama-cpp", "config": {{ "executable": "/usr/bin/true" }} }}, "model": {{ "model-path": "{}" }} }}"#,
+                model.display()
+            )
+        };
+        std::fs::write(archived.join("archived-one.json"), body("archived-one")).unwrap();
+        std::fs::write(dir.join("live-one.json"), body("live-one")).unwrap();
+
+        // direct load of an archived path refuses
+        assert!(Profile::load_from_json_file(&archived.join("archived-one.json")).is_err());
+
+        // a directory scan skips the archived tree entirely
+        let (profiles, _files) = load_profiles(&dir).unwrap();
+        let names: Vec<_> = profiles
+            .iter()
+            .map(|p| p.configuration.profile.as_str())
+            .collect();
+        assert_eq!(names, vec!["live-one"]);
     }
 }

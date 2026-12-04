@@ -2008,3 +2008,24 @@ running**; `GET /chat/ --compressed` then triggers ensure → inkling-2-mini loa
   `inkling-2-mini-ud-q8-k-xl-cq8`, both 27B mtp shapes, `qwen3.8-27b-byteshaped-cq8`,
   `qwen3.8-flash-next-ud-q4-k-xl-262k-cq8`): the skill reports them as missing baselines
   (`self-check.sh`, 5 WARN); they stay on their pinned builds until measured.
+
+## 46. Inkling-2-Mini onboarding (2026-12-04, D89) — what was NOT verified
+
+Both profiles ship on `build-vulkan-ee4671584c`. `build-rocm-ee4671584c` was built for the apples-to-apples
+comparison (and kept), but the Vulkan numbers above are the adopted ones; ROCm was not loaded through the
+gateway at all.
+
+* **Load and answer** — both profiles serve through the gateway on spare ports (http 200, non-zero completion;
+  `inkling-2-mini-gsq-rco-iq3-cq8` shows `draft_n 81 / accepted 49` and 33–39 t/s with the DSpark draft).
+  **Not** verified: a long generation, a real 262144-wide prompt, or the multi-caller concurrency the
+  catalogue otherwise assumes.
+* **The DSpark draft is used as-is** (`spec-draft-n-max: 7`, `has_confidence_head: false`, `sample_from_anchor: false`).
+  It was not tuned from a fixed-`n-max` baseline; `7` is the maximum the block layout allows (block_size 8 minus the
+  anchor), not a measured-best `n-max`. A 0-token baseline was not benched with the draft enabled — the gateway
+  measurement (33–39 t/s) is the closest thing to an acceptance-rate measure.
+* **`memory-gib` is a quiet-box number** (22 and 24 GiB), measured as the `MemAvailable` delta at ctx 262144 on a
+  free box. On a live desktop with a 22 GiB resident set the pinning is the whole pool.
+* **The ROCm benchmarks are from `llama-bench` at depth 24576 only** — one run each, `-r 1`; prefill on this shape is
+  noisy (see §45) and was not repeated.
+* **The Q4_K uncensored profile has no speculative draft** — its 27.32 t/s (Vulkan) is a base number, not a
+  spec-enabled one. If a matching draft appears later, it should reuse the same shape as the sq-rco profile.
