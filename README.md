@@ -268,14 +268,16 @@ Since A1/A2 the binary is a **per-profile** property (`backend.config.executable
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
 longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **17 active profiles are all
-Vulkan**, spread over four builds: **8** on `build-vulkan-59b716523f` (12973), **5** on
+Vulkan**, spread over five builds: **7** on `build-vulkan-d0be57c5e3` (13078), **1** on
+`build-vulkan-59b716523f` (12973), **5** on
 `build-vulkan-08dc1cea9e` (12921), **3** on `build-vulkan-ee4671584c` (12949), and **1** on
 `build-vulkan-5f4d222898` (12572) — the last a build of the **unmerged** upstream PR #32891, which
 `kolibri-1.1-q8-cq8` pins because mainline cannot load its architecture yet; it moves to a mainline
 build the day that PR merges (D85), and `docs/model-onboarding.md` §6b is the rule for that case.
 `-rco` in a name is history, not a backend. Two pins are architecture-driven, not preference:
-`qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` needs 12973 because its `qwen4exp` layout requires the `qwen4`
-model class (PR #33626) that only that tree carries, and the kolibri profile needs the PR build for the
+`qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` stays on 12973 because its `qwen4exp` layout requires the
+`qwen4` model class (PR #33626) — mainline carries it by the tip, but the profile was never
+re-benched onto a newer tree, so the pin stands (D93) — and the kolibri profile needs the PR build for the
 same reason. A tree a profile names is **load-bearing**: deleting one makes that profile fail **when it
 is asked to load** (the spawn errors); nothing checks the executable at startup. A further **38 profiles
 are archived** (`static_config_files/archived/` — tracked, skipped by the loader). Unreferenced build
