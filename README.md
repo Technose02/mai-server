@@ -268,7 +268,7 @@ Since A1/A2 the binary is a **per-profile** property (`backend.config.executable
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
 longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **17 active profiles are all
-Vulkan**, spread over five builds: **7** on `build-vulkan-d0be57c5e3` (13078), **1** on
+Vulkan**, spread over five builds: **4** on `build-vulkan-d0be57c5e3` (13078), **4** on
 `build-vulkan-59b716523f` (12973), **5** on
 `build-vulkan-08dc1cea9e` (12921), **3** on `build-vulkan-ee4671584c` (12949), and **1** on
 `build-vulkan-5f4d222898` (12572) — the last a build of the **unmerged** upstream PR #32891, which

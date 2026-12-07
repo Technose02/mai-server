@@ -91,7 +91,11 @@ backend, `--mlock/--mmap/--no-mmap`, `--cache-type-k/v`, ctx via the alias suffi
 
 **6. Adopt.** `scripts/adopt.sh --new-vulkan <tree> --new-rocm <tree> [--all|--profiles …] [--dry-run]`
 repoints each profile's `backend.config.executable` to the tree **of its own backend**, validates the
-JSON, backs up what it touched. Say plainly in the report: the first gateway start after adoption
+JSON, backs up what it touched. **Adoption rule (operator, D94, 2026-12-07): adopt a profile onto the
+new build ONLY if it measured better on it** — the 5 % regression gate is a floor, not a licence: flat
+or worse decode means keep the old pin and report it. Never `--all` when `forks.tsv` has a row without
+checking the dry run first — it repoints fork-pinned profiles too, which is forbidden. Say plainly in
+the report: the first gateway start after adoption
 deletes saved KV blobs, because a blob carries the llama build identity and the startup sweep removes
 what no pinned build matches. The operator rebuilds (`cargo test --release --workspace`) and restarts
 `./run.sh`.
