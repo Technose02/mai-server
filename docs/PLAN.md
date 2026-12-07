@@ -1391,6 +1391,20 @@ against this build. Left out deliberately; a future step can add it as a sibling
 logs 30 `unused tensor` warnings, all `blk.40.*` — the `nextn`/`hc_`/`indexer` tensors of the final
 block that the `qwen4exp` path does not consume without a draft; they are inert, not errors.
 
+**D91 (2026-12-07, operator decision) — the default chat model is `qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8-max`.**
+`.env` `DEFAULT_LLM` moved from `ternary-bonsai-2.5-27b-q2-0-mtp-max` (D84) to the D90 profile with the
+`-max` suffix (= ctx 262144, the slot's `runtime.ctx-size`; D19 transport). Safe as a *desktop*
+default per the standing rule (never a model whose footprint exceeds ~half of RAM): the declared
+`memory-gib` is 52, well under ~62 GiB, and the run.sh reserve of 6 GiB passes at the box's usual
+~117 GiB `MemAvailable`. The operator measured it live and called it "super fast". The persisted
+tracked model (`~/.cache/mai-server/chat_model.json`) already carries the same alias from that live
+use, so the fallback chain (`/model` → tracked → `DEFAULT_LLM`, D44/D76) agrees immediately and the
+next restart resumes on it without a switch. Remember it is multimodal (`completion` + `multimodal`,
+vision + video via the BF16 projector) and ships **without** a speculative draft (D90). The hardcoded
+`DEFAULT_LLM` const in `gw-server/src/lib.rs:40` stays as the historical no-`.env` fallback (D84 did
+not touch it either); `.env` is the deployment default and is gitignored — production runs from a
+different checkout (`/data0/dev/rust/mai-server`), so applying this there is the operator's restart call.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
