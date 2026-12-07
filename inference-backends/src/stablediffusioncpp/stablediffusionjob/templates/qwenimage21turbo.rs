@@ -6,7 +6,8 @@ use crate::stablediffusioncpp::{
 impl StableDiffusionJob {
     pub fn qwen_image_21_turbo_job() -> Self {
         Self {
-            path_to_model: "/model_data/huggingface/AtomicChat/Qwen-Image-2.1-Turbo-GGUF/Qwen-Image-2.1-Turbo-Q8_0.gguf".into(),
+            //path_to_model: "/model_data/huggingface/AtomicChat/Qwen-Image-2.1-Turbo-GGUF/Qwen-Image-2.1-Turbo-Q8_0.gguf".into(),
+            path_to_model: "/model_data/huggingface/AtomicChat/Qwen-Image-2.1-Turbo-GGUF/Qwen-Image-2.1-Turbo-AD-Q4_K.gguf".into(),
             path_to_vae: "/model_data/huggingface/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/vae/qwen_image_2.1_vae_bf16.safetensors".into(),
             text_encoder: TextEncoder::llm("/model_data/huggingface/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/Qwen-Image-2.1-Turbo-Uncensored-Q8_0.gguf"),
             vision_encoder: VisionEncoder::llm_vision("/model_data/huggingface/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/mmproj-Qwen-Image-2.1-Turbo-Uncensored-BF16.gguf"),

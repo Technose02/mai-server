@@ -8,8 +8,9 @@ use crate::stablediffusioncpp::{
 impl StableDiffusionJob {
     pub fn qwen_image_21_job() -> Self {
         Self {
-            path_to_model: "/model_data/huggingface/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/qwen-image-2.1-UC-Q8_0.gguf".into(),
-            path_to_vae: "/model_data/huggingface/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/vae/qwen_image_2.1_vae_bf16.safetensors".into(),
+            //path_to_model: "/model_data/huggingface/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/qwen-image-2.1-UC-Q8_0.gguf".into(),
+            path_to_model: "/model_data/huggingface/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/qwen-image-2.1-UC-Q4_K_M.gguf".into(),
+            path_to_vae: "/model_data/huggingface/Comfy-Org/Qwen-Image-2.1/vae/qwen_image_2.1_vae_bf16.safetensors".into(),
             text_encoder: TextEncoder::llm("/model_data/huggingface/HauhauCS/Qwen3VL-8B-Uncensored-HauhauCS-Aggressive/Qwen3VL-8B-Uncensored-HauhauCS-Aggressive-BF16.gguf"),
             vision_encoder: VisionEncoder::llm_vision("/model_data/huggingface/HauhauCS/Qwen3VL-8B-Uncensored-HauhauCS-Aggressive/Qwen3VL-8B-Uncensored-HauhauCS-Aggressive-mmproj-f16.gguf"),
             cfg_scale: 1.0,
