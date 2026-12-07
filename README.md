@@ -273,7 +273,9 @@ backend. The stamp is per **binary**, and the binaries differ in build too: 43 p
 `build-{vulkan,rocm}-b94959a64d` (build 12557), `inkling-2-mini-ud-q8-k-xl-cq8` pins
 `build-vulkan-af5c58347f` (12679) because its `inkling2_loop` layout needs newer llama.cpp,
 `ternary-bonsai-2.5-27b-q2-0-mtp` sits on `build-vulkan-808d1fed52` (12863) and
-`qwen3.8-flash-next-ud-q4-k-xl-262k-cq8` on `build-vulkan-9a278b02b8` (12855) — so a tree a profile
+`qwen3.8-flash-next-ud-q4-k-xl-262k-cq8` on `build-vulkan-9a278b02b8` (12855), and
+`qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` on `build-vulkan-59b716523f` (12973) because its `qwen4exp`
+architecture needs the `qwen4` model class (PR #33626) that only that tree carries — so a tree a profile
 names is load-bearing, and deleting one makes that profile fail **when it is asked to load** (the spawn
 errors); nothing checks the executable at startup. Two profiles are special: `kolibri-1.1-q8` and its
 `-cq8` sibling pin `build-vulkan-5f4d222898`, a build of the **unmerged** upstream PR #32891, because

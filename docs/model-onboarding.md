@@ -100,6 +100,19 @@ enough, it needed #32694 *and* #32704, because without the latter the second and
 looped layers lose the per-expert NVFP4 scales (unsloth measures perplexity 130 instead of 7.65). A
 build that "loads" a model can still be wrong about it.
 
+**A model class can be newer than the build the catalogue already pins.** Qwen4-35B-A3B (D90) is
+`qwen4exp`, and the `qwen4` model class landed in PR #33626 (`74e7f4465`). String-scanning each pinned
+`libllama.so` showed `build-vulkan-59b716523f` (b12973) carries `qwen4` *and* `qwen4exp`, while
+`ee4671584c`, `5f4d222898` and `08dc1cea9e` carry only `qwen4exp` — so the profile had to pin
+`59b716523f`, the tree the rest of the current catalogue already uses. The check is one `grep`:
+
+```bash
+strings -a /data0/inference/llama.cpp/build-vulkan-<sha>/bin/libllama.so.1 | grep -oE '^qwen[0-9]+[a-z0-9_]*$' | sort -u
+```
+
+A model that *loads* is not a model that *answers correctly* (the Inkling lesson above) — but a model
+whose arch string is absent from the binary will not load at all, so check the arch string first.
+
 ## 3. Prove the load through the gateway, on a bounded job
 
 `tools/probes/gateway-load-probe.sh` starts a spare-port gateway (`--no-https --port 18443`, backend

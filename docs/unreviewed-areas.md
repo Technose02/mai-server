@@ -2029,3 +2029,42 @@ gateway at all.
   noisy (see §45) and was not repeated.
 * **The Q4_K uncensored profile has no speculative draft** — its 27.32 t/s (Vulkan) is a base number, not a
   spec-enabled one. If a matching draft appears later, it should reuse the same shape as the sq-rco profile.
+
+## 47. Qwen4-35B-A3B-Uncensored onboarding (2026-12-07, D90) — what was NOT verified
+
+The profile `qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` ships on `build-vulkan-59b716523f` (b12973).
+
+* **`memory-gib: 52` is an estimate, not a measurement.** It was never measured as the `MemAvailable`
+  delta of a gateway load at ctx 262144 on this box. The real number needs a bounded probe job (§1 D):
+  start the gateway on spare ports with this profile, read `MemAvailable` before and after the load,
+  and restate the declaration. Until then the guard's reserve is the only thing keeping a too-small
+  declaration from OOMing the box — and 52 is *above* the 38.58 GB weights + projector, so it is
+  conservative, but the KV/compute share is unmeasured on this `qwen4exp` hybrid.
+* **No gateway-through verification.** The model was loaded directly with `llama-server` on the spare
+  port 11997 (multimodal load confirmed, 1-token generation at 42.4 t/s), but the profile was **not**
+  served through the gateway (`/{slot}/api/v1/chat/completions`), so the `ensure_requested…` path,
+  the KV save/restore protocol, the §9 case table and the chat-UI ensure are all untested for this
+  profile. A `gateway-check.sh` run is the next step.
+* **The 262144 ctx was never loaded.** The probe ran at `--ctx-size 4096`. `qwen4exp` is a hybrid
+  (DSA indexer + SSM layers); the KV footprint at full ctx is unmeasured, and the `memory-gib` estimate
+  assumes q8_0 KV does not blow past the estimate at 262144. A real 262144-wide prompt was not sent.
+* **No long generation, no concurrency.** One 1-token completion was verified; multi-caller behaviour
+  (the catalogue's `--parallel 1` invariant) and a sustained decode were not exercised.
+* **The MTP/engram drafts are not wired.** The repo ships `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` and
+  `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, and the model bundles `blk.40.nextn.*` tensors (logged
+  as *unused* by the loader because no draft is loaded). Whether `spec-type: draft-mtp` with the MTP
+  file (or the in-model nextn path) actually accelerates this build is unmeasured; the profile ships
+  without speculation, matching the `inkling-2-mini-uncensored-ad-q4-k-cq8` shape.
+* **`vocab-type: 2` (BPE) is asserted, not derived.** The GGUF carries `tokenizer.ggml.model` but the
+  gateway's `vocab_type` is an opaque override carried through to `/v1/models`; it was set to `2` to
+  match the catalogue's BPE models. Whether llama.cpp's `llama_vocab_type()` actually returns BPE for
+  this tokenizer was not cross-checked against a `/props` field (the probe's `/props` does not expose
+  `model_vocab_type` in the fields inspected).
+* **The 30 `unused tensor` warnings (`blk.40.*`) are assumed inert.** They are the `nextn`/`hc_`/
+  `indexer` tensors of the final block that the `qwen4exp` path does not consume without a draft. No
+  accuracy regression was measured with and without them; the assumption is that they are simply not
+  loaded, not that loading them would change behaviour.
+* **Backend choice is inherited, not measured.** Vulkan is pinned because `59b716523f` is the tree the
+  catalogue already uses and it carries the `qwen4` arch; a ROCm-vs-Vulkan decode comparison for this
+  specific model (the D89-style `ab.sh` run) was not performed. Per D52 Vulkan is the serving backend
+  on this box, so this is consistent, but it is not a measurement for *this* model.

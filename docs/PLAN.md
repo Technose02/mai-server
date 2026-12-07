@@ -1350,6 +1350,47 @@ the dspark profile shows `draft_n 81 / accepted 49` and `33–39 t/s` against th
 tg128 31.07 vs 23.50 (1.32×); uncensored-ad pp512 423.90 vs 274.70 (1.54×), tg128 27.32 vs 19.99 (1.37×) at
 depth 24576. `mlock` everywhere (both shard sets fit pinned; mmap+GPU-experts is not a candidate here).
 
+**D90 (2026-12-07) — `qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` joins the catalogue on `build-vulkan-59b716523f`.**
+AtomicChat's `Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf` (38.58 GB, 1 shard, `qwen4exp`, 41 layers,
+`n_ctx_train` 1048576, 56.4 B params) with unsloth's `Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf` projector
+(902.8 MB). Shape follows the `-cq8` convention exactly (the `inkling-2-mini-uncensored-ad-q4-k-cq8`
+sibling): `ctx-size: 262144` (the `-max` suffix), `load-mode: mlock`, `q8_0` KV, `vocab-type: 2`,
+`completion` + `multimodal`, `listed-variants: ["max"]`, request defaults `temp 1.0 / top-k 20 /
+top-p 0.95 / min-p 0.0` (the GGUF's own `general.sampling.*` and the unsloth Qwen4 recommendation).
+
+**The build is pinned to `59b716523f` (b12973) because it is the only tree that carries the `qwen4`
+architecture.** Verified by string-scanning each pinned `libllama.so`: `build-vulkan-59b716523f` lists
+`qwen4` *and* `qwen4exp`; `build-vulkan-ee4671584c`, `build-vulkan-5f4d222898` and
+`build-vulkan-08dc1cea9e` list only `qwen4exp` (no plain `qwen4`). The model's `general.architecture`
+is `qwen4exp`, so any of those four would load it — but `59b716523f` is the tree the rest of the
+current catalogue already pins (flint, inkling-ud, byteshaped, gsq-rco, swift15, flash-next,
+ternary-bonsai), so pinning here adds no new build identity. The `qwen4` model class was added by
+PR #33626 (`74e7f4465 model: qwen4`), which `git merge-base --is-ancestor` confirms is in
+`59b716523f` but **not** in `ee4671584c` — so this profile would *not* load on the Inkling build.
+
+**`memory-gib: 52` is an estimate, not a measurement.** The 38.58 GB Q4_K_M weights plus the ~0.9 GB
+projector, q8_0 KV at ctx 262144 on a `qwen4exp` hybrid (the DSA/indexer + SSM layers do not all pay
+dense KV), and compute/graph buffers. The real number is the `MemAvailable` delta of a gateway load at
+ctx 262144 on this box, which has **not** been run (see `unreviewed-areas.md` §47). Until then the
+declaration is the conservative placeholder; the memory guard will refuse a start that does not fit,
+which is the safe failure. `mlock` is correct here: the shard set (38.58 GB) fits pinned, so there is
+no `mmap`+GPU-experts refusal to worry about.
+
+**No speculative draft.** The repo ships `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (2.0 GB) and an
+`engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file` (21.8 GB), but neither is wired: the AtomicChat model
+bundles its own `nextn` MTP tensors inside `blk.40` (verified — `llama-gguf` lists
+`blk.40.nextn.{eh_proj,enorm,hc_head_*,hnorm}` and the loader logs them as *unused* because no draft
+is loaded), and a separate draft file would need `spec-type: draft-mtp` + `model-draft` measured
+against this build. Left out deliberately; a future step can add it as a sibling or an alias.
+
+**The mmproj loads and the model answers.** Verified on the spare port 11997 with
+`build-vulkan-59b716523f/bin/llama-server --model …AD-Q4_K_M.gguf --mmproj …mmproj-BF16.gguf --jinja
+--ctx-size 4096 -ngl 99`: `loaded multimodal model`, `modalities {vision:true, video:true}`,
+`chat_template_caps` advertises `supports_tools`, `supports_reasoning_effort`,
+`supports_preserve_reasoning`, and a 1-token generation completed (42.4 t/s prompt eval). The loader
+logs 30 `unused tensor` warnings, all `blk.40.*` — the `nextn`/`hc_`/`indexer` tensors of the final
+block that the `qwen4exp` path does not consume without a draft; they are inert, not errors.
+
 ## 3. Target architecture (one paragraph)
 
 An **agent** owns the whole fixed configuration. Agents whose `identity` (model path, mmproj,
