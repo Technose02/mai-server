@@ -78,7 +78,8 @@ for t in $want; do
   if echo "$have" | grep -qx "$t"; then printf '%s\tIN-CATALOGUE\n' "$t" >> "$tmp"
   else printf '%s\tNOT-IN-CATALOGUE (blocked or removed)\n' "$t" >> "$tmp"; fi
 done
-awk -F'\t' -v want=" $want " 'NR>1 && $11>='"$min_gib"' { p=$1; if (index(want, " " p " ") == 0) print p "\tCANDIDATE (" $11 " GiB, " $3 ", " $12 ")"; }' \
+wantf=$(echo $want | tr '\n' ' ')
+awk -F'\t' -v want=" $wantf " 'NR>1 && $11>='"$min_gib"' { p=$1; if (index(want, " " p " ") == 0) print p "\tCANDIDATE (" $11 " GiB, " $3 ", " $12 ")"; }' \
   "$DATA/inventory.tsv" | sort -k2,2nr | head -12 >> "$tmp"
 mv "$tmp" "$DATA/targets.tsv"
 

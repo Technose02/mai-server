@@ -1,2 +1,2 @@
 # profile	repo	branch	ref	commit	why	mainline-marker(file:grep)
-kolibri-1.1-q8	https://github.com/hirschsn/llama.cpp	sh/kolibri-1.1	refs/forks/hirschsn/kolibri-1.1	5f4d222898ddb12cf581edf1b7e841d80e0b2e17	PR #32891 model : add Kolibri-1.1 support (open, mergeable_state=dirty)	src/models/kolibri1.cpp:n_layer_dense_lead
+kolibri-1.1-q8-cq8	https://github.com/hirschsn/llama.cpp	sh/kolibri-1.1	refs/forks/hirschsn/kolibri-1.1	d7461c9a3efc301a3b535f92e53bc3d88dbcd41f	PR #32891 model : add Bienenelfe-1.1 support (open, head d7461c9a3e, rebased onto the Kolibri->Bienenelfe rename a9760f820; updated 2026-12-11)	src/models/bienenelfe1.cpp:n_layer_dense_lead

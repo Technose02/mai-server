@@ -1,0 +1,34 @@
+{
+  "profile": "qwen4-35b-a3b-gsq-rco-iq3-xxs-cq8",
+  "listed-variants": [
+    "max"
+  ],
+  "model": {
+    "model-path": "/model_data/huggingface/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-d264076740/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 262144,
+    "load-mode": "mlock",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "memory-gib": 40
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 20,
+    "top-p": 0.95,
+    "min-p": 0.0,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0
+  },
+  "capabilities": [
+    "completion"
+  ],
+  "vocab-type": 2
+}

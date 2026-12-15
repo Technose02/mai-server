@@ -20,7 +20,7 @@ mkdir -p "$LOGS" 2>/dev/null
 
 # Default important-profile list. inventory.sh keeps data/targets.tsv in sync with the catalogue,
 # and that file wins over this default.
-TARGETS_DEFAULT="qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 flint-q8-cq8 inkling-2-mini-ud-q8-k-xl-cq8 qwen3.8-27b-swift15-gsq-rco-iq3-cq8 qwen3.8-27b-gsq-rco-iq3-cq8 qwen3.8-27b-byteshaped-cq8 ternary-bonsai-2.5-27b-q2-0-mtp kolibri-1.1-q8"
+TARGETS_DEFAULT="qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 flint-q8-cq8 inkling-2-mini-ud-q8-k-xl-cq8 qwen3.8-27b-swift15-gsq-rco-iq3-cq8 qwen3.8-27b-gsq-rco-iq3-cq8 qwen3.8-27b-byteshaped-cq8 ternary-bonsai-2.5-27b-q2-0-mtp kolibri-1.1-q8-cq8"
 targets() {
   if [ -f "$DATA/targets.tsv" ]; then
     awk -F'\t' '$2 ~ /IN-CATALOGUE|NOT-IN-CATALOGUE/ {print $1}' "$DATA/targets.tsv"

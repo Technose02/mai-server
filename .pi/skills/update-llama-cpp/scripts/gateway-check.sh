@@ -2,8 +2,10 @@
 # Production-shape acceptance: one real request through the gateway, on probe ports, then sweep.
 # This is the last step of a cycle - it proves the adopted config serves, not just that the engine loads.
 # Usage: gateway-check.sh <profile|alias> [--slot slot-1] [--depth 8192] [--max-tokens 64] [--keep]
-# Note: the catalogue is embedded at compile time, so after adopt.sh the binary must be rebuilt
-# (cargo build --release -p gw-server) or the gateway will serve the OLD executable.
+# Note: the catalogue DIRECTORY is resolved at compile time (gw-server/src/main.rs:495-497,
+# env!("CARGO_MANIFEST_DIR")) but the JSON is read at RUN time by staticmodelconfig::load_profiles
+# (verified 2026-11-30) - a catalogue edit needs NO rebuild; rebuild (cargo build --release -p
+# gw-server) only if Rust code changed.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 guard_self "$T_GW" "$@"
 

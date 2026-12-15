@@ -1,6 +1,6 @@
 ---
 name: update-llama-cpp
-description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check important profiles (qwen3.8-flash-next-ud-q4-k-xl-262k-cq8, flint-q8-cq8, inkling-2-mini-ud-q8-k-xl-cq8, qwen3.8-27b-swift15-gsq-rco-iq3-cq8, qwen3.8-27b-gsq-rco-iq3-cq8, qwen3.8-27b-byteshaped-cq8, ternary-bonsai-2.5-27b-q2-0-mtp, kolibri-1.1-q8), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
+description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check important profiles (qwen3.8-flash-next-ud-q4-k-xl-262k-cq8, flint-q8-cq8, inkling-2-mini-ud-q8-k-xl-cq8, qwen3.8-27b-swift15-gsq-rco-iq3-cq8, qwen3.8-27b-gsq-rco-iq3-cq8, qwen3.8-27b-byteshaped-cq8, ternary-bonsai-2.5-27b-q2-0-mtp, kolibri-1.1-q8-cq8), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
 compatibility: Linux box with /data0/inference/llama.cpp (build_*_versioned.sh, builds.csv), jq, hipconfig, rocm-smi, and the mai-server-vibe gateway; AMD gfx1151 unified memory, no separate VRAM.
 ---
 
@@ -158,16 +158,25 @@ reason, mainline marker `file:string`), then `fork-build.sh <profile> both`. Rul
 
 ## kolibri-1.1 — served by a fork build, MUST move to mainline as soon as it lands
 
-`scripts/kolibri-check.sh` and `scripts/fork-check.sh` decide each cycle. Status 2026-11-30: **servable,
-but only on the PR build** — mainline still lacks `leading_dense_block_count`, so `kolibri1.cpp` creates
+`scripts/kolibri-check.sh` and `scripts/fork-check.sh` decide each cycle. Status 2026-12-15: **servable,
+but only on the PR build** — mainline still lacks `leading_dense_block_count`, so the model creates
 `blk.0.ffn_gate_inp.weight` for a layer that is dense and the load dies at tensor init. The profile
-`kolibri-1.1-q8` therefore pins `build-vulkan-5f4d222898` (= PR #32891, head `hirschsn/llama.cpp`
-`sh/kolibri-1.1`). Fingerprint to check every cycle, first thing:
-`git -C /data0/inference/llama.cpp grep -c n_layer_dense_lead origin/master -- src/models/kolibri1.cpp`
-→ non-zero (or `merge-base --is-ancestor 5f4d222898 origin/master`) means **patch the profile to
-mainline now**: build the tip, load gate, `adopt.sh --profiles kolibri-1.1-q8 --new-vulkan <tip tree>`,
+`kolibri-1.1-q8-cq8` therefore pins `build-vulkan-d7461c9a3e` (= PR #32891 head, updated 2026-12-15;
+previously `build-vulkan-5f4d222898`, archived). Upstream moved under it twice since 2026-11-30:
+`a9760f820` "model : rename Kolibri to Bienenelfe (#34301)"; PR #32891 was renamed "model : add
+Bienenelfe-1.1 support" and rebased onto that rename (head `d7461c9a3e`, updated 2026-12-11,
+still open). This cycle's A/B (fork head vs `5f4d222898`, idle box): decode 35.65 → 35.47 (−0.5 %,
+flat, gate passed), structured 34.85 → 34.88, prefill 266.4 → 263.4; load gate clean (51/51 layers,
+Vulkan0 75912 MiB, 78 GiB declared stands); gateway acceptance http 200.
+Fingerprint to check every cycle, first thing:
+`git -C /data0/inference/llama.cpp grep -c n_layer_dense_lead origin/master -- src/models/bienenelfe1.cpp`
+→ non-zero (or `merge-base --is-ancestor <PR head> origin/master`) means **patch the profile to
+mainline now**: build the tip, load gate, `adopt.sh --profiles kolibri-1.1-q8-cq8 --new-vulkan <tip tree>`,
 then `builds-audit.sh --archive` and drop the `forks.tsv` row. Fork builds of a PR are a stop-gap with a
-named owner; leaving one pinned after the merge is the failure this section exists to prevent.
+named owner; leaving one pinned after the merge is the failure this section exists to prevent. The
+`forks.tsv` marker must name the file as it exists on **master** — after the rename that is
+`src/models/bienenelfe1.cpp`, not the fork's `src/models/kolibri1.cpp`, or the merge check can never
+match.
 
 Vulkan, not ROCm, for this one: measured on the fork build, prefill parity but decode 37.28 vs 29.96 t/s
 at depth 0 and 34.42 vs 28.57 at 2048 — and the PR adds no ggml-vulkan code, so the Vulkan build is the
