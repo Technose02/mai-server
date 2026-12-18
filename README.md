@@ -268,11 +268,11 @@ Since A1/A2 the binary is a **per-profile** property (`backend.config.executable
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
 longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **18 active profiles are all
-Vulkan**, spread over seven builds: **5** on `build-vulkan-08dc1cea9e` (12921), **3** on
-`build-vulkan-0da2b846c5` (13326), **3** on `build-vulkan-26c4f74c72` (13407, the tip: flint,
-swift15 and inkling-ud adopted — flat/tie or better decode, D97), **3** on
-`build-vulkan-ee4671584c` (12949), **2** on `build-vulkan-ca09e073df` (13356), **1** on
-`build-vulkan-59b716523f` (12973) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the
+Vulkan**, spread over eight builds: **5** on `build-vulkan-08dc1cea9e` (12921), **3** on
+`build-vulkan-ee4671584c` (12949), **2** on `build-vulkan-0da2b846c5` (13326), **2** on
+`build-vulkan-ca09e073df` (13356), **2** on `build-vulkan-26c4f74c72` (13407: flint and swift15),
+**2** on `build-vulkan-0e66caddc7` (13449, the tip: inkling-ud and flash-next adopted, D98),
+**1** on `build-vulkan-59b716523f` (12973) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the
 **unmerged** upstream PR #32891 (head
 `d7461c9a3e`: renamed to Bienenelfe-1.1 and rebased onto the Kolibri→Bienenelfe rename), which
 `kolibri-1.1-q8-cq8` pins because mainline cannot load its architecture yet; it moves to a mainline
