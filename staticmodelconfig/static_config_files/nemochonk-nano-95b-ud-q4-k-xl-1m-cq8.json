@@ -1,0 +1,67 @@
+{
+  "profile": "nemochonk-nano-95b-ud-q4-k-xl-1m-cq8",
+  "listed-variants": [
+    "1048576"
+  ],
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/mmproj-BF16.gguf",
+    "model-draft": "/model_data/huggingface/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-d0a75b311e/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 1048576,
+    "load-mode": "mlock",
+    "spec-type": "draft-mtp",
+    "spec-draft-n-max": 1,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "cache-ram": 2048,
+    "memory-gib": 68
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 0,
+    "top-p": 1.0,
+    "min-p": 0.005,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0,
+    "reasoning-effort": "high"
+  },
+  "capabilities": [
+    "completion",
+    "multimodal"
+  ],
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "nemochonk-nano-95b-low-ud-q4-k-xl-1m-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 0,
+        "top-p": 1.0,
+        "min-p": 0.005,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "low"
+      }
+    },
+    {
+      "name": "nemochonk-nano-95b-max-ud-q4-k-xl-1m-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 0,
+        "top-p": 1.0,
+        "min-p": 0.005,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "max"
+      }
+    }
+  ]
+}
