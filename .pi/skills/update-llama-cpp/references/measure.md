@@ -156,9 +156,16 @@ fine. One PP per invocation on the 74 GiB shape, and re-run before believing a p
 
 ## 7. Decisions this skill must not re-open (from docs/PLAN.md)
 
-- Vulkan for LLM serving; ROCm is not a serving candidate (D52) — keep it only for prefill-heavy work.
-- `mlock` default for GPU-offloaded slots; `mmap` + GPU experts refused (> 60 GiB Vulkan, fatal ROCm) —
-  `ALLOW_LARGE_MMAP=1` is the operator's deliberate cold-box override.
+> **ROCm 10.2 note (2026-12-21):** the box now runs ROCm 10.2.0 with native gfx1151 support and
+> `amd-ttm` unified memory. All ROCm numbers and failure shapes below (D52, `MODE=gpu` hangs, fatal
+> `mmap` + GPU experts) were measured on ROCm 7.2.4 and must be re-measured on a fresh
+> `build-rocm-<sha10>` before they are used to reject or accept ROCm. Never set
+> `HSA_OVERRIDE_GFX_VERSION` on 10.2 (native gfx1151).
+
+- Vulkan for LLM serving; ROCm is not a serving candidate (D52) — keep it only for prefill-heavy work
+  (provisional until re-measured on ROCm 10.2).
+- `mlock` default for GPU-offloaded slots; `mmap` + GPU experts refused (> 60 GiB Vulkan; ROCm fatal
+  observation from 7.2.4) — `ALLOW_LARGE_MMAP=1` is the operator's deliberate cold-box override.
 - No wall-clock timeouts on load/save/restore; a refusal is attempted once with its reason (D20/D68).
 - `slots.count` stays S=1; a stream-key registry, if ever built, is keyed by slot (D70-D72).
 - Do not re-add the eager SD restore in `stablediffusionrouter.rs`; the pool guard lives until the

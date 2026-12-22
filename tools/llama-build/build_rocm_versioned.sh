@@ -61,7 +61,7 @@ trap cleanup EXIT
 # `option()` and no source reference for VULKAN_AMD_COMPAT / GGML_HIP_ROCWMMA_FATTN), so they are
 # dropped rather than silently ignored. HIP_LAUNCH_BLOCKING=1 is a debug switch that serialises
 # kernels; it has no place in a build that produces speed numbers.
-export HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-11.5.1}"
+# ROCm 10.2 supports gfx1151 natively; do not set HSA_OVERRIDE_GFX_VERSION (old 7.2.4 workaround).
 
 CMAKE_ARGS=(
     -G Ninja

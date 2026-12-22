@@ -66,7 +66,9 @@ quant change means `memory-gib` moves and the load gate must be re-measured, not
 `build-vulkan-<sha10>` / `build-rocm-<sha10>`, never in place, never deleted, idempotent (an
 existing complete tree is skipped). It verifies `bin/llama-server` exists **and** that every
 `libllama/libggml/libmtmd` resolves inside that tree (a stale tree silently loads a deleted sibling's
-library). Compiling is never the memory constraint.
+library). Compiling is never the memory constraint. On this box ROCm is 10.2.0 with native gfx1151:
+`build_rocm_versioned.sh` must **not** set `HSA_OVERRIDE_GFX_VERSION` (the old 7.2.4 workaround);
+remove it in both `/data0/inference/llama.cpp/` and `tools/llama-build/` before a ROCm build.
 
 **3. Load gate, per target.** `scripts/probe-load.sh <profile> --executable <new tree>/bin/llama-server`
 spawns the captured production argv on the spare arm port and prints the load lines, the device
@@ -150,10 +152,11 @@ reason, mainline marker `file:string`), then `fork-build.sh <profile> both`. Rul
   listeners) and never `pkill -f`.
 - Chat bodies go through `payload()` into a file; an inline `-d "$(…)"` truncates and the gateway
   answers `error deserializing payload … trailing characters`.
-- `mlock` is the default; `mmap` + GPU experts is a refused shape (> 60 GiB on Vulkan, fatal on ROCm).
-  Size a model by its whole shard set — shard 1 of a split GGUF is ~10 MB.
+- `mlock` is the default; `mmap` + GPU experts is a refused shape (> 60 GiB on Vulkan), and the
+  ROCm refusal/hang observations were measured on ROCm 7.2.4 — re-measure them on ROCm 10.2 before
+  changing this rule. Size a model by its whole shard set — shard 1 of a split GGUF is ~10 MB.
 - Vulkan serves LLMs; ROCm keeps only the `-lm none` fast path (best prefill, 111 GiB resident) and
-  wins decode only on the 104 GiB MoE shape.
+  wins decode only on the 104 GiB MoE shape — these are ROCm 7.2.4 numbers, not a ROCm 10.2 verdict.
 - A profile's declared `memory-gib` is what a start *consumes*; re-measure it whenever the build or
   the load-mode changes, never carry the old number.
 

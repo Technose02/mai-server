@@ -276,10 +276,10 @@ Since A1/A2 the binary is a **per-profile** property (`backend.config.executable
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
 longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **18 active profiles are all
-Vulkan**, spread over eight builds: **5** on `build-vulkan-08dc1cea9e` (12921), **3** on
-`build-vulkan-ee4671584c` (12949), **2** on `build-vulkan-0da2b846c5` (13326), **2** on
-`build-vulkan-ca09e073df` (13356), **2** on `build-vulkan-26c4f74c72` (13407: flint and swift15),
-**2** on `build-vulkan-0e66caddc7` (13449, the tip: inkling-ud and flash-next adopted, D98),
+Vulkan**, spread over seven builds: **5** on
+`build-vulkan-08dc1cea9e` (12921), **3** on `build-vulkan-ee4671584c` (12949), **2** on
+`build-vulkan-0da2b846c5` (13326), **2** on `build-vulkan-ca09e073df` (13356), **4** on
+`build-vulkan-d0a75b311e` (13562, the tip: flint, swift15, inkling-ud and flash-next adopted, D99),
 **1** on `build-vulkan-59b716523f` (12973) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the
 **unmerged** upstream PR #32891 (head
 `d7461c9a3e`: renamed to Bienenelfe-1.1 and rebased onto the Kolibri→Bienenelfe rename), which
@@ -371,7 +371,7 @@ policy line):
 | variable | meaning | default |
 | --- | --- | --- |
 | `MAI_SERVER_APIKEY` / `MAI_SERVER_NO_APIKEY` | client key (`.env`) | — |
-| `LLAMACPP_EXECDIR_LLM` | directory containing `build-vulkan/` / `build-rocm/` | `/data0/inference/llama.cpp` |
+| `LLAMACPP_EXECDIR_LLM` | directory containing the versioned trees `build-vulkan-<sha10>/` / `build-rocm-<sha10>/` | `/data0/inference/llama.cpp` |
 | `DEFAULT_LLM` | the default language model (model-less requests; the chat route falls back to it) | `qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8-max` |
 | `DEFAULT_EMBEDDINGS` | the default embeddings model (model-less `/api/v1/embeddings`; what `--eager-embeddings` starts) | `bge-m3` |
 | `SD_CLI_EXECUTABLE` | full path of the `sd-cli` used by `POST /api/sd/{config}` — **no default, no build guess** (the path is what names vulkan/rocm). Unset/unusable → the route answers `503` with that reason | — |
@@ -382,6 +382,8 @@ Backend environment is intentionally minimal: the launchers export only
 `GGML_VK_VISIBLE_DEVICES=0` (and `RADV_PERFTEST` stays unset so Mesa's default GTT spill is in
 effect); ROCm gets nothing (no `HSA_OVERRIDE_GFX_VERSION`, no `HIP_LAUNCH_BLOCKING`; gfx1151 is
 native on ROCm 10.2).
+The former `environment_args` helper no longer exists; per-profile `backend.config.env`
+is merged over the gateway environment by `defaultmodelsservice.rs`.
 
 ---
 

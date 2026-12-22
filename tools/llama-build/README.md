@@ -40,7 +40,8 @@ silently accepted.
 
 Flags verified against the source on 2026-11-19: `VULKAN_AMD_COMPAT` and `GGML_HIP_ROCWMMA_FATTN`
 no longer exist upstream (no `option()`, no source reference) and are dropped;
-`HIP_LAUNCH_BLOCKING=1` is a debug switch and is dropped from the build; `BUILD_SHARED_LIBS` is
+`HIP_LAUNCH_BLOCKING=1` is a debug switch and is dropped from the build; `HSA_OVERRIDE_GFX_VERSION`
+is no longer set (gfx1151 is native on ROCm 10.2); `BUILD_SHARED_LIBS` is
 passed explicitly (upstream now defaults it ON on Linux) so a default change cannot silently switch
 the shape.
 
