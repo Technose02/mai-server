@@ -275,11 +275,12 @@ PLAIN=1 ./run.sh
 Since A1/A2 the binary is a **per-profile** property (`backend.config.executable`) and the gateway
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
-longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **18 active profiles are all
-Vulkan**, spread over seven builds: **5** on
+longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **21 active profiles are all
+Vulkan**, spread over eight builds: **5** on
 `build-vulkan-08dc1cea9e` (12921), **3** on `build-vulkan-ee4671584c` (12949), **2** on
-`build-vulkan-0da2b846c5` (13326), **2** on `build-vulkan-ca09e073df` (13356), **4** on
-`build-vulkan-d0a75b311e` (13562, the tip: flint, swift15, inkling-ud and flash-next adopted, D99),
+`build-vulkan-0da2b846c5` (13326), **2** on `build-vulkan-ca09e073df` (13356), **3** on
+`build-vulkan-d0a75b311e` (13562: the three NemoChonk-Nano-95B profiles), **4** on
+`build-vulkan-eab7ba7ffc` (13604, the tip: flint, swift15, inkling-ud and flash-next adopted, D100),
 **1** on `build-vulkan-59b716523f` (12973) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the
 **unmerged** upstream PR #32891 (head
 `d7461c9a3e`: renamed to Bienenelfe-1.1 and rebased onto the Kolibri→Bienenelfe rename), which

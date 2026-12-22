@@ -8,6 +8,9 @@ ternary-bonsai-2.5-27b-q2-0-mtp	IN-CATALOGUE
 kolibri-1.1-q8-cq8	IN-CATALOGUE
 inkling-2-mini-gsq-rco-iq3-cq8	CANDIDATE (10.6 GiB, vulkan, completion,multimodal)
 inkling-2-mini-uncensored-ad-q4-k-cq8	CANDIDATE (15.4 GiB, vulkan, completion,multimodal)
+nemochonk-nano-95b-ud-q4-k-xl-1m-cq8	CANDIDATE (49.7 GiB, vulkan, completion,multimodal)
+nemochonk-nano-95b-ud-q4-k-xl-262k-cq8	CANDIDATE (49.7 GiB, vulkan, completion,multimodal)
+nemochonk-nano-95b-ud-q8-k-xl-1m-cq8	CANDIDATE (54.0 GiB, vulkan, completion,multimodal)
 qwen3-embedding-8B	CANDIDATE (14.1 GiB, vulkan, completion)
 qwen3.8-27b-ud-q4-k-xl	CANDIDATE (16.4 GiB, vulkan, completion,multimodal)
 qwen3.8-27b-ud-q4-k-xl-cq8	CANDIDATE (16.4 GiB, vulkan, completion,multimodal)
