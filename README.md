@@ -276,21 +276,21 @@ Since A1/A2 the binary is a **per-profile** property (`backend.config.executable
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
 longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **21 active profiles are all
-Vulkan**, spread over eight builds: **5** on
-`build-vulkan-08dc1cea9e` (12921), **3** on `build-vulkan-ee4671584c` (12949), **2** on
-`build-vulkan-0da2b846c5` (13326), **2** on `build-vulkan-ca09e073df` (13356), **3** on
-`build-vulkan-d0a75b311e` (13562: the three NemoChonk-Nano-95B profiles), **4** on
-`build-vulkan-eab7ba7ffc` (13604, the tip: flint, swift15, inkling-ud and flash-next adopted, D100),
-**1** on `build-vulkan-59b716523f` (12973) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the
-**unmerged** upstream PR #32891 (head
+Vulkan**, spread over four builds: **17** on `build-vulkan-eab7ba7ffc` (13604, the tip: flint,
+swift15, inkling-ud and flash-next adopted in D100; the three NemoChonk-Nano-95B profiles,
+bge-m3, qwen3-embedding-8B, both Inkling-2-Mini variants, the four qwen3.8-27B variants and both
+qwen4-35B variants adopted in D101), **2** on `build-vulkan-0da2b846c5` (13326: byteshaped and
+ternary, both slower on 13604), **1** on `build-vulkan-ca09e073df` (13356: gsq-rco, slower on
+13604) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the **unmerged** upstream
+PR #32891 (head
 `d7461c9a3e`: renamed to Bienenelfe-1.1 and rebased onto the Kolibri→Bienenelfe rename), which
 `kolibri-1.1-q8-cq8` pins because mainline cannot load its architecture yet; it moves to a mainline
 build the day that PR merges (D85), and `docs/model-onboarding.md` §6b is the rule for that case.
-`-rco` in a name is history, not a backend. Two pins are architecture-driven, not preference:
-`qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` stays on 12973 because its `qwen4exp` layout requires the
-`qwen4` model class (PR #33626) — mainline carries it by the tip, but the profile measured −0.2 % on
-13119, so the old pin stands (D94) — and the kolibri profile needs the PR build for the
-same reason. A tree a profile names is **load-bearing**: deleting one makes that profile fail **when it
+`-rco` in a name is history, not a backend. The only architecture-driven pin is the kolibri one:
+`qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` moved to mainline 13604 in D101 once the `qwen4` model
+class was on the tip (load gate clean, +8.2 % decode vs 12973). Four unreferenced trees
+(`08dc1cea9e`, `59b716523f`, `d0a75b311e`, `ee4671584c`) are kept as one-cycle rollback
+candidates and move to `/data0/inference/llama.cpp-archive/` next cycle. A tree a profile names is **load-bearing**: deleting one makes that profile fail **when it
 is asked to load** (the spawn errors); nothing checks the executable at startup. A further **38 profiles
 are archived** (`static_config_files/archived/` — tracked, skipped by the loader). Unreferenced build
 trees are book-kept and moved to `/data0/inference/llama.cpp-archive/` (never deleted) rather than

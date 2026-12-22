@@ -1,6 +1,6 @@
 ---
 name: update-llama-cpp
-description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check important profiles (qwen3.8-flash-next-ud-q4-k-xl-262k-cq8, flint-q8-cq8, inkling-2-mini-ud-q8-k-xl-cq8, qwen3.8-27b-swift15-gsq-rco-iq3-cq8, qwen3.8-27b-gsq-rco-iq3-cq8, qwen3.8-27b-byteshaped-cq8, ternary-bonsai-2.5-27b-q2-0-mtp, kolibri-1.1-q8-cq8), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
+description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check EVERY active catalogue profile (all non-archived files in staticmodelconfig/static_config_files/, including newly added profiles and CANDIDATE rows - not just the named targets), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
 compatibility: Linux box with /data0/inference/llama.cpp (build_*_versioned.sh, builds.csv), jq, hipconfig, rocm-smi, and the mai-server-vibe gateway; AMD gfx1151 unified memory, no separate VRAM.
 ---
 
@@ -26,6 +26,14 @@ when the scan is older than 7 days and reports what the skill needs: a path that
 constant), a target with no config, a new profile worth adding, a target with no speed history.
 Read `data/inventory.md` before naming profiles — the names in the description above are the
 defaults, not a promise that they exist.
+
+**Scope — EVERY active catalogue profile, not just the targets list.** The scope of a cycle is every
+JSON directly in `staticmodelconfig/static_config_files/*.json` (the `archived/` subfolder is
+excluded). `data/targets.tsv` is a history list, not the scope: an active profile the inventory
+calls `CANDIDATE` — especially a model added since the last cycle — is in scope and MUST get the
+same load gate, A/B and (if adopted) gateway acceptance as the named targets. Never declare a cycle
+done while any active profile has not been checked on the new build; the summary table must list
+all active profiles, marking any fork-pinned or unchanged one explicitly.
 
 ## Step 0 — state, then branch
 
@@ -70,7 +78,7 @@ library). Compiling is never the memory constraint. On this box ROCm is 10.2.0 w
 `build_rocm_versioned.sh` must **not** set `HSA_OVERRIDE_GFX_VERSION` (the old 7.2.4 workaround);
 remove it in both `/data0/inference/llama.cpp/` and `tools/llama-build/` before a ROCm build.
 
-**3. Load gate, per target.** `scripts/probe-load.sh <profile> --executable <new tree>/bin/llama-server`
+**3. Load gate, per active profile.** `scripts/probe-load.sh <profile> --executable <new tree>/bin/llama-server`
 spawns the captured production argv on the spare arm port and prints the load lines, the device
 lines (`model buffer` = `Vulkan0` robust / `CPU_Mapped` fragile, `UMA`, `ReBAR`, `VMM`, `fp4`,
 `gfx1151`) and the error count. Needs `data/argv_<profile>.txt` — capture it once per profile with
@@ -78,7 +86,7 @@ lines (`model buffer` = `Vulkan0` robust / `CPU_Mapped` fragile, `UMA`, `ReBAR`,
 embeddings backend, so budget for it). A profile that fails to load on the new build is reported,
 not tuned.
 
-**4. Build-vs-build speed.** `scripts/ab.sh <profile> --old <pinned exe> --new <new exe> [--gate]`
+**4. Build-vs-build speed, per active profile.** `scripts/ab.sh <profile> --old <pinned exe> --new <new exe> [--gate]`
 runs the established gateway-spawned harness: same profile, flags copied verbatim from the captured
 argv, prose + structured decode at ~24.5 k depth, appended to the examination bench ledger with a
 regression gate against the newest earlier row of the **same (profile, arm, backend)**. Decode is
@@ -113,6 +121,16 @@ pre-existing binary spawned the newly pinned tree. Then `scripts/report.sh` prin
 ```
 | profile | works | better | best config | backend | evidence |
 ```
+
+**Required final summary table (operator, 2026-12-22).** The answer to the operator MUST contain a
+clear markdown table covering **every active catalogue profile** (all non-archived
+`static_config_files/*.json`, not only the 7 targets), with at least: profile | old pin | new pin |
+load gate (device buffer / buffer MiB / errors) | decode prose old → new (Δ %) | structured old →
+new | prefill old → new | decision (adopted / kept / fork-pinned) | gateway acceptance. Follow it
+with a second table of actions taken and results (profiles repointed, trees archived, commits,
+gates/tests). Prose alone is not an acceptable report; a newly added model omitted from the table
+is an error (2026-12-22: the three NemoChonk-Nano-95B profiles were missed because they were only
+`CANDIDATE` rows in `targets.tsv`).
 
 **8. Build lifecycle — book-keep, then move out of reach (never delete).**
 `scripts/builds-audit.sh` writes `data/build-status.tsv` and classifies every

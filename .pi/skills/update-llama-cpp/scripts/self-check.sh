@@ -68,20 +68,25 @@ if [ -f "$DATA/inventory.tsv" ]; then
     esac
   done
   cand=$(awk -F'\t' '$2 ~ /^CANDIDATE/ {print "       candidate: " $1 " " $2}' "$DATA/targets.tsv" 2>/dev/null)
-  [ -n "$cand" ] && { say WARN "new profiles worth considering:"; echo "$cand"; warns=$((warns+1)); }
+  [ -n "$cand" ] && { say WARN "active catalogue profiles not on the named-target list (still IN SCOPE every cycle):"; echo "$cand"; warns=$((warns+1)); }
   missing_exe=$(awk -F'\t' 'NR>1 && $15=="" {print "       no executable: `" $1 "`"}' "$DATA/inventory.tsv")
   [ -n "$missing_exe" ] && { echo "$missing_exe"; warns=$((warns+1)); }
 fi
 
-# Which targets have no speed history yet?
-for t in $(targets); do
+# Which active catalogue profiles have no speed history yet? (all active profiles are in scope)
+if [ -f "$DATA/inventory.tsv" ]; then
+  history_scope=$(cut -f1 "$DATA/inventory.tsv" | tail -n +2)
+else
+  history_scope=$(targets)
+fi
+for t in $history_scope; do
   esc=$(sed 's/[.[\*^$]/\\&/g' <<<"$t")
   abhist=0; [ -f "$EXAM/archive/evidence/bench.csv" ] && grep -qE "^[^,]*,[^,]*,[^,]*,$esc," "$EXAM/archive/evidence/bench.csv" 2>/dev/null && abhist=1
   [ "$abhist" = 0 ] && grep -qE "^[^,]*,${esc},bench," "$SKILL_CSV" 2>/dev/null && abhist=2
   case $abhist in
-    0) say WARN "no bench rows for $t - capture the current build's numbers before any A/B"; warns=$((warns+1)) ;;
-    1) say PASS "target $t: has an A/B baseline in the examination ledger" ;;
-    2) say PASS "target $t: has a llama-bench row in data/bench-log.csv (no A/B baseline yet)" ;;
+    0) say WARN "active profile $t has no bench rows - it is in scope every cycle; capture the current build's numbers before any A/B"; warns=$((warns+1)) ;;
+    1) say PASS "profile $t: has an A/B baseline in the examination ledger" ;;
+    2) say PASS "profile $t: has a llama-bench row in data/bench-log.csv (no A/B baseline yet)" ;;
   esac
 done
 
