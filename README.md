@@ -178,6 +178,14 @@ and the reasoning *process* flags. Everything the gateway can apply to a request
 Two names that resolve to the same key share one process. Changing `temperature`, or switching
 between `…-iq4-xs` and `…-iq4-xs-max` when both mean 262144, costs nothing.
 
+**A lost Vulkan device is a restart, not a permanent failure.** Newer llama.cpp builds turn
+`VK_ERROR_DEVICE_LOST` into a failed graph/request and keep the HTTP server alive, so every later
+request returns `Compute error` on the dead device. The gateway watches the backend's stderr and
+kills the process on `device lost on …` or `Compute error`; the managed state goes `Stopped` and
+the next request starts a fresh backend. Separately, the gateway strips
+`RADV_PERFTEST=nogttspill` from any inherited or profile-supplied `RADV_PERFTEST` value before
+spawn (with a warning), because Mesa's default on APUs needs `gtt_spill` to avoid that device loss.
+
 ---
 
 ## HTTP surface

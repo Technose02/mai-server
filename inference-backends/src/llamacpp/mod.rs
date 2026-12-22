@@ -9,6 +9,10 @@
 
 use managed_process::{BackendController, ProcessProtocol, RunBackendProcess};
 use std::process::Stdio;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -101,6 +105,7 @@ impl RunBackendProcess for LlamaCppBackend {
 
         // set environment variables
         process_config.apply_env(&mut cmd);
+        sanitize_vulkan_env(&mut cmd, &process_config.env_handle);
 
         // set params
         cmd.arg("--host");
@@ -406,12 +411,24 @@ impl RunBackendProcess for LlamaCppBackend {
         // spawn std-err observing task
         let stderr = proc_handle.stderr.take().unwrap();
         let notifier_cloned = notifier.clone();
+        let fatal_backend_error = Arc::new(AtomicBool::new(false));
+        let fatal_flag = fatal_backend_error.clone();
+        let (fatal_tx, mut fatal_rx) = tokio::sync::mpsc::channel::<()>(1);
+        let fatal_tx_cloned = fatal_tx.clone();
         spawn(async move {
             let mut errlines = BufReader::new(stderr).lines();
             loop {
                 if let Ok(Some(errline)) = errlines.next_line().await {
                     info!("llama-server [stderr]: {errline}");
-                    if errline.contains("listening on http") {
+                    if is_fatal_backend_error_line(&errline)
+                        && !fatal_flag.swap(true, Ordering::SeqCst)
+                    {
+                        error!(
+                            "llama-server reported a lost Vulkan device or compute error; terminating the backend so the next request starts a fresh process"
+                        );
+                        let _ = fatal_tx_cloned.try_send(());
+                    }
+                    if !fatal_flag.load(Ordering::SeqCst) && errline.contains("listening on http") {
                         notifier_cloned
                             .send(LlamaCppProtocol::ProcessStarted)
                             .await
@@ -422,6 +439,10 @@ impl RunBackendProcess for LlamaCppBackend {
         });
 
         spawn(async move {
+            // Keep the channel's original sender alive until this task ends: otherwise
+            // `fatal_rx.recv()` resolves to `None` as soon as the stderr task exits and kills a
+            // process that has simply closed stderr.
+            let _keep_fatal_sender = fatal_tx;
             tokio::select! {
                 s = proc_handle.wait() => {
                     let exit_status = s.unwrap();
@@ -436,6 +457,11 @@ impl RunBackendProcess for LlamaCppBackend {
                 _ = cancel_receiver => {
                     info!("killing llama-cpp-process");
                     proc_handle.kill().await.unwrap();
+                    notifier.send(LlamaCppProtocol::ProcessFinished(None)).await.unwrap();
+                }
+                _ = fatal_rx.recv() => {
+                    error!("killing llama-cpp-process after a fatal backend error (lost Vulkan device / compute error)");
+                    let _ = proc_handle.kill().await;
                     notifier.send(LlamaCppProtocol::ProcessFinished(None)).await.unwrap();
                 }
             }
@@ -496,6 +522,62 @@ fn needs_large_mmap_opt_in(
 ) -> bool {
     mmap_without_cpu_moe(load_mode, cpu_moe)
         && memory_gib.is_some_and(|gib| gib > MMAP_PINNABLE_GIB)
+}
+
+/// Mesa's `RADV_PERFTEST=nogttspill` disables the GTT fallback for `DEVICE_LOCAL` allocations on
+/// APUs: every allocation must fit the 512 MiB VRAM carveout, so a long-context prefill fails at
+/// command submission with `radv/amdgpu: Not enough memory for command submission` and loses the
+/// Vulkan device (2026-12-22). The launchers no longer export it, but an inherited value or a
+/// profile's `env` must not reach `llama-server`.
+const RADV_PERFTEST_HAZARD: &str = "nogttspill";
+
+/// Drop the `nogttspill` token from a `RADV_PERFTEST` value. `None` means the value is already
+/// safe (and must be left alone); `Some("")` means the variable should be removed entirely.
+fn strip_nogttspill(value: &str) -> Option<String> {
+    let tokens: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect();
+    let kept: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|token| !token.eq_ignore_ascii_case(RADV_PERFTEST_HAZARD))
+        .collect();
+    if kept.len() == tokens.len() {
+        None
+    } else {
+        Some(kept.join(","))
+    }
+}
+
+fn sanitize_vulkan_env(cmd: &mut Command, profile_env: &std::collections::HashMap<String, String>) {
+    let inherited = profile_env
+        .get("RADV_PERFTEST")
+        .cloned()
+        .or_else(|| std::env::var("RADV_PERFTEST").ok());
+    let Some(raw) = inherited else {
+        return;
+    };
+    let Some(sanitized) = strip_nogttspill(&raw) else {
+        return;
+    };
+    warn!(
+        "stripping RADV_PERFTEST=nogttspill from llama-server environment (was '{raw}'): it disables Mesa's GTT spill and turns VRAM pressure during long-context prefill into a lost Vulkan device"
+    );
+    if sanitized.is_empty() {
+        cmd.env_remove("RADV_PERFTEST");
+    } else {
+        cmd.env("RADV_PERFTEST", sanitized);
+    }
+}
+
+/// llama.cpp build `d0a75b311e` (2026-12-20) records a lost Vulkan device instead of aborting: the
+/// HTTP server stays up and every later request fails with `Compute error`. The gateway treats
+/// those lines as terminal, kills the process and lets the managed state go `Stopped` so the next
+/// request spawns a fresh one.
+fn is_fatal_backend_error_line(line: &str) -> bool {
+    line.contains("device lost on ") || line.contains("Compute error")
 }
 
 fn allow_large_mmap() -> bool {
@@ -835,6 +917,43 @@ mod memory_guard_tests {
             shortfall(83.4, 88, 24).is_some(),
             "a genuinely short box is still refused"
         );
+    }
+}
+
+#[cfg(test)]
+mod backend_health_tests {
+    use super::{is_fatal_backend_error_line, strip_nogttspill};
+
+    #[test]
+    fn radv_perftest_nogttspill_is_stripped_and_other_tokens_survive() {
+        assert_eq!(strip_nogttspill("nogttspill"), Some(String::new()));
+        assert_eq!(
+            strip_nogttspill("aco,nogttspill,bar"),
+            Some("aco,bar".to_owned())
+        );
+        assert_eq!(
+            strip_nogttspill(" NOGTTSPILL , aco "),
+            Some("aco".to_owned())
+        );
+        // an already-safe value is left alone (None = no change)
+        assert_eq!(strip_nogttspill("aco,llvm"), None);
+        assert_eq!(strip_nogttspill("spill_all_stages"), None);
+    }
+
+    #[test]
+    fn device_lost_and_compute_error_lines_are_fatal() {
+        assert!(is_fatal_backend_error_line(
+            "13.40.363.592 E ggml_vulkan: device lost on Vulkan0"
+        ));
+        assert!(is_fatal_backend_error_line(
+            "13.40.382.997 E srv        decode: Compute error. off = 0, n_batch = 2048, ret = -3"
+        ));
+        assert!(!is_fatal_backend_error_line(
+            "13.40.363.757 I slot print_timing: id  0 | task 8117 | prompt processing"
+        ));
+        assert!(!is_fatal_backend_error_line(
+            "llama server listening on http://127.0.0.1:11440"
+        ));
     }
 }
 
