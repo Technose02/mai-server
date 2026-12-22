@@ -625,11 +625,17 @@ and re-prefilled from zero. Evidence: the operator's extract in this tree's `tmp
   OOM: "Not enough memory for *command submission*" is radv failing to allocate driver/
   command-pool memory out of the ~115 GiB GTT pool, and the exception is a *consequence*
   of the device loss (the checkpoint code was reading slot state when the device died).
-* The production spawn env carries **`RADV_PERFTEST=nogttspill`** (set by the production
-  tree's run script, not this one): GTT pressure becomes a **hard failure** instead of a
-  spill to system RAM. That is what turns "the pool is full" into "the device is lost".
-  Changing it is the operator's call (production tree, out of scope here) — with spilling
-  allowed the same pressure would degrade, not kill.
+* The production spawn env carried **`RADV_PERFTEST=nogttspill`** (set by the launchers): GTT
+  pressure becomes a **hard failure** instead of a spill to system RAM. That is what turns "the
+  pool is full" into "the device is lost". **Confirmed 2026-12-22** on build `d0a75b311e`:
+  `amdgpu_cs_parser_bos()` returns `-ENOMEM` on a VRAM-only BO validation (no
+  `amdgpu_vm_validate() failed` in the kernel log) once the 512 MiB VRAM carveout is full; Mesa
+  RADV's `radv_queue_submit()` converts the failed submit to `VK_ERROR_DEVICE_LOST`, and commit
+  `37ef73b56` makes llama.cpp fail the graph and keep serving on a dead `VkDevice` (so every
+  later request returns `Compute error` until restart). With `nogttspill` removed, Mesa's default
+  `gtt_spill` gives VRAM-domain allocations GTT as a fallback (including the discardable
+  GE-rings BO, `radv_amdgpu_bo.c:618-638`, `radv_queue.c:991-995`). The launchers now set only
+  `GGML_VK_VISIBLE_DEVICES=0`.
 * **Not established:** that any specific process caused the 05:00 exhaustion. The 92 k-token
   job's own GTT footprint (KV ~6.4 GB + batch-2048 activations + MTP draft context + radv
   command pools) is a plausible sole cause; what pushed the pool over the top is not

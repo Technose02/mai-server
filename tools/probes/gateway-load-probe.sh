@@ -59,10 +59,10 @@ AV0=$(mem)
 echo "MemAvailable before: ${AV0} GiB"
 cd "$REPO" || exit 1
 
-# GGML_VK_VISIBLE_DEVICES / RADV_PERFTEST are what run_local.sh exports; harmless for a ROCm-named
-# profile (each profile names its own executable, so the backend is chosen by the file, not here).
+# GGML_VK_VISIBLE_DEVICES is what run_local.sh exports; harmless for a ROCm-named profile (each
+# profile names its own executable, so the backend is chosen by the file, not here). Leave
+# RADV_PERFTEST unset: nogttspill turns VRAM pressure into a hard device loss.
 export GGML_VK_VISIBLE_DEVICES=0
-export RADV_PERFTEST=nogttspill
 
 setsid "$GW" \
   --port "$GPORT" --host 127.0.0.1 --override-host-ip 127.0.0.1 --no-https \

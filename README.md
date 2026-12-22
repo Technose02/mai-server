@@ -294,8 +294,12 @@ tree when it does not, prove the load on a bounded job, set `memory-gib` from th
 start consumes, and bench both stacks with the profile's own flags at a real context depth.
 
 What stays deployment-wide is **environment**, and both scripts set it: `GGML_VK_VISIBLE_DEVICES=0`
-and `RADV_PERFTEST=nogttspill` are read by the Vulkan builds and ignored by the ROCm ones (that build
-has no Vulkan backend), and no profile sets `env` itself.
+is read by the Vulkan builds and ignored by the ROCm ones (that build has no Vulkan backend), and no
+profile sets `env` itself. `RADV_PERFTEST=nogttspill` is deliberately **not** set: Mesa's default
+`gtt_spill` lets VRAM-domain allocations fall back to GTT, whereas `nogttspill` leaves them
+VRAM-only and the 512 MiB VRAM carveout then returns `-ENOMEM` at command submission under
+long-context prefill (`radv/amdgpu: Not enough memory for command submission` -> `device lost on
+Vulkan0` -> llama-server `Compute error`).
 
 Both scripts pass `--memfree-reserve-gib 6` (`RESERVE_GIB=8 ./run.sh` on a busy desktop): the
 fully-resident 104 GiB slot (`…-cq8-262k`, 18 t/s at ctx 262144) consumes 111 GiB of `MemAvailable`,
@@ -366,9 +370,10 @@ policy line):
 | `LLAMACPP_LLM_PORT` / `LLAMACPP_EMBEDDINGS_PORT` | backend ports | 11440 / 11441 |
 | `LLAMACPP_THREADS` / `LLAMACPP_THREADS_BATCH` | CPU threads for tokenization and host-side ops | physical core count (16 here) |
 
-Backend environment is intentionally minimal (`gw-server/src/main.rs::environment_args`):
-Vulkan gets `GGML_VK_VISIBLE_DEVICES=0` and `RADV_PERFTEST=nogttspill`; ROCm gets nothing,
-because every variable that used to be set there was a no-op or harmful (see the audit).
+Backend environment is intentionally minimal: the launchers export only
+`GGML_VK_VISIBLE_DEVICES=0` (and `RADV_PERFTEST` stays unset so Mesa's default GTT spill is in
+effect); ROCm gets nothing (no `HSA_OVERRIDE_GFX_VERSION`, no `HIP_LAUNCH_BLOCKING`; gfx1151 is
+native on ROCm 10.2).
 
 ---
 

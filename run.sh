@@ -7,11 +7,13 @@
 # profile to a Vulkan full-GPU one is a model switch, not a restart with other flags. That is why
 # `run_rocm.sh` / `run_vulkan.sh` are gone.
 #
-# What *is* still deployment-wide is **environment**. The Vulkan device pin and the RADV knob
-# below are read by the Vulkan builds and ignored by the ROCm ones (that build has no Vulkan
-# backend at all), so setting them for every start is safe — and no profile sets `env` itself.
+# What *is* still deployment-wide is **environment**. The Vulkan device pin below is read by
+# the Vulkan builds and ignored by the ROCm ones (that build has no Vulkan backend at all), so
+# setting it for every start is safe — and no profile sets `env` itself. Do **not** set
+# RADV_PERFTEST=nogttspill: with the default gtt_spill, RADV's VRAM-domain allocations (including
+# the discardable GE-rings BO) can fall back to GTT; nogttspill leaves them VRAM-only and the
+# 512 MiB VRAM carveout then answers `-ENOMEM` -> `device lost on Vulkan0` under long prefills.
 export GGML_VK_VISIBLE_DEVICES=0
-export RADV_PERFTEST=nogttspill
 #
 # TLS is **on** — this is the script for the outside world. The gateway reads
 # `letsencrypt/<SERVER_DOMAIN>/{fullchain,privkey}.pem` relative to its **crate directory**

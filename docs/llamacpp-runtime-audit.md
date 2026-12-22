@@ -256,7 +256,7 @@ Set by `AcceleratorBackend::environment_args()` (`gw-server/src/main.rs:120`):
 | `GGML_VK_NODES_PER_SUBMIT=2` | **no** — the real knob is `GGML_VK_MAX_NODES_PER_SUBMIT` | **dead** (typo) [S] |
 | `HIP_LAUNCH_BLOCKING=1` | yes (HIP runtime), but it serialises kernel launches | **harmful debug flag** that was probably added while chasing a hang [S] |
 | `HSA_OVERRIDE_GFX_VERSION=11.5.1` | yes | **no-op here**: `11.5.1` *is* `gfx1151`, the build already targets `gfx1151` and the runtime reports `gfx1151`. Harmless, but implies a workaround that is no longer needed. (Note: gfx1151 only became a fully supported target upstream in ROCm 7.14 [X]; this box runs 7.2.4 with a native `AMDGPU_TARGETS=gfx1151` build.) |
-| `RADV_PERFTEST=nogttspill` | yes, still present in Mesa 26.2.5 | **unverified benefit**. It is a *graphics* knob (GTT spill avoidance); a llama.cpp RDNA4 measurement found no effect [X] |
+| `RADV_PERFTEST=nogttspill` | yes, still present in Mesa 26.2.5 | **remove (done 2026-12-22)**. No measured benefit, and it makes VRAM-domain BOs VRAM-only; when the 512 MiB carveout fills under long prefill the kernel returns `-ENOMEM` (`Not enough memory for command submission`) and Mesa turns that into `VK_ERROR_DEVICE_LOST` -> `device lost on Vulkan0` -> `Compute error`. Mesa's default `gtt_spill` lets those allocations fall back to GTT. |
 | `GGML_VK_VISIBLE_DEVICES=0` | yes | keep (harmless, explicit) |
 | `LLAMACPP_EXECDIR_LLM` | **mai-server's own** var | keep |
 

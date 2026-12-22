@@ -3,9 +3,10 @@
 #
 # Same rule as `run.sh`: **no backend is chosen here.** Each profile names its own
 # `backend.config.executable`, so every profile (Vulkan or ROCm build) is servable from this
-# script; the Vulkan environment below is ignored by the ROCm builds.
+# script; the Vulkan environment below is ignored by the ROCm builds. Keep RADV_PERFTEST
+# unset: `nogttspill` makes VRAM-domain BOs VRAM-only, which turns a full 512 MiB carveout into
+# `-ENOMEM` at submit/`device lost on Vulkan0`.
 export GGML_VK_VISIBLE_DEVICES=0
-export RADV_PERFTEST=nogttspill
 #
 # Why loopback + no TLS: `--override-host-ip 127.0.0.1` makes the gateway treat the client as
 # local, so it does not demand the deployment api key (it still accepts the one `.env` names, which

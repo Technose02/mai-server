@@ -46,7 +46,6 @@ cleanup() { pkill -9 -x llama-bench 2>/dev/null; }
 trap cleanup EXIT INT TERM
 
 export GGML_VK_VISIBLE_DEVICES=0
-export RADV_PERFTEST=nogttspill
 mem() { awk '/^MemAvailable/{printf "%.2f", $2/1048576}' /proc/meminfo; }
 
 echo "tag=$TAG exe=$EXE model=$MODEL lm=$LM ngl=$NGL fa=$FA ${CTK}/${CTV} depth=$DEPTH"
