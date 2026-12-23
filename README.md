@@ -375,7 +375,7 @@ policy line):
 | `MAI_SERVER_APIKEY` / `MAI_SERVER_NO_APIKEY` | client key (`.env`) | — |
 | `LLAMACPP_EXECDIR_LLM` | directory containing the versioned trees `build-vulkan-<sha10>/` / `build-rocm-<sha10>/` | `/data0/inference/llama.cpp` |
 | `DEFAULT_LLM` | the default language model (model-less requests; the chat route falls back to it) | `qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8-max` |
-| `DEFAULT_EMBEDDINGS` | the default embeddings model (model-less `/api/v1/embeddings`; what `--eager-embeddings` starts) | `bge-m3` |
+| `DEFAULT_EMBEDDINGS` | the default embeddings model (model-less `/api/v1/embeddings`; what `--eager-embeddings` starts) | `embeddinggemma2` |
 | `SD_CLI_EXECUTABLE` | full path of the `sd-cli` used by `POST /api/sd/{config}` — **no default, no build guess** (the path is what names vulkan/rocm). Unset/unusable → the route answers `503` with that reason | — |
 | `LLAMACPP_LLM_PORT` / `LLAMACPP_EMBEDDINGS_PORT` | backend ports | 11440 / 11441 |
 | `LLAMACPP_THREADS` / `LLAMACPP_THREADS_BATCH` | CPU threads for tokenization and host-side ops | physical core count (16 here) |

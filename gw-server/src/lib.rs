@@ -43,7 +43,7 @@ pub const DEFAULT_LLM: &str = "qwen3.8-27b-swift15-gsq-rco-iq3-cq8-max";
 /// to, and what `--eager-embeddings` starts at boot. Symmetric with [`DEFAULT_LLM`] so the deployment
 /// has one place per role instead of a literal buried in the service.
 pub const DEFAULT_EMBEDDINGS_ENV: &str = "DEFAULT_EMBEDDINGS";
-pub const DEFAULT_EMBEDDINGS: &str = "bge-m3";
+pub const DEFAULT_EMBEDDINGS: &str = "embeddinggemma2";
 
 pub const LLAMACPP_EXECDIR_LLM_ENV: &str = "LLAMACPP_EXECDIR_LLM";
 pub const LLAMACPP_EXECDIR_LLM: &str = "/data0/inference/llama.cpp"; // "/data0/inference/llama-cpp-kolibri-1/llama.cpp"
