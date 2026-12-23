@@ -1,5 +1,8 @@
 {
   "profile": "embeddinggemma2",
+  "listed-variants": [
+    "bare"
+  ],
   "model": {
     "model-path": "/model_data/huggingface/unsloth/embeddinggemma-2-GGUF/embeddinggemma-2-BF16.gguf",
     "mmproj-path": "/model_data/huggingface/unsloth/embeddinggemma-2-GGUF/mmproj-BF16.gguf"

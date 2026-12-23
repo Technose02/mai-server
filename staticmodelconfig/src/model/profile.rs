@@ -20,6 +20,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tracing::{trace, warn};
 
+/// The `listed-variants` entry that opts the unsuffixed name itself into `/v1/models`.
+pub const BARE_LISTED_VARIANT: &str = "bare";
+
 /// `archived/` is the operator's off-catalogue shelf: a file under an `archived` component is
 /// ignored by every loader, whatever that loader does.
 pub(crate) fn is_archived_path(path: &Path) -> bool {
@@ -463,7 +466,9 @@ impl Profile {
     pub fn warn_about_invalid_listed_variants(&self, file: &Path) {
         for (name, entries) in self.advertised_names() {
             for entry in entries {
-                if let Err(error) = ContextSizeAwareAlias::parse_variant(entry) {
+                if entry != BARE_LISTED_VARIANT
+                    && let Err(error) = ContextSizeAwareAlias::parse_variant(entry)
+                {
                     warn!(
                         "{}: profile '{}' lists invalid variant '{entry}' for '{name}': {error}",
                         file.display(),
@@ -638,8 +643,9 @@ impl LoadedProfile {
     ///
     /// Each name the profile answers to (its own name first, then every alias) advertises exactly its
     /// own `listed-variants`: nothing by default (an absent key and `[]` mean the same thing, D87),
-    /// otherwise `"<name>-<entry>"` in file order. Duplicate spellings are dropped and an entry that
-    /// does not parse as a variant is skipped (warned about at load).
+    /// otherwise `"<name>-<entry>"` in file order, except the entry `"bare"` which advertises the
+    /// unsuffixed `<name>` itself. Duplicate spellings are dropped and an entry that does not parse
+    /// as a variant is skipped (warned about at load).
     ///
     /// The advertised spelling is the operator's: a numeric entry stays numeric
     /// (`gemma-4-12b-it-262144`) rather than being re-rendered as a hint, so the list says what the
@@ -648,6 +654,12 @@ impl LoadedProfile {
         let mut ids = Vec::new();
         for (name, entries) in self.configuration.advertised_names() {
             for entry in entries {
+                if entry == BARE_LISTED_VARIANT {
+                    if !ids.contains(&name.to_string()) {
+                        ids.push(name.to_string());
+                    }
+                    continue;
+                }
                 if ContextSizeAwareAlias::parse_variant(entry).is_err() {
                     continue;
                 }
@@ -1307,6 +1319,24 @@ mod tests {
             r#", "listed-variants": ["max", "0", "nonsense", "small"]"#,
         ));
         assert_eq!(agent.advertised_model_ids(), ["gemma-max", "gemma-small"]);
+    }
+
+    /// `bare` opts the unsuffixed name itself into the list, combinable with context-size variants
+    /// and independently per alias.
+    #[test]
+    fn bare_entry_advertises_the_unsuffixed_name() {
+        let agent = loaded(&profile_json(
+            r#",
+                "listed-variants": ["bare", "max"],
+                "aliases": [
+                    "plain",
+                    { "name": "embed", "listed-variants": ["bare"] }
+                ]"#,
+        ));
+        assert_eq!(
+            agent.advertised_model_ids(),
+            ["gemma", "gemma-max", "embed"]
+        );
     }
 
     /// Each name is filtered on its own: the profile's list does not leak onto an alias, and an

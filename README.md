@@ -147,13 +147,14 @@ routing, KV state and process identity are untouched.
 | `[]` | same as absent — the name is absent from the list |
 | `["max"]` | only `<name>-max` |
 | `["max", "131072"]` | `<name>-max` and `<name>-131072`, in file order |
+| `["bare"]` | only `<name>` (the unsuffixed name itself; can be combined with variants) |
 
 It is per name, not inherited: listing the profile's own name does not publish its aliases, and a
 plain-string alias (`"old-name"`) publishes nothing. Entries are hints
-(`min`/`tiny`/`small`/`moderate`/`large`/`max`) or a
-positive number; the advertised id uses the spelling the file wrote (`131072` stays numeric, it is
-not re-rendered as `large`). A bad entry is warned about at load and skipped. Each alias needs the
-**object form** to carry its own list:
+(`min`/`tiny`/`small`/`moderate`/`large`/`max`), a
+positive number, or `bare` for the unsuffixed name; the advertised id uses the spelling the file wrote
+(`131072` stays numeric, it is not re-rendered as `large`). A bad entry is warned about at load and
+skipped. Each alias needs the **object form** to carry its own list:
 
 ```jsonc
 "listed-variants": ["max"],
