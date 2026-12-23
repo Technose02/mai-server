@@ -668,6 +668,7 @@ impl KvCacheStore {
             &manifest.cache_type_k,
             &manifest.cache_type_v,
             &manifest.flash_attn,
+            &manifest.lora_identity(),
         );
         if expected_key != manifest.config_key {
             return Ok(Some(format!(
@@ -918,6 +919,7 @@ pub fn check_manifest_for_restore(
         &manifest.cache_type_k,
         &manifest.cache_type_v,
         &manifest.flash_attn,
+        &manifest.lora_identity(),
     );
     if expected_key != manifest.config_key {
         return Ok(ManifestCheck::Rejected(format!(
@@ -1639,7 +1641,7 @@ mod store_tests {
     fn honest_manifest(model: &Path) -> KvCacheManifest {
         let (model_bytes, model_mtime_ns) = size_and_mtime_ns(model);
         let model_path = model.to_string_lossy().into_owned();
-        let config_key = kv_cache_config_key(&model_path, 4096, "q8_0", "q8_0", "on");
+        let config_key = kv_cache_config_key(&model_path, 4096, "q8_0", "q8_0", "on", "");
         KvCacheManifest {
             format: KV_CACHE_MANIFEST_FORMAT,
             llama_build: TEST_BUILD.to_string(),
@@ -1652,6 +1654,8 @@ mod store_tests {
             cache_type_k: "q8_0".to_string(),
             cache_type_v: "q8_0".to_string(),
             flash_attn: "on".to_string(),
+            lora_path: String::new(),
+            lora_scale: None,
             n_tokens: 4096,
             // `None` = written before the length check existed; the length-specific tests
             // set the field explicitly
@@ -1827,6 +1831,7 @@ mod store_tests {
                 &manifest.cache_type_k,
                 &manifest.cache_type_v,
                 &manifest.flash_attn,
+                &manifest.lora_identity(),
             );
             let name = format!("p0__{}.slot", manifest.config_key);
             plant_blob(&dir, &name, 1024);
@@ -1907,6 +1912,7 @@ mod store_tests {
             &from_the_future.cache_type_k,
             &from_the_future.cache_type_v,
             &from_the_future.flash_attn,
+            &from_the_future.lora_identity(),
         );
         let future_sidecar = plant_manifest(&dir, &future_name, &from_the_future);
 

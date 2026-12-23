@@ -1062,6 +1062,8 @@ mod kv_state_tests {
             model_path: model.to_string_lossy().into_owned(),
             mmproj_path: None,
             model_draft: None,
+            lora_path: None,
+            lora_scale: None,
             prio: None,
             n_gpu_layers: None,
             jinja: false,

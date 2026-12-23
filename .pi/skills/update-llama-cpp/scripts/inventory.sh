@@ -2,7 +2,8 @@
 # Self-check of what is servable here: refreshes the skill's own knowledge from the catalogue.
 # Read-only w.r.t. the repo and the models. Writes  data/inventory.tsv  data/inventory.md  data/targets.tsv
 #   inventory.tsv  one row per profile: build pinned, backend, load-mode, ctx, KV types, spec,
-#                  declared memory-gib, real shard-set GiB, model/executable presence, capabilities
+#                  declared memory-gib, real shard-set GiB, model/executable presence, capabilities,
+#                  LoRA adapter / draft model paths
 #   targets.tsv    the important-profile list, kept in sync: IN-CATALOGUE / NOT-IN-CATALOGUE / CANDIDATE
 #   inventory.md   the human summary + drift list
 # Usage: inventory.sh [--min-gib 10]     (--min-gib controls what counts as a CANDIDATE)
@@ -16,13 +17,16 @@ mkdir -p "$DATA"
 known_builds=$(awk -F, 'NR>1 && $4 ~ /build-(vulkan|rocm)-/ {gsub(/[ \t].*/,"",$4); print $4}' "$LEDGER" 2>/dev/null | sort -u)
 
 rows="$DATA/inventory.tsv.tmp"
-printf 'profile\tbuild\tbackend\tload_mode\tctx\tctk\tctv\tspec\tspec_n\tmemory_gib\tshards_gib\tcaps\tmmproj\tmodel\texecutable\taliases\tcpu_moe\tcache_ram\tvocab_type\ttemp\treasoning\tstatus\n' > "$rows"
+printf 'profile\tbuild\tbackend\tload_mode\tctx\tctk\tctv\tspec\tspec_n\tmemory_gib\tshards_gib\tcaps\tmmproj\tmodel\texecutable\taliases\tcpu_moe\tcache_ram\tvocab_type\ttemp\treasoning\tstatus\tlora\tlora_scale\tdraft\n' > "$rows"
 
 for f in "$CATALOGUE"/*.json; do
   stem=$(basename "$f" .json)
   exe=$(jq -r '.backend.config.executable // ""' "$f")
   model=$(jq -r '.model["model-path"] // (if (.model|type)=="string" then .model else "" end)' "$f")
   mmproj=$(jq -r '.model["mmproj-path"] // ""' "$f")
+  lora=$(jq -r '.model["lora-path"] // ""' "$f")
+  lora_scale=$(jq -r '.model["lora-scale"] // ""' "$f")
+  draft=$(jq -r '.model["model-draft"] // ""' "$f")
   ctx=$(jq -r '.runtime["ctx-size"] // 262144' "$f")
   lm=$(jq -r '.runtime["load-mode"] // "mlock"' "$f")
   ctk=$(jq -r '.runtime["cache-type-k"] // "q8_0"' "$f")
@@ -46,6 +50,8 @@ for f in "$CATALOGUE"/*.json; do
   status=()
   [ -z "$model" ] || [ ! -f "$model" ] && status+=("model file MISSING")
   [ -z "$exe" ] || [ ! -x "$exe" ] && status+=("executable MISSING")
+  [ -n "$lora" ] && [ ! -f "$lora" ] && status+=("lora file MISSING")
+  [ -n "$draft" ] && [ ! -f "$draft" ] && status+=("draft file MISSING")
   if [ -n "$known_builds" ] && [ -n "$exe" ] && ! echo "$known_builds" | grep -qxF "$tree"; then
     status+=("build not in builds.csv")
   fi
@@ -57,10 +63,10 @@ for f in "$CATALOGUE"/*.json; do
   if [ "$lm" = mlock ] && [ "$cpu_moe" != true ] && awk "BEGIN{exit !(${gib:-0}>0 && ${decl:-0}>0 && ${decl:-0} < ${gib:-0})}" 2>/dev/null; then
     status+=("memory-gib ${decl} < shard set ${gib} GiB")
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$stem" "$build" "$backend" "$lm" "$ctx" "$ctk" "$ctv" "$spec" "$specn" "$decl" "$gib" \
     "$caps" "$mmproj" "$model" "$exe" "$aliases" "$cpu_moe" "$cache_ram" "$vocab" "$temp" "$reasoning" \
-    "$(IFS='; '; echo "${status[*]:-ok}")" >> "$rows"
+    "$(IFS='; '; echo "${status[*]:-ok}")" "$lora" "$lora_scale" "$draft" >> "$rows"
 done
 mv "$rows" "$DATA/inventory.tsv"
 

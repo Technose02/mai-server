@@ -310,6 +310,7 @@ impl RunBackendProcess for LlamaCppBackend {
                     Some(process_config.args_handle.model_path.as_str()),
                     process_config.args_handle.mmproj_path.as_deref(),
                     process_config.args_handle.model_draft.as_deref(),
+                    process_config.args_handle.lora_path.as_deref(),
                 ];
                 let swept = page_cache_targets(&target, &self.catalogue_model_paths);
                 let paths: Vec<&str> = swept.iter().map(String::as_str).collect();

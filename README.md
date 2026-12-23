@@ -105,7 +105,7 @@ The three sections have different lifetimes, and that split is the point of the 
 
 | section | change requires | examples |
 | --- | --- | --- |
-| `model` | restart (new process, new KV) | weights, projector, draft model |
+| `model` | restart (new process, new KV) | weights, projector, draft model, LoRA adapter (`lora-path`, `lora-scale`) |
 | `runtime` | restart | `ctx-size`, `n-gpu-layers`, KV types, `spec-*`, batching |
 | `request-defaults` | **nothing** | temperature, top-k/top-p/min-p, penalty, template kwargs, reasoning effort |
 

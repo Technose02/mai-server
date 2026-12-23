@@ -749,6 +749,7 @@ fn catalogue_page_cache_paths(loader: &Arc<dyn ModelLoaderOutPort>) -> Vec<Strin
             Some(model.model_path.as_str()),
             model.mmproj_path.as_deref(),
             model.model_draft.as_deref(),
+            model.lora_path.as_deref(),
         ]
         .into_iter()
         .flatten()

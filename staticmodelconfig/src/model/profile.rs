@@ -42,6 +42,12 @@ pub struct ModelIdentity {
 
     #[serde(skip_serializing_if = "Option::is_none", alias = "draft", default)]
     pub model_draft: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none", alias = "lora", default)]
+    pub lora_path: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub lora_scale: Option<f32>,
 }
 
 /// Defaults for the knobs that turned out to be **constant across every shipped config**
@@ -535,6 +541,8 @@ impl From<ModelConfiguration> for Profile {
                 model_path: legacy.model_path,
                 mmproj_path: legacy.mmproj_path,
                 model_draft: legacy.model_draft,
+                lora_path: legacy.lora_path,
+                lora_scale: legacy.lora_scale,
             },
             // The legacy flat format predates the backend binding and therefore cannot name one. An
             // empty path fails validation with a message that says what to add — a legacy file is
@@ -797,6 +805,17 @@ pub fn load_profiles(dir: &Path) -> Result<(Vec<LoadedProfile>, Vec<PathBuf>)> {
             continue;
         }
 
+        if let Some(lora) = &configuration.model.lora_path
+            && !Path::new(lora).is_file()
+        {
+            warn!(
+                "skipping {}: lora file '{}' not found",
+                path.display(),
+                lora
+            );
+            continue;
+        }
+
         let meta = match GgufMeta::read(&model_path) {
             Ok(meta) => meta,
             Err(error) => {
@@ -1044,6 +1063,8 @@ mod tests {
                 model_path: "/m".into(),
                 mmproj_path: None,
                 model_draft: None,
+                lora_path: None,
+                lora_scale: None,
             },
             backend: BackendConfig::LlamaCpp(LlamaCppBackendConfig {
                 executable: PathBuf::from("/usr/bin/true"),
@@ -1097,6 +1118,8 @@ mod tests {
                 model_path: "/m".into(),
                 mmproj_path: None,
                 model_draft: None,
+                lora_path: None,
+                lora_scale: None,
             },
             backend: BackendConfig::LlamaCpp(LlamaCppBackendConfig {
                 executable: PathBuf::from("/usr/bin/true"),

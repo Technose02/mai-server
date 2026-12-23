@@ -45,6 +45,12 @@ pub struct ModelConfiguration {
     pub model_draft: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    pub lora_path: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    pub lora_scale: Option<f32>,
+
+    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub prio: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub n_gpu_layers: Option<i16>,

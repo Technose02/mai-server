@@ -1,6 +1,6 @@
 ---
 name: profile-file-check
-description: Fast existence/readability check over every file the active model profiles reference - models, mmproj, drafts, the llama-server binaries, and any other path in a profile. Use when asked to check that a profile's referenced files exist and can be opened, before starting the gateway or after a catalogue change. Read-only; never spawns a process; never touches the model files beyond a 4-byte probe.
+description: Fast existence/readability check over every file the active model profiles reference - models, mmproj, drafts, LoRA adapters, the llama-server binaries, and any other path in a profile. Use when asked to check that a profile's referenced files exist and can be opened, before starting the gateway or after a catalogue change. Read-only; never spawns a process; never touches the model files beyond a 4-byte probe.
 compatibility: Linux box; python3 stdlib only; the mai-server-vibe catalogue in staticmodelconfig/static_config_files/.
 ---
 
@@ -25,6 +25,8 @@ line: `summary: N profiles, M referenced path(s), X OK, Y FAIL`. Exit code 1 if 
 
 ## What is checked
 
+- The `model.lora-path` adapter and `model.model-draft` model are path strings like any other
+  `.gguf` and are checked by the same rule.
 - Every string value in the JSON that looks like a path (leading `/`, `~`, `./`/`../`, any
   path separator, or a known file suffix: `.gguf`, `.bin`, `.json`, `.jsonl`, `.txt`, `.csv`,
   `.md`, `.safetensors`, `.yaml`, `.yml`, `.toml`, `.ini`, `.jinja`, `.py`, `.sh`, `.vocab`,

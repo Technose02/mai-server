@@ -31,7 +31,7 @@ Agent   (N, unbounded, fixed config, has its own saved KV)
   group**, not by the sum of all groups. This is what makes 15+ agents affordable.
 
 **Groups are not configured — they are computed.** At load time the gateway hashes the identity
-fields (model path, `mmproj`, `model-draft`) plus the runtime fields (`ctx-size`, KV types,
+fields (model path, `mmproj`, `model-draft`, `lora-path`) plus the runtime fields (`ctx-size`, KV types,
 `n-gpu-layers`, `spec-*`, `tensor-overrides`, `slots`). Agents with the same hash share a
 process automatically. No manual grouping, no drift.
 

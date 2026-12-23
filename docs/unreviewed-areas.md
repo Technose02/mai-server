@@ -2074,3 +2074,24 @@ The profile `qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8` ships on `build-vulkan-59b7
   catalogue already uses and it carries the `qwen4` arch; a ROCm-vs-Vulkan decode comparison for this
   specific model (the D89-style `ab.sh` run) was not performed. Per D52 Vulkan is the serving backend
   on this box, so this is consistent, but it is not a measurement for *this* model.
+
+## 48. Muse Glimmer 1.5 30B + LoRA onboarding (2026-12-23, D102) — what was NOT verified
+
+* **No 1M-token prompt was sent.** The 1M-context profiles loaded with `n_ctx_slot = 1048576` and
+  answered 8-16 tokens; a real prompt near 1M tokens (prefill time, KV growth, the dflash draft at
+  depth) was not exercised.
+* **The uncensored LoRA effect was not evaluated for output quality.** `--lora <adapter>` was confirmed
+  in the spawned argv (`log-request-info`), the load+completion succeeded and its memory matched the
+  base profile (23.62 vs 23.67 GiB), but no comparison of base vs LoRA generations was performed.
+* **`spec-type: draft-dflash2` acceptance/speed was not benchmarked against no draft.** The probes log
+  `draft_n`/`draft_n_accepted` (e.g. 34/11 at 198 tokens) but no `ab.sh` depth run or llama-bench row
+  exists yet for these profiles; `bench.sh` cannot carry `--lora`/`--mmproj`/draft so run
+  `ab.sh --capture` or `probe-load.sh` before adopting a new build for them.
+* **`request-defaults` sampling (temp 1.0/top-k 64/top-p 0.95) and the `low`/`xhigh` alias mapping are
+  taken from the model card/template, not tuned or verified against a client.** Template effort map
+  accepts low/medium/high/xhigh only; max is intentionally not exposed.
+* **KV cache isolation between base and uncensored LoRA variants** is implemented by hashing
+  `lora_path` into the key and manifest, covered by unit tests, but was not observed live with a real
+  save/restore across the two profiles.
+* **Q8_0 1M has no draft and no alias** (matching the NemoChonk Q8 shape); its decode speed at depth
+  is unmeasured.

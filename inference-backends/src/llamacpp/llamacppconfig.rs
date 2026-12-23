@@ -270,6 +270,8 @@ pub struct LlamaCppConfigArgs {
 
     pub mmproj_path: Option<String>,
     pub model_draft: Option<String>,
+    pub lora_path: Option<String>,
+    pub lora_scale: Option<f32>,
 
     pub prio: Option<u8>,
     pub n_gpu_layers: Option<i16>,
@@ -362,7 +364,7 @@ impl LlamaCppConfigArgs {
         let mut key = String::new();
         let _ = write!(
             key,
-            "model={}|mmproj={:?}|draft={:?}|prio={:?}|ngl={:?}|ctx={:?}|load={:?}|fa={:?}\
+            "model={}|mmproj={:?}|draft={:?}|lora={:?}|loras={:?}|prio={:?}|ngl={:?}|ctx={:?}|load={:?}|fa={:?}\
              |fit={:?}|b={:?}|ub={:?}|ctk={:?}|ctv={:?}|cram={:?}|creuse={:?}|spec={:?}\
              |specmax={:?}|cpumoe={}|moecache={:?}|moeshare={:?}|ot={:?}\
              |jinja={}|warmup={}|shift={}|contb={}|embd={}|prompt={}\
@@ -370,6 +372,8 @@ impl LlamaCppConfigArgs {
             self.model_path,
             self.mmproj_path,
             self.model_draft,
+            self.lora_path,
+            self.lora_scale,
             self.prio,
             self.n_gpu_layers,
             self.ctx_size,
@@ -458,6 +462,16 @@ impl LlamaCppConfigArgs {
         if let Some(model_draft) = &self.model_draft {
             argv.push("--model-draft".to_owned());
             argv.push(model_draft.clone());
+        }
+
+        if let Some(lora_path) = &self.lora_path {
+            if let Some(scale) = self.lora_scale {
+                argv.push("--lora-scaled".to_owned());
+                argv.push(format!("{lora_path}:{scale}"));
+            } else {
+                argv.push("--lora".to_owned());
+                argv.push(lora_path.clone());
+            }
         }
 
         if let Some(prio) = self.prio {
@@ -629,6 +643,8 @@ mod group_key_tests {
             model_path: "/models/a.gguf".into(),
             mmproj_path: None,
             model_draft: None,
+            lora_path: None,
+            lora_scale: None,
             prio: None,
             n_gpu_layers: Some(99),
             jinja: true,
@@ -693,6 +709,8 @@ mod group_key_tests {
                 as fn(&mut LlamaCppConfigArgs),
             |a: &mut LlamaCppConfigArgs| a.model_path = "/models/b.gguf".into(),
             |a: &mut LlamaCppConfigArgs| a.mmproj_path = Some("/models/mmproj.gguf".into()),
+            |a: &mut LlamaCppConfigArgs| a.lora_path = Some("/models/lora.gguf".into()),
+            |a: &mut LlamaCppConfigArgs| a.lora_scale = Some(1.1),
             |a: &mut LlamaCppConfigArgs| a.n_gpu_layers = Some(0),
             |a: &mut LlamaCppConfigArgs| a.cache_type_k = Some("f16".into()),
             |a: &mut LlamaCppConfigArgs| a.cache_ram = Some(2048),

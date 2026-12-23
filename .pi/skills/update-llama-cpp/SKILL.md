@@ -1,6 +1,6 @@
 ---
 name: update-llama-cpp
-description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check EVERY active catalogue profile (all non-archived files in staticmodelconfig/static_config_files/, including newly added profiles and CANDIDATE rows - not just the named targets), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
+description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check EVERY active catalogue profile (all non-archived files in staticmodelconfig/static_config_files/, including newly added profiles and CANDIDATE rows - not just the named targets), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding / LoRA or draft-model wiring. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
 compatibility: Linux box with /data0/inference/llama.cpp (build_*_versioned.sh, builds.csv), jq, hipconfig, rocm-smi, and the mai-server-vibe gateway; AMD gfx1151 unified memory, no separate VRAM.
 ---
 
@@ -17,7 +17,7 @@ verdict lines, do not re-derive them by hand.
 
 `scripts/inventory.sh` scans `staticmodelconfig/static_config_files/*.json` and writes the skill's
 own knowledge: `data/inventory.tsv` (every profile: pinned build, backend, load-mode, ctx, KV types,
-spec, declared `memory-gib`, real shard-set GiB, model/executable existence, drift flags),
+spec, declared `memory-gib`, real shard-set GiB, model/executable existence, LoRA/draft paths, drift flags),
 `data/targets.tsv` (the important-profile list kept in sync: `IN-CATALOGUE`, `NOT-IN-CATALOGUE`,
 plus `CANDIDATE` profiles ≥ 10 GiB that are not in the list yet), and `data/inventory.md`.
 
@@ -98,6 +98,11 @@ llama-bench with the profile's own knobs, one variant per call, every row append
 `data/bench-log.csv`. Walk only what can plausibly move the result (see `references/measure.md`):
 backend, `--mlock/--mmap/--no-mmap`, `--cache-type-k/v`, ctx via the alias suffix, `--n-gpu-layers`,
 `-t`, `--spec-type/--spec-draft-n-max`, `--cache-reuse`, prefill split. Keep one variable per row.
+`bench.sh` drives llama-bench, which has no `--lora`/`--mmproj`/draft flags: a profile with a
+`lora-path` / `lora-scale` (the Muse Glimmer uncensored variants ship `lora-scale: 1.1`; at the
+default 1.0 the adapter loads but the model still refuses) or a multimodal projector / draft model must be
+measured through `ab.sh --capture`, `probe-load.sh` or `gateway-check.sh` (they copy the production
+argv from the gateway), never by eyeballing a llama-bench row that silently left the LoRA out.
 
 **6. Adopt.** `scripts/adopt.sh --new-vulkan <tree> --new-rocm <tree> [--all|--profiles …] [--dry-run]`
 repoints each profile's `backend.config.executable` to the tree **of its own backend**, validates the
@@ -224,7 +229,7 @@ tree the update cycle produced" — write it in the report as FORK-PINNED, never
 | `safety.sh <memory-gib>` | the gate a load step must pass (one GPU stack, ports, ladder) | no |
 | `ab.sh <profile> --capture [--need-gib n]` / `--old <exe> --new <exe> [--gate] [--arm a]` | capture the production argv; build-vs-build decode at ~24.5 k depth with the regression gate | yes |
 | `probe-load.sh <profile> [--executable] [--variant] [--ctx n] [--need-gib n] [--depth] [--stage prepare|measure|once]` | the load gate on the arm port: buffer/device lines, `/tokenize` + `/completion`, error count | yes |
-| `bench.sh <profile> [--executable p] [--tag t] [--need-gib n] [--set KEY=VALUE …]` | llama-bench grid row through `tools/probes/bench-build.sh` (NGL FA B UB CTK CTV THREADS DEPTH PP NG), appended to `data/bench-log.csv` | yes |
+| `bench.sh <profile> [--executable p] [--tag t] [--need-gib n] [--set KEY=VALUE …]` | llama-bench grid row through `tools/probes/bench-build.sh` (NGL FA B UB CTK CTV THREADS DEPTH PP NG), appended to `data/bench-log.csv`; does NOT carry `--lora`/`--mmproj`/draft — use `ab.sh`/`probe-load.sh`/`gateway-check.sh` for those profiles | yes |
 | `gateway-check.sh <profile> [--slot slot-N] [--depth n] [--max-tokens n] [--keep] [--need-gib n]` | one real request through the gateway on probe ports (polls `/health` first) | yes |
 | `adopt.sh --new-vulkan <tree> [--new-rocm <tree>] [--all|--profiles …] [--dry-run]` | repoint the catalogue per profile, keep each profile's backend, validate JSON, back up | no |
 | `report.sh [--since YYYY-MM-DD]` | the verdict table + drift + targets | no |

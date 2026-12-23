@@ -145,10 +145,17 @@ pub const PROFILES: &[ProfileDef] = &[
 ```
 key = fnv1a64(
     canonical(model_path) \0 ctx_size \0 cache_type_k \0 cache_type_v \0 flash_attn
+    [\0 lora_path]
 ).to_hex()            // 16 lowercase hex chars
 ```
 
-* Deliberately **excluded**: llama.cpp build, model file size/mtime, mmproj, sampling, threads.
+`lora_path` (with a `\0scale=N` suffix when `lora-scale` differs from 1.0) is appended only when a LoRA adapter is applied (`lora-path` in the profile): a LoRA
+changes the weights the KV belongs to, so the base model and its uncensored-LoRA variant must never
+share a blob. With no LoRA the key is byte-identical to the pre-LoRA formula, so existing caches
+stay valid.
+
+* Deliberately **excluded**: llama.cpp build, model file size/mtime, mmproj, sampling, threads; the
+manifest also records `lora_path` and `lora_scale` (empty/absent when none/default) for the same reason it checks the model path.
   Those belong to the manifest: if they differ, the file is stale *for the same key* and is
   deleted, instead of breeding one file per build.
 * Use `fnv` (already in the dependency graph) — **not** `DefaultHasher` (unstable across Rust

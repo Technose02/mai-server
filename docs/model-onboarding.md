@@ -271,7 +271,9 @@ target. Archiving is KV-safe: the startup sweep only drops blobs whose `llama_bu
 * **Only what differs.** The knobs that are constant across the shipped catalogue are serde defaults in
   `RuntimeParams` (`jinja` true, `flash-attn` on, `n-gpu-layers` 99, `batch-size` 2048, `ubatch-size`
   512, `cache-reuse` 256). Setting one explicitly is how a genuine exception stays visible.
-* `capabilities` are derived when absent; add `mmproj-path` for vision. `vocab-type` is explicit for a
+* `capabilities` are derived when absent; add `mmproj-path` for vision and `lora-path` for a LoRA (and `lora-scale` when the card calls for a non-default strength — e.g. AtomicChat Muse Glimmer applies at 1.1; at 1.0 it loads but has no censoring effect)
+  adapter (`--lora` is passed to llama.cpp; the adapter path is part of the process group key and
+  of the KV-cache config key, so a LoRA variant never shares a process or a saved KV with its base). `vocab-type` is explicit for a
   BPE model (`tokenizer.ggml.model = gpt2` → `2`).
 * `request-defaults` are payload defaults (temperature/top-k/top-p/min-p/penalties), never process
   identity; sampling comes from the model card (`general.sampling.*`). `reasoning` / `reasoning_budget`

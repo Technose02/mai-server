@@ -38,7 +38,8 @@ pub const KV_CACHE_MANIFEST_SUFFIX: &str = ".manifest.json";
 
 /// The sidecar of one blob (§8). Field names are the JSON keys; restore is allowed only when
 /// `format`, `llama_build`, `config_key`, `model_path`, `model_bytes`, `model_mtime_ns`,
-/// `ctx_size`, `cache_type_k/v` and `flash_attn` all match the configuration being started —
+/// `ctx_size`, `cache_type_k/v`, `flash_attn` and `lora_path` all match the configuration
+/// being started —
 /// the startup sweep (design §12) is the pre-spawn application of the same rules.
 ///
 /// `profile` is **advisory**: it records which profile saved the blob, but the blob is found by
@@ -48,7 +49,7 @@ pub const KV_CACHE_MANIFEST_SUFFIX: &str = ".manifest.json";
 /// its blob goes with it, **except** `n_blob_bytes` (optional: `None` means the sidecar was
 /// written before the length check existed, and the check is skipped for it). Fail-closed is
 /// the only safe direction against a half-written sidecar.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KvCacheManifest {
     /// layout version of this manifest, [`KV_CACHE_MANIFEST_FORMAT`] for what this build writes
     pub format: u64,
@@ -73,6 +74,13 @@ pub struct KvCacheManifest {
     pub cache_type_v: String,
     /// flash-attn state as started (`on` / `off`)
     pub flash_attn: String,
+    /// LoRA adapter applied to the model at save time, empty when none — a LoRA changes the
+    /// weights the KV belongs to, so it is part of the configuration identity
+    #[serde(default)]
+    pub lora_path: String,
+    /// LoRA scale applied at save time (`--lora-scaled file:scale`), `None` means the default 1.0
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lora_scale: Option<f32>,
     /// tokens in the slot at save time
     pub n_tokens: u64,
     /// the blob file's byte length at save time (the save response's `n_bytes`) — checked
@@ -87,6 +95,11 @@ pub struct KvCacheManifest {
 }
 
 impl KvCacheManifest {
+    /// The LoRA half of the config identity carried by this manifest.
+    pub fn lora_identity(&self) -> String {
+        lora_identity(&self.lora_path, self.lora_scale)
+    }
+
     /// The §8 manifest of one successful save: the §6 fields of `cfg` (the canonical model
     /// path, the effective ctx, the KV types and the flash-attn state — D41 guarantees
     /// `model_path` is the canonical string the config key hashes), the model file's size
@@ -105,7 +118,8 @@ impl KvCacheManifest {
         n_blob_bytes: u64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Self {
-        let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn) = kv_key_fields(cfg);
+        let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn, lora_identity) =
+            kv_key_fields(cfg);
         Self {
             format: KV_CACHE_MANIFEST_FORMAT,
             llama_build: llama_build.to_owned(),
@@ -115,6 +129,7 @@ impl KvCacheManifest {
                 &cache_type_k,
                 &cache_type_v,
                 &flash_attn,
+                &lora_identity,
             ),
             profile: profile.to_owned(),
             model_path,
@@ -124,6 +139,8 @@ impl KvCacheManifest {
             cache_type_k,
             cache_type_v,
             flash_attn,
+            lora_path: cfg.lora_path.clone().unwrap_or_default(),
+            lora_scale: cfg.lora_scale,
             n_tokens,
             n_blob_bytes: Some(n_blob_bytes),
             saved_at: now,
@@ -136,7 +153,7 @@ impl KvCacheManifest {
 /// them: the canonical model path, the effective ctx (0 for an unset one), the KV cache
 /// types and the flash-attn state (empty strings for unset optionals). One place, so
 /// [`config_key_of`] and [`KvCacheManifest::for_save`] can never disagree.
-fn kv_key_fields(args: &LlamaCppConfigArgs) -> (String, u64, String, String, String) {
+fn kv_key_fields(args: &LlamaCppConfigArgs) -> (String, u64, String, String, String, String) {
     (
         args.model_path.clone(),
         args.ctx_size.as_ref().map(u64::from).unwrap_or(0),
@@ -146,12 +163,30 @@ fn kv_key_fields(args: &LlamaCppConfigArgs) -> (String, u64, String, String, Str
             .as_ref()
             .map(|value| -> String { value.clone().into() })
             .unwrap_or_default(),
+        lora_identity(&args.lora_path.clone().unwrap_or_default(), args.lora_scale),
     )
+}
+
+/// The LoRA half of the config identity: the adapter path, plus its scale when it is not the
+/// default 1.0. Base configurations (no LoRA) and default-scale LoRA configurations therefore hash
+/// exactly as they did before, while a different strength is a different set of weights and gets
+/// its own KV entry.
+pub fn lora_identity(lora_path: &str, lora_scale: Option<f32>) -> String {
+    if lora_path.is_empty() {
+        return String::new();
+    }
+    match lora_scale {
+        Some(scale) if scale != 1.0 => format!("{lora_path}\0scale={scale}"),
+        _ => lora_path.to_owned(),
+    }
 }
 
 /// The config key of one KV-cache entry (§6): FNV-1a/64 over
 /// `model_path \0 ctx_size \0 cache_type_k \0 cache_type_v \0 flash_attn`
-/// printed as 16 lowercase hex chars.
+/// plus, when a LoRA is applied, `\0 lora_path` (and `\0scale=N` when the scale is not 1.0),
+/// printed as 16 lowercase hex chars. A base configuration (no LoRA) hashes exactly as before the
+/// LoRA field existed, and a default-scale LoRA matches the pre-scale key, so existing slot caches
+/// stay valid.
 ///
 /// * The parts are joined by a single NUL, no trailing separator.
 /// * `model_path` is the **canonical** path string — the same string [`KvCacheManifest::model_path`]
@@ -166,6 +201,7 @@ pub fn kv_cache_config_key(
     cache_type_k: &str,
     cache_type_v: &str,
     flash_attn: &str,
+    lora_path: &str,
 ) -> String {
     use std::hash::Hasher;
     let mut hasher = fnv::FnvHasher::default();
@@ -184,6 +220,10 @@ pub fn kv_cache_config_key(
         }
         hasher.write(part);
     }
+    if !lora_path.is_empty() {
+        hasher.write(&[0u8]);
+        hasher.write(lora_path.as_bytes());
+    }
     format!("{:016x}", hasher.finish())
 }
 
@@ -193,13 +233,15 @@ pub fn kv_cache_config_key(
 /// every alias; this only matters for hand-built configs in tests). The dirty flags and the
 /// slot/manifest file names of phase 3 are keyed by this value.
 pub fn config_key_of(args: &LlamaCppConfigArgs) -> String {
-    let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn) = kv_key_fields(args);
+    let (model_path, ctx_size, cache_type_k, cache_type_v, flash_attn, lora_path) =
+        kv_key_fields(args);
     kv_cache_config_key(
         &model_path,
         ctx_size,
         &cache_type_k,
         &cache_type_v,
         &flash_attn,
+        &lora_path,
     )
 }
 
@@ -262,7 +304,7 @@ mod manifest_tests {
     }
 
     fn key_of_path(model: &str) -> String {
-        kv_cache_config_key(model, 4096, "q8_0", "q8_0", "on")
+        kv_cache_config_key(model, 4096, "q8_0", "q8_0", "on", "")
     }
 
     use crate::{ContextSize, OnOffAutoValue};
@@ -281,6 +323,8 @@ mod manifest_tests {
             model_path: "/data0/models/m.gguf".into(),
             mmproj_path: None,
             model_draft: None,
+            lora_path: None,
+            lora_scale: None,
             prio: None,
             n_gpu_layers: None,
             jinja: false,
@@ -345,28 +389,28 @@ mod manifest_tests {
         let base = key_of_path("/m.gguf");
         assert_ne!(
             base,
-            kv_cache_config_key("/other.gguf", 4096, "q8_0", "q8_0", "on"),
+            kv_cache_config_key("/other.gguf", 4096, "q8_0", "q8_0", "on", ""),
             "model path"
         );
         // ctx size is the *effective* one: a 32k and a 262k cache are different KV shapes (§6)
         assert_ne!(
             base,
-            kv_cache_config_key("/m.gguf", 32768, "q8_0", "q8_0", "on"),
+            kv_cache_config_key("/m.gguf", 32768, "q8_0", "q8_0", "on", ""),
             "ctx size"
         );
         assert_ne!(
             base,
-            kv_cache_config_key("/m.gguf", 4096, "f16", "q8_0", "on"),
+            kv_cache_config_key("/m.gguf", 4096, "f16", "q8_0", "on", ""),
             "cache type k"
         );
         assert_ne!(
             base,
-            kv_cache_config_key("/m.gguf", 4096, "q8_0", "f16", "on"),
+            kv_cache_config_key("/m.gguf", 4096, "q8_0", "f16", "on", ""),
             "cache type v"
         );
         assert_ne!(
             base,
-            kv_cache_config_key("/m.gguf", 4096, "q8_0", "q8_0", "off"),
+            kv_cache_config_key("/m.gguf", 4096, "q8_0", "q8_0", "off", ""),
             "flash attn"
         );
     }
@@ -375,8 +419,32 @@ mod manifest_tests {
     fn the_joined_fields_cannot_bleed_into_each_other() {
         // "a\0b" and "ab" with a shifted split — the NUL separator is what keeps these apart
         assert_ne!(
-            kv_cache_config_key("/a", 1, "b", "q8_0", "on"),
-            kv_cache_config_key("/a", 1, "bq8", "_0", "on"),
+            kv_cache_config_key("/a", 1, "b", "q8_0", "on", ""),
+            kv_cache_config_key("/a", 1, "bq8", "_0", "on", ""),
+        );
+    }
+
+    #[test]
+    fn a_lora_changes_the_key_only_when_present() {
+        let base = kv_cache_config_key("/m.gguf", 262144, "q8_0", "q8_0", "on", "");
+        assert_eq!(
+            base,
+            kv_cache_config_key("/m.gguf", 262144, "q8_0", "q8_0", "on", "")
+        );
+        assert_ne!(
+            base,
+            kv_cache_config_key("/m.gguf", 262144, "q8_0", "q8_0", "on", "/lora.gguf")
+        );
+        assert_ne!(
+            kv_cache_config_key("/m.gguf", 262144, "q8_0", "q8_0", "on", "/a.gguf"),
+            kv_cache_config_key("/m.gguf", 262144, "q8_0", "q8_0", "on", "/b.gguf")
+        );
+        let one = lora_identity("/lora.gguf", Some(1.0));
+        assert_eq!(one, "/lora.gguf");
+        assert_ne!(lora_identity("/lora.gguf", Some(1.1)), one);
+        assert_ne!(
+            lora_identity("/lora.gguf", Some(1.2)),
+            lora_identity("/lora.gguf", Some(1.1))
         );
     }
 
@@ -400,6 +468,8 @@ mod manifest_tests {
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
             flash_attn: "on".into(),
+            lora_path: String::new(),
+            lora_scale: None,
             n_tokens: 11842,
             n_blob_bytes: Some(5123480576),
             saved_at,
@@ -416,6 +486,7 @@ mod manifest_tests {
             "\"ctx_size\":262144",
             "\"n_tokens\":11842",
             "\"n_blob_bytes\":5123480576",
+            "\"lora_path\":\"\"",
         ] {
             assert!(json.contains(field), "{field} missing from {json}");
         }
@@ -513,7 +584,7 @@ mod manifest_tests {
         );
         assert_eq!(
             config_key_of(&full),
-            kv_cache_config_key("/data0/models/m.gguf", 262144, "q8_0", "q8_0", "on")
+            kv_cache_config_key("/data0/models/m.gguf", 262144, "q8_0", "q8_0", "on", "")
         );
         // the fields outside §6 must not move the key: the group key and the KV key are
         // deliberately different identities (one restarts the process, the other names the blob)
@@ -566,7 +637,7 @@ mod manifest_tests {
         assert_eq!(config_key_of(&a), config_key_of(&b));
         assert_eq!(
             config_key_of(&a),
-            kv_cache_config_key(&a.model_path, 262144, "q8_0", "q8_0", "on")
+            kv_cache_config_key(&a.model_path, 262144, "q8_0", "q8_0", "on", "")
         );
     }
 
@@ -616,7 +687,8 @@ mod manifest_tests {
                 manifest.ctx_size,
                 &manifest.cache_type_k,
                 &manifest.cache_type_v,
-                &manifest.flash_attn
+                &manifest.flash_attn,
+                &manifest.lora_identity(),
             )
         );
     }

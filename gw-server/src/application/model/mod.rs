@@ -63,6 +63,10 @@ pub struct LlamaCppRunConfigDto {
     pub mmproj_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub model_draft: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    pub lora_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
+    pub lora_scale: Option<f32>,
 
     #[serde(skip_serializing_if = "Option::is_none", default = "Option::default")]
     pub prio: Option<u8>,
@@ -192,6 +196,8 @@ impl LlamaCppRunConfigDto {
                 model_path: self.model_path.clone(),
                 mmproj_path: self.mmproj_path.clone(),
                 model_draft: self.model_draft.clone(),
+                lora_path: self.lora_path.clone(),
+                lora_scale: self.lora_scale,
                 prio: self.prio,
                 min_p: self.min_p,
                 n_gpu_layers: self.n_gpu_layers,
@@ -234,6 +240,8 @@ impl From<LlamaCppRunConfig> for LlamaCppRunConfigDto {
             model_path: value.args_handle.model_path.clone(),
             mmproj_path: value.args_handle.mmproj_path.clone(),
             model_draft: value.args_handle.model_draft.clone(),
+            lora_path: value.args_handle.lora_path.clone(),
+            lora_scale: value.args_handle.lora_scale,
             prio: value.args_handle.prio,
             min_p: value.args_handle.min_p,
             threads: Some(value.threads),

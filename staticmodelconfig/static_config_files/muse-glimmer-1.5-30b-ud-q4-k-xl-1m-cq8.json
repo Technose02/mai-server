@@ -1,0 +1,67 @@
+{
+  "profile": "muse-glimmer-1.5-30b-ud-q4-k-xl-1m-cq8",
+  "listed-variants": [
+    "1048576"
+  ],
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf",
+    "model-draft": "/model_data/huggingface/unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-eab7ba7ffc/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 1048576,
+    "load-mode": "mlock",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "cache-ram": 2048,
+    "memory-gib": 31,
+    "spec-type": "draft-dflash2",
+    "spec-draft-n-max": 15
+  },
+  "request-defaults": {
+    "temperature": 1.0,
+    "top-k": 64,
+    "top-p": 0.95,
+    "min-p": 0.0,
+    "repeat-penalty": 1.0,
+    "presence-penalty": 0.0,
+    "reasoning-effort": "high"
+  },
+  "capabilities": [
+    "completion",
+    "multimodal"
+  ],
+  "vocab-type": 2,
+  "aliases": [
+    {
+      "name": "muse-glimmer-1.5-30b-low-ud-q4-k-xl-1m-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 64,
+        "top-p": 0.95,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "low"
+      }
+    },
+    {
+      "name": "muse-glimmer-1.5-30b-xhigh-ud-q4-k-xl-1m-cq8",
+      "request-defaults": {
+        "temperature": 1.0,
+        "top-k": 64,
+        "top-p": 0.95,
+        "min-p": 0.0,
+        "repeat-penalty": 1.0,
+        "presence-penalty": 0.0,
+        "reasoning-effort": "xhigh"
+      }
+    }
+  ]
+}

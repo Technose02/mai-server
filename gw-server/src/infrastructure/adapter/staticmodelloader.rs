@@ -161,6 +161,8 @@ impl ModelLoaderOutPort for StaticModelLoader {
             model_path: configuration.model.model_path.clone(),
             mmproj_path: configuration.model.mmproj_path.clone(),
             model_draft: configuration.model.model_draft.clone(),
+            lora_path: configuration.model.lora_path.clone(),
+            lora_scale: configuration.model.lora_scale,
             prio: runtime.prio,
             n_gpu_layers: runtime.n_gpu_layers,
             jinja: runtime.jinja,

@@ -35,7 +35,7 @@ exactly one live slot today; see `agentic-state/SLOTS_VS_PROFILES.md`).
 
 | Section | Changes require… | Examples |
 | --- | --- | --- |
-| `identity` | a process restart | `model-path`, `mmproj-path`, `model-draft` |
+| `identity` | a process restart | `model-path`, `mmproj-path`, `model-draft`, `lora-path` |
 | `runtime` | a process restart | `ctx-size`, `n-gpu-layers`, `cache-type-*`, `spec-type`, `tensor-overrides` |
 | `request-defaults` | **nothing** — injected into the request body | `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `chat_template_kwargs`, `reasoning_effort` |
 | `aliases` | **nothing** — alias → extra `request-defaults` | thinking / non-thinking names the UI already sends |

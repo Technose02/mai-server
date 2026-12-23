@@ -20,7 +20,7 @@ mkdir -p "$LOGS" 2>/dev/null
 
 # Default important-profile list. inventory.sh keeps data/targets.tsv in sync with the catalogue,
 # and that file wins over this default.
-TARGETS_DEFAULT="bge-m3 flint-q8-cq8 inkling-2-mini-gsq-rco-iq3-cq8 inkling-2-mini-ud-q8-k-xl-cq8 inkling-2-mini-uncensored-ad-q4-k-cq8 kolibri-1.1-q8-cq8 nemochonk-nano-95b-ud-q4-k-xl-1m-cq8 nemochonk-nano-95b-ud-q4-k-xl-262k-cq8 nemochonk-nano-95b-ud-q8-k-xl-1m-cq8 qwen3.8-27b-byteshaped-cq8 qwen3.8-27b-gsq-rco-iq3-cq8 qwen3.8-27b-swift15-gsq-rco-iq3-cq8 qwen3.8-27b-ud-q4-k-xl-cq8 qwen3.8-27b-ud-q4-k-xl qwen3.8-27b-ud-q8-k-xl qwen3.8-27b-uncensored-q4-k-p-cq8 qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 qwen3-embedding-8B qwen4-35b-a3b-gsq-rco-iq3-xxs-cq8 qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8 ternary-bonsai-2.5-27b-q2-0-mtp"
+TARGETS_DEFAULT="bge-m3 flint-q8-cq8 inkling-2-mini-gsq-rco-iq3-cq8 inkling-2-mini-ud-q8-k-xl-cq8 inkling-2-mini-uncensored-ad-q4-k-cq8 kolibri-1.1-q8-cq8 muse-glimmer-1.5-30b-ud-q4-k-xl-262k-cq8 muse-glimmer-1.5-30b-ud-q4-k-xl-1m-cq8 muse-glimmer-1.5-30b-q8-0-1m-cq8 muse-glimmer-1.5-30b-uncensored-ud-q4-k-xl-262k-cq8 muse-glimmer-1.5-30b-uncensored-ud-q4-k-xl-1m-cq8 muse-glimmer-1.5-30b-uncensored-q8-0-1m-cq8 nemochonk-nano-95b-ud-q4-k-xl-1m-cq8 nemochonk-nano-95b-ud-q4-k-xl-262k-cq8 nemochonk-nano-95b-ud-q8-k-xl-1m-cq8 qwen3.8-27b-byteshaped-cq8 qwen3.8-27b-gsq-rco-iq3-cq8 qwen3.8-27b-swift15-gsq-rco-iq3-cq8 qwen3.8-27b-ud-q4-k-xl-cq8 qwen3.8-27b-ud-q4-k-xl qwen3.8-27b-ud-q8-k-xl qwen3.8-27b-uncensored-q4-k-p-cq8 qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 qwen3-embedding-8B qwen4-35b-a3b-gsq-rco-iq3-xxs-cq8 qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8 ternary-bonsai-2.5-27b-q2-0-mtp"
 targets() {
   if [ -f "$DATA/targets.tsv" ]; then
     awk -F'\t' '$2 ~ /IN-CATALOGUE|NOT-IN-CATALOGUE/ {print $1}' "$DATA/targets.tsv"
@@ -151,6 +151,9 @@ pf() {                      # pf <profile|alias> <field>
   case $f in
     model)     q='.model["model-path"] // (if (.model|type)=="string" then .model else "" end)' ;;
     mmproj)    q='.model["mmproj-path"] // ""' ;;
+    draft)     q='.model["model-draft"] // ""' ;;
+    lora)      q='.model["lora-path"] // ""' ;;
+    lora-scale) q='.model["lora-scale"] // "1.0"' ;;
     executable) q='.backend.config.executable // ""' ;;
     build)     q='(.backend.config.executable // "" | split("/") | .[-3] // "")' ;;
     backend)   q='((.backend.config.executable // "") | ascii_downcase | if test("rocm") then "rocm" else "vulkan" end)' ;;
