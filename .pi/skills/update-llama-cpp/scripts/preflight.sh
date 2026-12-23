@@ -27,7 +27,7 @@ tail -6 "$LEDGER"
 echo "== what the catalogue pins =="
 if [ ! -f "$DATA/inventory.tsv" ]; then "$(dirname "${BASH_SOURCE[0]}")/inventory.sh" >/dev/null; fi
 cut -f2 "$DATA/inventory.tsv" 2>/dev/null | tail -n +2 | sort | uniq -c | sort -rn | sed 's/^/  /'
-echo "targets:"; sed 's/^/  /' "$DATA/targets.tsv" 2>/dev/null
+echo "active profiles: $(active_profiles | wc -l) (from $CATALOGUE/*.json)"
 
 echo "== the tip's trees =="
 tip_sha=${tip:0:10}

@@ -1,17 +1,14 @@
 #!/bin/bash
 # Self-check of what is servable here: refreshes the skill's own knowledge from the catalogue.
-# Read-only w.r.t. the repo and the models. Writes  data/inventory.tsv  data/inventory.md  data/targets.tsv
+# Read-only w.r.t. the repo and the models. Writes  data/inventory.tsv  data/inventory.md
 #   inventory.tsv  one row per profile: build pinned, backend, load-mode, ctx, KV types, spec,
 #                  declared memory-gib, real shard-set GiB, model/executable presence, capabilities,
 #                  LoRA adapter / draft model paths
-#   targets.tsv    the important-profile list, kept in sync: IN-CATALOGUE / NOT-IN-CATALOGUE / CANDIDATE
 #   inventory.md   the human summary + drift list
-# Usage: inventory.sh [--min-gib 10]     (--min-gib controls what counts as a CANDIDATE)
+# Usage: inventory.sh     (discovers every profile implicitly from static_config_files/*.json)
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 guard_self "$T_READ" "$@"
 
-min_gib=${1:-10}
-[ "${1:-}" = "--min-gib" ] && min_gib=${2:-10}
 mkdir -p "$DATA"
 
 known_builds=$(awk -F, 'NR>1 && $4 ~ /build-(vulkan|rocm)-/ {gsub(/[ \t].*/,"",$4); print $4}' "$LEDGER" 2>/dev/null | sort -u)
@@ -70,25 +67,6 @@ for f in "$CATALOGUE"/*.json; do
 done
 mv "$rows" "$DATA/inventory.tsv"
 
-# targets.tsv: keep the operator's list, mark what vanished, offer what appeared.
-have=$(cut -f1 "$DATA/inventory.tsv" | tail -n +2)
-tmp="$DATA/targets.tsv.tmp"
-: > "$tmp"
-if [ -f "$DATA/targets.tsv" ]; then
-  want=$(awk -F'\t' '$2 ~ /IN-CATALOGUE|NOT-IN-CATALOGUE/ {print $1}' "$DATA/targets.tsv")
-  [ -n "$want" ] || want=$(echo $TARGETS_DEFAULT)
-else
-  want=$(echo $TARGETS_DEFAULT)
-fi
-for t in $want; do
-  if echo "$have" | grep -qx "$t"; then printf '%s\tIN-CATALOGUE\n' "$t" >> "$tmp"
-  else printf '%s\tNOT-IN-CATALOGUE (blocked or removed)\n' "$t" >> "$tmp"; fi
-done
-wantf=$(echo $want | tr '\n' ' ')
-awk -F'\t' -v want=" $wantf " 'NR>1 && $11>='"$min_gib"' { p=$1; if (index(want, " " p " ") == 0) print p "\tCANDIDATE (" $11 " GiB, " $3 ", " $12 ")"; }' \
-  "$DATA/inventory.tsv" | sort -k2,2nr | head -12 >> "$tmp"
-mv "$tmp" "$DATA/targets.tsv"
-
 n=$(($(wc -l < "$DATA/inventory.tsv") - 1))
 drift=$(awk -F'\t' 'NR>1 && $22!="ok" {print "- `" $1 "`: " $22}' "$DATA/inventory.tsv")
 {
@@ -108,11 +86,10 @@ drift=$(awk -F'\t' 'NR>1 && $22!="ok" {print "- `" $1 "`: " $22}' "$DATA/invento
   echo
   awk -F'\t' 'NR>1{print $3" " $4}' "$DATA/inventory.tsv" | sort | uniq -c | sort -rn | sed 's/^/ - /'
   echo
-  echo "## targets"
+  echo "## profiles (all active, discovered implicitly from $CATALOGUE)"
   echo
-  sed 's/^/ - /' "$DATA/targets.tsv"
+  cut -f1 "$DATA/inventory.tsv" | tail -n +2 | sed 's/^/ - /'
 } > "$DATA/inventory.md"
 
 echo "inventory: $n profiles -> $DATA/inventory.tsv"
 [ -n "$drift" ] && { echo "drift:"; echo "$drift"; }
-echo "targets:"; sed 's/^/  /' "$DATA/targets.tsv"

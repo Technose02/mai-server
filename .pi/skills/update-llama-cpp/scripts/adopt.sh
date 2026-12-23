@@ -1,8 +1,8 @@
 #!/bin/bash
 # Adoption: repoint the catalogue's backend.config.executable, per profile, keeping each profile's
 # own backend choice. Backs up every file it touches into data/adopt-backup-<date>/.
-# Usage: adopt.sh --new-vulkan <tree> --new-rocm <tree>            (scope = the targets list)
-#   adopt.sh --new-vulkan <tree> --new-rocm <tree> --all   (every profile in the catalogue)
+# Usage: adopt.sh --new-vulkan <tree> --new-rocm <tree>            (every active catalogue profile, discovered implicitly)
+#   adopt.sh --new-vulkan <tree> --new-rocm <tree> --all   (same, kept for compatibility)
 #   adopt.sh --new-vulkan <tree> --profiles "a b c" [--dry-run]
 # The KV consequence is stated, not hidden: blobs carry the llama build identity and the startup
 # sweep deletes what no pinned build matches, so the first start after adoption loses saved KV.
@@ -25,7 +25,7 @@ done
 [ -n "$newr" ] && tree_ok "$newr/bin/llama-server" && newr_exe="$newr/bin/llama-server" || newr_exe=""
 [ -n "$newv_exe$newr_exe" ] || { echo "REFUSE: no usable tree to adopt"; exit 1; }
 
-[ -n "$profiles" ] || { if [ "$all" = 1 ]; then profiles=$(cut -f1 "$DATA/inventory.tsv" | tail -n +2); else profiles=$(targets); fi; }
+[ -n "$profiles" ] || { if [ "$all" = 1 ]; then profiles=$(cut -f1 "$DATA/inventory.tsv" | tail -n +2); else profiles=$(active_profiles); fi; }
 backup="$DATA/adopt-backup-$(date +%F-%H%M)"
 changed=0; skipped=()
 for p in $profiles; do

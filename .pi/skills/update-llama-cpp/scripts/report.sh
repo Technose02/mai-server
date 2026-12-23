@@ -49,9 +49,9 @@ since=${1:-}
     awk -F'\t' '{printf "- %s  %s  (%s, %s)\n", $1, $2, $4, $5}' "$DATA/build-archive.tsv"
   fi
   echo
-  echo "## targets"
+  echo "## active profiles"
   echo
-  sed 's/^/- /' "$DATA/targets.tsv" 2>/dev/null
+  active_profiles | sed 's/^/- /'
   echo
   echo "## the four questions, per profile"
   echo
@@ -82,7 +82,7 @@ since=${1:-}
   echo
   echo "| profile | pinned build | declared GiB | last gateway check |"
   echo "| --- | --- | --- | --- |"
-  for t in $(targets); do
+  for t in $(active_profiles); do
     f=$(catalog_file "$t"); [ -n "$f" ] || { echo "| $t | - | - | not in catalogue |"; continue; }
     gate=$(awk -F, -v p="$t" '$2==p && $3=="gateway" {g=$20} END{print (g==""?"-":g)}' "$SKILL_CSV")
     b=$(jq -r '.backend.config.executable // "-"' "$f" | sed 's|.*/build-[a-z]*-||;s|/bin.*||')

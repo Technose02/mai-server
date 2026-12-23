@@ -60,15 +60,6 @@ fi
 if [ -f "$DATA/inventory.tsv" ]; then
   drift=$(awk -F'\t' 'NR>1 && $22!="ok" {print "       drift: `" $1 "` - " $22}' "$DATA/inventory.tsv")
   [ -n "$drift" ] && { say WARN "catalogue drift:"; echo "$drift"; warns=$((warns+1)); }
-  for t in $(targets); do
-    st=$(awk -F'\t' -v p="$t" '$1==p {print $2}' "$DATA/targets.tsv" 2>/dev/null)
-    case "$st" in
-      IN-CATALOGUE*) say PASS "target $t: in catalogue" ;;
-      *) say WARN "target $t: NOT in catalogue - a new config must be added (or the target is blocked; see references/kolibri.md)"; warns=$((warns+1)) ;;
-    esac
-  done
-  cand=$(awk -F'\t' '$2 ~ /^CANDIDATE/ {print "       candidate: " $1 " " $2}' "$DATA/targets.tsv" 2>/dev/null)
-  [ -n "$cand" ] && { say WARN "active catalogue profiles not on the named-target list (still IN SCOPE every cycle):"; echo "$cand"; warns=$((warns+1)); }
   missing_exe=$(awk -F'\t' 'NR>1 && $15=="" {print "       no executable: `" $1 "`"}' "$DATA/inventory.tsv")
   [ -n "$missing_exe" ] && { echo "$missing_exe"; warns=$((warns+1)); }
 fi
@@ -77,7 +68,7 @@ fi
 if [ -f "$DATA/inventory.tsv" ]; then
   history_scope=$(cut -f1 "$DATA/inventory.tsv" | tail -n +2)
 else
-  history_scope=$(targets)
+  history_scope=$(active_profiles)
 fi
 for t in $history_scope; do
   esc=$(sed 's/[.[\*^$]/\\&/g' <<<"$t")
@@ -103,4 +94,4 @@ if [ "$fails" -gt 0 ]; then
   echo "SKILL UPDATE NEEDED: a path this skill names has moved - fix the constant in scripts/lib.sh or SKILL.md."
   exit 1
 fi
-echo "Actions worth acting on (from the WARN lines): refresh inventory after a catalogue change, add a config for a NOT-IN-CATALOGUE target, capture baselines for targets with no bench rows."
+echo "Actions worth acting on (from the WARN lines): refresh inventory after a catalogue change, capture baselines for active profiles with no bench rows."

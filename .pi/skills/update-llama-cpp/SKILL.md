@@ -1,6 +1,6 @@
 ---
 name: update-llama-cpp
-description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check EVERY active catalogue profile (all non-archived files in staticmodelconfig/static_config_files/, including newly added profiles and CANDIDATE rows - not just the named targets), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding / LoRA or draft-model wiring. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
+description: Update llama.cpp on the Ryzen AI MAX+ 395 box and decide, per model profile, whether the new build works and is faster - and whether the config or backend should change. Use when asked to update/rebuild llama.cpp (vulkan and/or rocm), to check EVERY active catalogue profile (discovered implicitly from all non-archived files in staticmodelconfig/static_config_files/, never from an explicit model list), to compare builds, or to tune a profile's backend / load-mode / KV types / ctx / speculative decoding / LoRA or draft-model wiring. Everything deterministic is a shell script in scripts/; read-only scripts may run freely, anything that loads weights needs the memory gate.
 compatibility: Linux box with /data0/inference/llama.cpp (build_*_versioned.sh, builds.csv), jq, hipconfig, rocm-smi, and the mai-server-vibe gateway; AMD gfx1151 unified memory, no separate VRAM.
 ---
 
@@ -18,22 +18,21 @@ verdict lines, do not re-derive them by hand.
 `scripts/inventory.sh` scans `staticmodelconfig/static_config_files/*.json` and writes the skill's
 own knowledge: `data/inventory.tsv` (every profile: pinned build, backend, load-mode, ctx, KV types,
 spec, declared `memory-gib`, real shard-set GiB, model/executable existence, LoRA/draft paths, drift flags),
-`data/targets.tsv` (the important-profile list kept in sync: `IN-CATALOGUE`, `NOT-IN-CATALOGUE`,
-plus `CANDIDATE` profiles ≥ 10 GiB that are not in the list yet), and `data/inventory.md`.
+and `data/inventory.md`.
 
 Run it at the start of every cycle, and after any catalogue change. `scripts/self-check.sh` runs it
 when the scan is older than 7 days and reports what the skill needs: a path that moved (fix the
-constant), a target with no config, a new profile worth adding, a target with no speed history.
-Read `data/inventory.md` before naming profiles — the names in the description above are the
-defaults, not a promise that they exist.
+constant), or an active profile with no speed history.
+Read `data/inventory.md` before naming profiles — the names in the description above are examples,
+not a promise that they exist.
 
-**Scope — EVERY active catalogue profile, not just the targets list.** The scope of a cycle is every
+**Scope — EVERY active catalogue profile, discovered implicitly.** The scope of a cycle is every
 JSON directly in `staticmodelconfig/static_config_files/*.json` (the `archived/` subfolder is
-excluded). `data/targets.tsv` is a history list, not the scope: an active profile the inventory
-calls `CANDIDATE` — especially a model added since the last cycle — is in scope and MUST get the
-same load gate, A/B and (if adopted) gateway acceptance as the named targets. Never declare a cycle
-done while any active profile has not been checked on the new build; the summary table must list
-all active profiles, marking any fork-pinned or unchanged one explicitly.
+excluded). Models and variants are NEVER listed explicitly in this skill: adding or removing a
+catalogue JSON is the only registration step. Every active profile — especially a model added
+since the last cycle — MUST get the same load gate, A/B and (if adopted) gateway acceptance. Never
+declare a cycle done while any active profile has not been checked on the new build; the summary
+table must list all active profiles, marking any fork-pinned or unchanged one explicitly.
 
 ## Step 0 — state, then branch
 
@@ -129,13 +128,13 @@ pre-existing binary spawned the newly pinned tree. Then `scripts/report.sh` prin
 
 **Required final summary table (operator, 2026-12-22).** The answer to the operator MUST contain a
 clear markdown table covering **every active catalogue profile** (all non-archived
-`static_config_files/*.json`, not only the 7 targets), with at least: profile | old pin | new pin |
+`static_config_files/*.json`, discovered implicitly), with at least: profile | old pin | new pin |
 load gate (device buffer / buffer MiB / errors) | decode prose old → new (Δ %) | structured old →
 new | prefill old → new | decision (adopted / kept / fork-pinned) | gateway acceptance. Follow it
 with a second table of actions taken and results (profiles repointed, trees archived, commits,
 gates/tests). Prose alone is not an acceptable report; a newly added model omitted from the table
 is an error (2026-12-22: the three NemoChonk-Nano-95B profiles were missed because they were only
-`CANDIDATE` rows in `targets.tsv`).
+on the old explicit list).
 
 **8. Build lifecycle — book-keep, then move out of reach (never delete).**
 `scripts/builds-audit.sh` writes `data/build-status.tsv` and classifies every
@@ -217,7 +216,7 @@ tree the update cycle produced" — write it in the report as FORK-PINNED, never
 | script | what it does | loads weights |
 | --- | --- | --- |
 | `lib.sh` | sourced by all: paths, ports, `mem/ladder/assert_no_backend/assert_ports_free`, `sweep`, `pf <profile> <field>`, `shard_gib`, `payload`, `csv_row`, `require_profile` | no |
-| `inventory.sh [--min-gib 10]` | refresh `data/inventory.tsv|md` + `data/targets.tsv` (IN-CATALOGUE / NOT-IN-CATALOGUE / CANDIDATE) | no |
+| `inventory.sh` | refresh `data/inventory.tsv|md` from every active catalogue JSON (implicit, no per-model list) | no |
 | `self-check.sh [--no-inventory]` | does the skill still match reality (paths, harnesses, tools, drift, missing baselines); `DEEP=1` also checks every pinned tree is complete + self-contained | no |
 | `preflight.sh` | memory, running backends, tip vs built shas vs pins → `VERDICT: ALREADY-LATEST / NEWER-BUILD-NOT-PINNED / UPDATE-AVAILABLE` | no |
 | `kolibri-check.sh` | is kolibri-1.1 servable yet (`leading_dense_block_count` merged?) | no |
@@ -232,7 +231,7 @@ tree the update cycle produced" — write it in the report as FORK-PINNED, never
 | `bench.sh <profile> [--executable p] [--tag t] [--need-gib n] [--set KEY=VALUE …]` | llama-bench grid row through `tools/probes/bench-build.sh` (NGL FA B UB CTK CTV THREADS DEPTH PP NG), appended to `data/bench-log.csv`; does NOT carry `--lora`/`--mmproj`/draft — use `ab.sh`/`probe-load.sh`/`gateway-check.sh` for those profiles | yes |
 | `gateway-check.sh <profile> [--slot slot-N] [--depth n] [--max-tokens n] [--keep] [--need-gib n]` | one real request through the gateway on probe ports (polls `/health` first) | yes |
 | `adopt.sh --new-vulkan <tree> [--new-rocm <tree>] [--all|--profiles …] [--dry-run]` | repoint the catalogue per profile, keep each profile's backend, validate JSON, back up | no |
-| `report.sh [--since YYYY-MM-DD]` | the verdict table + drift + targets | no |
+| `report.sh [--since YYYY-MM-DD]` | the verdict table + drift + active profiles | no |
 | `clean-sweep.sh` | teardown of what the skill started (recorded pids + probe-port listeners only) | no |
 
 ## Why every step is a file

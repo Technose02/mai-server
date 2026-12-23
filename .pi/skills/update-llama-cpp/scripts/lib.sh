@@ -18,15 +18,13 @@ FORKS=${FORKS:-$DATA/forks.tsv}
 SKILL_CSV="$DATA/bench-log.csv"
 mkdir -p "$LOGS" 2>/dev/null
 
-# Default important-profile list. inventory.sh keeps data/targets.tsv in sync with the catalogue,
-# and that file wins over this default.
-TARGETS_DEFAULT="bge-m3 flint-q8-cq8 inkling-2-mini-gsq-rco-iq3-cq8 inkling-2-mini-ud-q8-k-xl-cq8 inkling-2-mini-uncensored-ad-q4-k-cq8 kolibri-1.1-q8-cq8 muse-glimmer-1.5-30b-ud-q4-k-xl-262k-cq8 muse-glimmer-1.5-30b-ud-q4-k-xl-1m-cq8 muse-glimmer-1.5-30b-q8-0-1m-cq8 muse-glimmer-1.5-30b-uncensored-ud-q4-k-xl-262k-cq8 muse-glimmer-1.5-30b-uncensored-ud-q4-k-xl-1m-cq8 muse-glimmer-1.5-30b-uncensored-q8-0-1m-cq8 nemochonk-nano-95b-ud-q4-k-xl-1m-cq8 nemochonk-nano-95b-ud-q4-k-xl-262k-cq8 nemochonk-nano-95b-ud-q8-k-xl-1m-cq8 qwen3.8-27b-byteshaped-cq8 qwen3.8-27b-gsq-rco-iq3-cq8 qwen3.8-27b-swift15-gsq-rco-iq3-cq8 qwen3.8-27b-ud-q4-k-xl-cq8 qwen3.8-27b-ud-q4-k-xl qwen3.8-27b-ud-q8-k-xl qwen3.8-27b-uncensored-q4-k-p-cq8 qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 qwen3-embedding-8B qwen4-35b-a3b-gsq-rco-iq3-xxs-cq8 qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8 ternary-bonsai-2.5-27b-q2-0-mtp"
-targets() {
-  if [ -f "$DATA/targets.tsv" ]; then
-    awk -F'\t' '$2 ~ /IN-CATALOGUE|NOT-IN-CATALOGUE/ {print $1}' "$DATA/targets.tsv"
-  else
-    echo $TARGETS_DEFAULT
-  fi
+# Active profiles are NEVER listed explicitly: the active catalogue directory is the only source
+# of truth (static_config_files/*.json, with archived/ excluded by the glob).
+active_profiles() {
+  for f in "$CATALOGUE"/*.json; do
+    [ -f "$f" ] || continue
+    jq -r '.profile // empty' "$f" 2>/dev/null || basename "$f" .json
+  done | sort -u
 }
 
 # Probe identity: never the production ports (a gateway reaps orphans by binary + backend port).
