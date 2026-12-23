@@ -275,11 +275,12 @@ PLAIN=1 ./run.sh
 Since A1/A2 the binary is a **per-profile** property (`backend.config.executable`) and the gateway
 spawns exactly that binary, so one script serves every profile — moving from a ROCm `mlock` profile to
 a Vulkan full-GPU one is a **model switch**, not a restart with other flags. `--vulkan`/`--rocm` no
-longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **21 active profiles are all
-Vulkan**, spread over four builds: **17** on `build-vulkan-eab7ba7ffc` (13604, the tip: flint,
+longer exist (passing one only warns). The stamp is per **binary**, and the binaries differ in build too. The **28 active profiles are all
+Vulkan**, spread over four builds: **24** on `build-vulkan-eab7ba7ffc` (13604, the tip: flint,
 swift15, inkling-ud and flash-next adopted in D100; the three NemoChonk-Nano-95B profiles,
 bge-m3, qwen3-embedding-8B, both Inkling-2-Mini variants, the four qwen3.8-27B variants and both
-qwen4-35B variants adopted in D101), **2** on `build-vulkan-0da2b846c5` (13326: byteshaped and
+qwen4-35B variants adopted in D101; the six Muse Glimmer profiles in D102 and the embeddinggemma2
+embedding profile in D103), **2** on `build-vulkan-0da2b846c5` (13326: byteshaped and
 ternary, both slower on 13604), **1** on `build-vulkan-ca09e073df` (13356: gsq-rco, slower on
 13604) and **1** on `build-vulkan-d7461c9a3e` (13178) — a build of the **unmerged** upstream
 PR #32891 (head

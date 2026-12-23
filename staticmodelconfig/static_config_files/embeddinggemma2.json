@@ -1,0 +1,23 @@
+{
+  "profile": "embeddinggemma2",
+  "model": {
+    "model-path": "/model_data/huggingface/unsloth/embeddinggemma-2-GGUF/embeddinggemma-2-BF16.gguf",
+    "mmproj-path": "/model_data/huggingface/unsloth/embeddinggemma-2-GGUF/mmproj-BF16.gguf"
+  },
+  "backend": {
+    "kind": "llama-cpp",
+    "config": {
+      "executable": "/data0/inference/llama.cpp/build-vulkan-eab7ba7ffc/bin/llama-server"
+    }
+  },
+  "runtime": {
+    "ctx-size": 8192,
+    "batch-size": 8192,
+    "ubatch-size": 8192,
+    "embeddings": true,
+    "memory-gib": 4,
+    "load-mode": "mlock"
+  },
+  "request-defaults": {},
+  "vocab-type": 2
+}
