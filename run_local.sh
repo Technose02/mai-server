@@ -46,4 +46,5 @@ cargo run --release -p gw-server -- \
   --no-https \
   "${key_args[@]}" \
   --log-request-info \
+  --nonstream-json-keepalive \
   --memfree-reserve-gib "${RESERVE_GIB:-6}" 2>&1 | tee -a "$LOGFILE"

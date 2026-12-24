@@ -352,8 +352,8 @@ D65** — it loads on the first embeddings request and is stopped again when an 
 `--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa` ·
 `--nonstream-json-keepalive` (commit a `200 OK` `application/json` chunked response early for
 non-streaming chat completions and emit a JSON whitespace byte every 10 s while activation, prefill or
-generation is still running; `run.sh` passes it; streaming uses its SSE keepalive and the default is
-off so `503` refusal semantics stay untouched)
+generation is still running; both `run.sh` and `run_local.sh` pass it; streaming uses its SSE keepalive
+and the default is off so `503` refusal semantics stay untouched)
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
 the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d made saving and
@@ -396,7 +396,7 @@ is merged over the gateway environment by `defaultmodelsservice.rs`.
 
 ## Operational behaviour worth knowing
 
-* **Non-streaming JSON keepalive (`--nonstream-json-keepalive`, passed by `run.sh`)** (D106): a
+* **Non-streaming JSON keepalive (`--nonstream-json-keepalive`, passed by both launchers)** (D106): a
   non-streaming chat completion commits `200 OK`, `Content-Type: application/json`, chunked, before
   model activation, prefill or generation finishes, and the gateway emits JSON whitespace (` `) every
   10 s until the final JSON body arrives. JSON parsers ignore leading whitespace, so this keeps an
