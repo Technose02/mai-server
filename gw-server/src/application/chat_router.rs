@@ -15,6 +15,7 @@ use crate::{
     application::{
         completions::{
             CompletionRequest, activation_error_response, forward_completion, request_cancel,
+            respond_with_keepalive,
         },
         middleware::{check_auth, check_bearer},
         openairouter::{get_models, post_embeddings},
@@ -381,6 +382,25 @@ async fn post_completions(
             "chat route ignores payload model '{claimed}' - the chat model is tracked; use `/model <alias>` or a /slot-n route to choose a model"
         );
     }
+    let streaming = request
+        .payload
+        .get("stream")
+        .and_then(|stream| stream.as_bool())
+        .unwrap_or(false);
+    let keepalive_interval = application_config.nonstream_json_keepalive_interval();
+    respond_with_keepalive(
+        keepalive_interval,
+        streaming,
+        serve_chat_completion(application_config, request, command),
+    )
+    .await
+}
+
+async fn serve_chat_completion(
+    application_config: Arc<dyn ApplicationConfig>,
+    mut request: CompletionRequest,
+    command: Option<ModelCommand>,
+) -> Result<Response<Body>, StatusCode> {
     let alias = chat_command_alias(&command);
     let served = match application_config
         .models_service()

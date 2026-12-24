@@ -52,6 +52,7 @@ struct MockClientInner {
 #[derive(Default)]
 struct MockClient {
     inner: Arc<Mutex<MockClientInner>>,
+    delay: Duration,
 }
 
 impl MockClient {
@@ -124,6 +125,9 @@ impl OpenAiClientOutPort for MockClient {
                 .map(str::to_string),
             body: payload,
         });
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
         Ok(Self::canned())
     }
 
@@ -364,6 +368,7 @@ struct TestConfig {
     models: Arc<dyn ModelsServiceInPort>,
     stable_diffusion: Arc<dyn StableDiffusionServiceInPort>,
     skip_chatui_model_ensure: bool,
+    keepalive_interval: Option<Duration>,
 }
 
 impl ApplicationConfig for TestConfig {
@@ -385,6 +390,9 @@ impl ApplicationConfig for TestConfig {
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort> {
         self.stable_diffusion.clone()
     }
+    fn nonstream_json_keepalive_interval(&self) -> Option<Duration> {
+        self.keepalive_interval
+    }
 }
 
 struct TestApp {
@@ -405,7 +413,19 @@ struct TestApp {
 impl TestApp {
     /// mock-backend router: `skip_chatui_model_ensure` controls the new hook
     fn new(apikey: Option<&str>, skip_chatui_model_ensure: bool) -> Self {
-        let client = Arc::new(MockClient::default());
+        Self::new_with(apikey, skip_chatui_model_ensure, Duration::ZERO, None)
+    }
+
+    fn new_with(
+        apikey: Option<&str>,
+        skip_chatui_model_ensure: bool,
+        client_delay: Duration,
+        keepalive_interval: Option<Duration>,
+    ) -> Self {
+        let client = Arc::new(MockClient {
+            inner: Arc::new(Mutex::new(MockClientInner::default())),
+            delay: client_delay,
+        });
         let captures = client.inner.clone();
         let models = Arc::new(MockModelsService::default());
         let ensure_any_calls = models.ensure_any_calls.clone();
@@ -424,6 +444,7 @@ impl TestApp {
             models: models.clone(),
             stable_diffusion: Arc::new(MockStableDiffusionService),
             skip_chatui_model_ensure,
+            keepalive_interval,
         });
         let security: Arc<dyn SecurityConfig> = Arc::new(MockSecurityConfig {
             apikey: apikey.map(str::to_string),
@@ -949,6 +970,152 @@ async fn profile_api_completions_reach_the_pipeline_with_that_profile() {
         app.ensure_llm_calls.lock().unwrap().as_slice(),
         ["mock-alias".to_string()]
     );
+}
+
+/// With `--nonstream-json-keepalive`, a non-streaming completion commits `200 OK` immediately and
+/// emits JSON whitespace heartbeats while the backend is still busy; a streaming request is never
+/// wrapped (its SSE path already has its own keepalive).
+#[tokio::test]
+async fn nonstream_completions_commit_early_with_json_whitespace_heartbeats() {
+    let app = TestApp::new_with(
+        Some(TEST_KEY),
+        true,
+        Duration::from_millis(120),
+        Some(Duration::from_millis(30)),
+    );
+    let body = json!({"model":"mock-alias","messages":[{"role":"user","content":"hi"}]});
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+    let text = body_to_string(&mut response).await;
+    assert!(
+        text.starts_with(' ') && text.ends_with("mocked-backend"),
+        "expected whitespace heartbeats then the forwarded body: {text:?}"
+    );
+    assert_eq!(app.captures().len(), 1);
+
+    // streaming is passed through untouched
+    let streaming = json!({
+        "model": "mock-alias",
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(streaming.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_to_string(&mut response).await, "mocked-backend");
+}
+
+/// The whitespace heartbeat must reach the wire before the completion finishes, not just exist in
+/// the body abstraction: run the real router over a loopback socket and read the first chunk while
+/// the backend is still delayed.
+#[tokio::test]
+async fn nonstream_keepalive_heartbeat_is_flushed_over_a_real_socket() {
+    let app = TestApp::new_with(
+        Some(TEST_KEY),
+        true,
+        Duration::from_millis(150),
+        Some(Duration::from_millis(30)),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app.router.clone()).await;
+    });
+
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build(hyper_util::client::legacy::connect::HttpConnector::new());
+    let body = json!({"model":"mock-alias","messages":[{"role":"user","content":"hi"}]});
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("http://{addr}/slot-1/api/v1/chat/completions"))
+        .header("authorization", format!("Bearer {TEST_KEY}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = client.request(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+
+    let mut stream = response.into_body().into_data_stream();
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("the first heartbeat must arrive while the backend is delayed")
+        .unwrap()
+        .unwrap();
+    assert_eq!(&first[..], b" ");
+    let mut rest = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        rest.extend_from_slice(&chunk.unwrap());
+    }
+    assert!(
+        String::from_utf8_lossy(&rest).ends_with("mocked-backend"),
+        "{:?}",
+        String::from_utf8_lossy(&rest)
+    );
+    server.abort();
+}
+
+/// With the keepalive switch on, a failed activation is no longer a real 503 (the 200 was already
+/// committed); it arrives as an in-band JSON error object with the status code in its body.
+#[tokio::test]
+async fn nonstream_keepalive_hands_back_inband_errors() {
+    let app = TestApp::new_with(
+        Some(TEST_KEY),
+        true,
+        Duration::ZERO,
+        Some(Duration::from_secs(10)),
+    );
+    let body = json!({"model":"does-not-exist","messages":[{"role":"user","content":"hi"}]});
+    let mut response = app
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri("/slot-1/api/v1/chat/completions")
+                .header("authorization", format!("Bearer {TEST_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = body_to_string(&mut response).await;
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["error"]["code"], 503);
+    assert!(app.captures().is_empty());
 }
 
 /// The profile-scoped chat routes are gone (D43): one ui document, on the chat route, and the chat

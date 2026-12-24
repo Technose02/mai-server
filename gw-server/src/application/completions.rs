@@ -15,13 +15,15 @@ use crate::{
 };
 use axum::{
     Json,
-    body::Body,
+    body::{Body, Bytes},
     extract::Request,
-    http::{HeaderMap, Response, StatusCode},
+    http::{HeaderMap, HeaderValue, Response, StatusCode, header::CONTENT_TYPE},
     response::IntoResponse,
 };
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 use tracing::{error, trace};
+
+const JSON_KEEPALIVE_WS: &[u8] = b" ";
 
 /// D40: the client-request cancellation signal for one HTTP request. axum 0.8.x exposes no
 /// observable client cancellation (verified in the vendored source: `axum_core::body::Body`
@@ -149,6 +151,124 @@ impl CompletionRequest {
     }
 }
 
+/// Run one completion `work` future, optionally behind an early `200 OK` JSON response that emits
+/// whitespace heartbeats until `work` produces the real answer. Only non-streaming requests are
+/// wrapped; streaming already has its SSE keepalive, and `None` keeps the historical status shape.
+pub(crate) async fn respond_with_keepalive<F>(
+    keepalive_interval: Option<Duration>,
+    streaming: bool,
+    work: F,
+) -> Result<Response<Body>, StatusCode>
+where
+    F: Future<Output = Result<Response<Body>, StatusCode>> + Send + 'static,
+{
+    if let Some(interval) = keepalive_interval
+        && !streaming
+    {
+        return Ok(json_keepalive_response(work, interval));
+    }
+    work.await
+}
+
+/// Commit a `200 OK`, `Content-Type: application/json`, chunked response immediately and let a
+/// background task run `work`. JSON allows leading whitespace, so a byte-per-interval heartbeat is
+/// invisible to any JSON parser and keeps proxies/NATs from dropping an otherwise silent connection
+/// during model load, prefill or a long generation. The task is aborted if the response body is
+/// dropped (client disconnect), so no orphaned generation keeps the single LLM slot busy.
+fn json_keepalive_response<F>(work: F, idle_interval: Duration) -> Response<Body>
+where
+    F: Future<Output = Result<Response<Body>, StatusCode>> + Send + 'static,
+{
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(async move {
+        let outcome: Result<Bytes, Bytes> = match work.await {
+            Ok(response) => {
+                let (parts, body) = response.into_parts();
+                match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+                    Ok(bytes) if parts.status.is_success() => Ok(bytes),
+                    Ok(bytes) if !bytes.is_empty() => Err(bytes),
+                    Ok(_) => Err(json_error_bytes(
+                        format!("backend returned {}", parts.status),
+                        parts.status.as_u16(),
+                    )),
+                    Err(error) => Err(json_error_bytes(
+                        format!("could not read backend response body: {error}"),
+                        StatusCode::BAD_GATEWAY.as_u16(),
+                    )),
+                }
+            }
+            Err(status) => Err(json_error_bytes(
+                format!("backend returned {status}"),
+                status.as_u16(),
+            )),
+        };
+        let _ = result_tx.send(outcome);
+    });
+
+    let body = Body::from_stream(json_keepalive_stream(result_rx, handle, idle_interval));
+    let mut response = Response::new(body);
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
+
+fn json_error_bytes(message: String, code: u16) -> Bytes {
+    let body = serde_json::json!({
+        "error": {
+            "message": message,
+            "type": "backend_error",
+            "code": code,
+        }
+    });
+    Bytes::from(serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec()))
+}
+
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn json_keepalive_stream(
+    result_rx: tokio::sync::oneshot::Receiver<Result<Bytes, Bytes>>,
+    handle: tokio::task::JoinHandle<()>,
+    idle_interval: Duration,
+) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> {
+    let mut result_rx = result_rx;
+    let abort_on_drop = AbortOnDrop(Some(handle));
+    let mut interval = tokio::time::interval(idle_interval);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    async_stream::stream! {
+        let _abort_on_drop = abort_on_drop;
+        // an interval's first tick is immediate; consume it so heartbeats only follow real idle time
+        interval.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    yield Ok(Bytes::from_static(JSON_KEEPALIVE_WS));
+                }
+                result = &mut result_rx => {
+                    match result {
+                        Ok(Ok(bytes)) => yield Ok(bytes),
+                        Ok(Err(bytes)) => yield Ok(bytes),
+                        Err(_) => yield Err(std::io::Error::other(
+                            "completion task ended without a result"
+                        )),
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The tail both routes share once the model is decided: give the pool to a pending render, apply
 /// the alias's request defaults, forward, and rewrite the answer's `model` for non-streaming bodies.
 pub(crate) async fn forward_completion(
@@ -192,4 +312,105 @@ pub(crate) async fn forward_completion(
         return Ok(response);
     }
     Ok(rewrite_response_model(response, served_model).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn completion_ok(body: &'static str) -> Response<Body> {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn nonstream_json_keepalive_commits_early_and_emits_whitespace_until_the_answer() {
+        let response = json_keepalive_response(
+            async {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                Ok(completion_ok(r#"{"model":"mock","choices":[]}"#))
+            },
+            Duration::from_millis(20),
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert!(
+            bytes.starts_with(b" "),
+            "expected at least one whitespace heartbeat before the answer: {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["model"], "mock");
+    }
+
+    #[tokio::test]
+    async fn nonstream_json_keepalive_carries_an_inband_error_body() {
+        let response = json_keepalive_response(
+            async {
+                Ok(activation_error_response(ActivationError::Refused(
+                    "not enough memory".to_owned(),
+                )))
+            },
+            Duration::from_secs(10),
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"]["type"], "backend_refused");
+        assert_eq!(json["error"]["message"], "not enough memory");
+    }
+
+    #[tokio::test]
+    async fn nonstream_json_keepalive_does_not_commit_early_when_streaming_or_disabled() {
+        let streaming = respond_with_keepalive(Some(Duration::from_secs(10)), true, async {
+            Ok::<_, StatusCode>(completion_ok(r#"{"ok":true}"#))
+        })
+        .await
+        .unwrap();
+        assert_eq!(streaming.status(), StatusCode::OK);
+
+        let disabled = respond_with_keepalive(None, false, async {
+            Err::<Response<Body>, _>(StatusCode::SERVICE_UNAVAILABLE)
+        })
+        .await;
+        assert_eq!(disabled.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_early_response_aborts_the_completion_task() {
+        struct FlagOnDrop(Arc<AtomicBool>);
+        impl Drop for FlagOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = dropped.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let response = json_keepalive_response(
+            async move {
+                let _guard = FlagOnDrop(flag);
+                let _ = started_tx.send(());
+                std::future::pending::<Result<Response<Body>, StatusCode>>().await
+            },
+            Duration::from_secs(10),
+        );
+        started_rx.await.unwrap();
+        drop(response);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
 }

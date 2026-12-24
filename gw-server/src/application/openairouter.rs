@@ -10,6 +10,7 @@ use crate::{
     application::{
         completions::{
             CompletionRequest, activation_error_response, forward_completion, request_cancel,
+            respond_with_keepalive,
         },
         middleware::{check_auth, check_bearer},
         model::{normalize_embeddings_payload, read_request_head_and_body},
@@ -156,7 +157,7 @@ async fn api_completions(
     profile: Slot,
     request: Request,
 ) -> Result<Response<Body>, StatusCode> {
-    let mut request = CompletionRequest::read(request, &application_config).await?;
+    let request = CompletionRequest::read(request, &application_config).await?;
     let requested = match request.client_model.clone() {
         Some(requested) => requested,
         None => {
@@ -172,6 +173,26 @@ async fn api_completions(
             chat_model
         }
     };
+    let streaming = request
+        .payload
+        .get("stream")
+        .and_then(|stream| stream.as_bool())
+        .unwrap_or(false);
+    let keepalive_interval = application_config.nonstream_json_keepalive_interval();
+    respond_with_keepalive(
+        keepalive_interval,
+        streaming,
+        serve_api_completion(application_config, profile, requested, request),
+    )
+    .await
+}
+
+async fn serve_api_completion(
+    application_config: Arc<dyn ApplicationConfig>,
+    profile: Slot,
+    requested: String,
+    mut request: CompletionRequest,
+) -> Result<Response<Body>, StatusCode> {
     // P5.4/R5: an API request that names no model is *allowed* to inherit the chat model, but
     // when that inheritance also reloads a 90 GB model it is the expensive surprise nobody
     // asked for - say so at warn, naming both, so the log explains the five-minute pause.

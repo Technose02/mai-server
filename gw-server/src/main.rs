@@ -639,6 +639,11 @@ pub struct RunOptions {
     /// `runtime.memory-gib` before it refuses to spawn the backend (`--memfree-reserve-gib`,
     /// default 8). Only profiles that declare a footprint are guarded.
     pub memfree_reserve_gib: u32,
+    /// For non-streaming JSON chat completions, commit `200 OK` with chunked JSON whitespace
+    /// heartbeats while model activation/prefill/generation is still running
+    /// (`--nonstream-json-keepalive`). Off by default: activation errors keep their real status
+    /// (`503`, D68) unless an operator opts in.
+    pub nonstream_json_keepalive: bool,
 }
 
 /// The llama.cpp kind's **internal fallback** binary. No shipped profile relies on it (every profile
@@ -807,6 +812,7 @@ struct MyAppState {
     embeddingmodelmanager_service: Arc<dyn ModelManagerServiceInPort>,
     models_service: Arc<dyn ModelsServiceInPort>,
     stable_diffusion_service: Arc<dyn StableDiffusionServiceInPort>,
+    nonstream_json_keepalive_interval: Option<std::time::Duration>,
 }
 
 impl ApplicationConfig for MyAppState {
@@ -832,6 +838,10 @@ impl ApplicationConfig for MyAppState {
 
     fn stable_diffusion_service(&self) -> Arc<dyn StableDiffusionServiceInPort> {
         self.stable_diffusion_service.clone()
+    }
+
+    fn nonstream_json_keepalive_interval(&self) -> Option<std::time::Duration> {
+        self.nonstream_json_keepalive_interval
     }
 }
 
@@ -1056,6 +1066,16 @@ async fn create_app(
     let stable_diffusion_service =
         DefaultStableDiffusionService::create_service(stable_diffusion_config_runner);
 
+    let nonstream_json_keepalive_interval = run_options
+        .nonstream_json_keepalive
+        .then_some(gw_server::model::NONSTREAM_JSON_KEEPALIVE_INTERVAL);
+    if let Some(interval) = nonstream_json_keepalive_interval {
+        info!(
+            "non-streaming JSON keepalive enabled: early 200 + chunked JSON whitespace every {}s",
+            interval.as_secs()
+        );
+    }
+
     // build configuration(s)
     let config = Arc::new(MyAppState {
         openai_chat_completions_service,
@@ -1064,6 +1084,7 @@ async fn create_app(
         embeddingmodelmanager_service,
         models_service,
         stable_diffusion_service,
+        nonstream_json_keepalive_interval,
     });
 
     let router = Router::new()
@@ -1166,6 +1187,17 @@ fn init_logging() {
         .with(file_layer)
         .with(max_level) // LevelFilter implementiert das `Layer`-Trait korrekt
         .init();
+}
+
+/// Keeps a stateful NAT/router mapping alive while a long generation has produced no HTTP bytes.
+/// Linux inherits listener socket options into accepted connections.
+fn configure_listener_keepalive(listener: &std::net::TcpListener) -> std::io::Result<()> {
+    let socket = socket2::SockRef::from(listener);
+    socket.set_keepalive(true)?;
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(10))
+        .with_interval(std::time::Duration::from_secs(10));
+    socket.set_tcp_keepalive(&keepalive)
 }
 
 #[tokio::main]
@@ -1335,6 +1367,10 @@ async fn main() {
 
             if a == "--chat-pwa" {
                 run_options.chat_pwa = true;
+            }
+
+            if a == "--nonstream-json-keepalive" {
+                run_options.nonstream_json_keepalive = true;
             }
 
             if api_key.is_none() && a == "--api-key" || a == "-k" {
@@ -1541,14 +1577,24 @@ async fn main() {
         });
     }
 
+    let listener = std::net::TcpListener::bind(addr)
+        .unwrap_or_else(|error| panic!("error binding {addr}: {error}"));
+    listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|error| panic!("error setting listener non-blocking: {error}"));
+    configure_listener_keepalive(&listener)
+        .unwrap_or_else(|error| panic!("error configuring TCP keepalive on {addr}: {error}"));
+
     if let Some(tls_config) = tls_config {
-        axum_server::bind_rustls(addr, tls_config)
+        axum_server::from_tcp_rustls(listener, tls_config)
+            .unwrap_or_else(|error| panic!("error serving via tls on {addr}: {error}"))
             .handle(server_handle)
             .serve(app_service)
             .await
             .unwrap_or_else(|_| panic!("error serving via tls on {addr}"));
     } else {
-        axum_server::bind(addr)
+        axum_server::from_tcp(listener)
+            .unwrap_or_else(|error| panic!("error serving without tls on {addr}: {error}"))
             .handle(server_handle)
             .serve(app_service)
             .await
@@ -2159,5 +2205,36 @@ mod shutdown_hook_tests {
         save_and_stop_backends(&config).await;
 
         assert_eq!(recorder.take(), vec!["stop-llm", "stop-embeddings"]);
+    }
+}
+
+#[cfg(test)]
+mod tcp_keepalive_tests {
+    use super::configure_listener_keepalive;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn listener_keepalive_is_inherited_by_accepted_connections() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        configure_listener_keepalive(&listener).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+
+        let client =
+            tokio::spawn(async move { tokio::net::TcpStream::connect(addr).await.unwrap() });
+        let (stream, _) = listener.accept().await.unwrap();
+        let _client = client.await.unwrap();
+
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            socket.tcp_keepalive_interval().unwrap(),
+            Duration::from_secs(10)
+        );
     }
 }

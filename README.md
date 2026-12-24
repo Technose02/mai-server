@@ -349,7 +349,11 @@ given and no port is) ·
 launchers) · ~~`--vulkan` / `--rocm`~~ (**gone since A2b** — the profile's `backend.config.executable`
 is the only thing naming a build; passing one now only logs a warning) · `--eager-embeddings` (start the embeddings backend at boot; **lazy is the default since
 D65** — it loads on the first embeddings request and is stopped again when an LLM request arrives) ·
-`--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa`
+`--no-default-embedding-startup` (accepted, now a no-op — it is the default) · `--no-chatui-model-ensure` · `--chat-pwa` ·
+`--nonstream-json-keepalive` (commit a `200 OK` `application/json` chunked response early for
+non-streaming chat completions and emit a JSON whitespace byte every 10 s while activation, prefill or
+generation is still running; `run.sh` passes it; streaming uses its SSE keepalive and the default is
+off so `503` refusal semantics stay untouched)
 
 KV-cache policy flags — **P2.1 parsed and logged them, P2.2 gave them a directory, P2.3 gave them
 the startup sweep, P2.4 hands the directory to the spawned LLM backend, P3.2c/d made saving and
@@ -392,6 +396,15 @@ is merged over the gateway environment by `defaultmodelsservice.rs`.
 
 ## Operational behaviour worth knowing
 
+* **Non-streaming JSON keepalive (`--nonstream-json-keepalive`, passed by `run.sh`)** (D106): a
+  non-streaming chat completion commits `200 OK`, `Content-Type: application/json`, chunked, before
+  model activation, prefill or generation finishes, and the gateway emits JSON whitespace (` `) every
+  10 s until the final JSON body arrives. JSON parsers ignore leading whitespace, so this keeps an
+  otherwise silent connection alive through proxies/NATs without changing the payload. Because the
+  status is already committed, activation refusals/errors arrive in-band as a JSON `error` object
+  instead of a `503`; with the flag off the historical status semantics (D68) are unchanged. The
+  background task is aborted if the response body is dropped, so a disconnected client cannot leave
+  an orphan generation occupying the single slot.
 * **The memory guard is fail-closed and it decides by configuration first** (D58-D67):
   * a profile declares `runtime.memory-gib` = **the `MemAvailable` its start consumes** (not the footprint
     it ends up holding — for a fully resident model those differ by ~5 GiB, D67);

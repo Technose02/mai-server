@@ -18,7 +18,7 @@ export GGML_VK_VISIBLE_DEVICES=0
 # TLS is **on** — this is the script for the outside world. The gateway reads
 # `letsencrypt/<SERVER_DOMAIN>/{fullchain,privkey}.pem` relative to its **crate directory**
 # (`CARGO_MANIFEST_DIR`, a compile-time constant), i.e. `gw-server/letsencrypt/w0zteduifhh6rjyc.myfritz.net/`
-# in this checkout (gitignored, present on this box, valid to 2026-12-13). The router forwards
+# in this checkout (gitignored, present on this box, valid to 2027-03-13). The router forwards
 # `https://<domain>:8080` → this machine's **8443**, so the TLS handshake happens *here*: serving
 # plain HTTP on 8443 makes every outside request fail at the handshake, which is exactly what a
 # `--no-https` default did once.
@@ -66,20 +66,24 @@ if [ "${PLAIN:-0}" = "1" ]; then
   echo "PLAIN=1: serving HTTP on 8443 - only correct behind a TLS-terminating proxy" >&2
 else
   # The certificates live under the *crate* directory (`CARGO_MANIFEST_DIR/letsencrypt/…`), which
-  # is what the gateway loads — not the repo root. No domain is hardcoded here: the gateway's
-  # `SERVER_DOMAIN` is a compile-time constant, so this only checks that a pair exists to load.
-  if ! ls gw-server/letsencrypt/*/fullchain.pem >/dev/null 2>&1; then
-    echo "no certificate pair under $(pwd)/gw-server/letsencrypt/<domain>/ - the gateway panics" >&2
-    echo "without it. Install them (see gw-server/letsencrypt/*/update-certs.sh), or run" >&2
+  # is what the gateway loads — not the repo root, and only the active `SERVER_DOMAIN` (other
+  # domain directories may be leftover expired certs and must not trigger this warning).
+  server_domain=$(sed -n 's/^const SERVER_DOMAIN: &str = "\([^"]*\)";/\1/p' gw-server/src/main.rs | head -n1)
+  if [ -z "$server_domain" ]; then
+    echo "could not read SERVER_DOMAIN from gw-server/src/main.rs" >&2
+    exit 1
+  fi
+  cert="gw-server/letsencrypt/$server_domain/fullchain.pem"
+  key="gw-server/letsencrypt/$server_domain/privkey.pem"
+  if [ ! -f "$cert" ] || [ ! -f "$key" ]; then
+    echo "no certificate pair for '$server_domain' under $(pwd)/gw-server/letsencrypt/$server_domain/ - the gateway panics" >&2
+    echo "without it. Install them (see gw-server/letsencrypt/$server_domain/update-certs.sh), or run" >&2
     echo "PLAIN=1 ./run.sh if something in front of this port terminates TLS." >&2
     exit 1
   fi
   # A TLS front door with an expired certificate is down for every client; say so once, up front.
-  expired=$(for cert in gw-server/letsencrypt/*/fullchain.pem; do
-    openssl x509 -checkend 0 -noout -in "$cert" >/dev/null 2>&1 || echo "$cert"
-  done)
-  if [ -n "$expired" ]; then
-    echo "WARNING: expired certificate(s): $expired - clients will refuse the connection" >&2
+  if ! openssl x509 -checkend 0 -noout -in "$cert" >/dev/null 2>&1; then
+    echo "WARNING: expired certificate: $cert - clients will refuse the connection" >&2
   fi
 fi
 
@@ -92,4 +96,5 @@ cargo run --release -p gw-server -- \
   $https_flag \
   --api-key "$MAI_SERVER_APIKEY" \
   --log-request-info \
+  --nonstream-json-keepalive \
   --memfree-reserve-gib "${RESERVE_GIB:-6}" 2>&1 | tee -a "$LOGFILE"

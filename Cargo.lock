@@ -1084,6 +1084,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket2",
  "staticmodelconfig",
  "tokio",
  "tokio-util",
