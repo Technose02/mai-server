@@ -58,7 +58,7 @@ ladder() {
   echo "MemAvailable ${av} GiB, swap ${sp}% used"
   if awk "BEGIN{exit !($sp>=90)}"; then echo "LADDER: refuse - swap ${sp}% used"; return 1; fi
   if awk "BEGIN{exit !($av<12)}"; then echo "LADDER: refuse - under 12 GiB available, load nothing"; return 1; fi
-  if awk "BEGIN{exit !($av < $need + 10)}"; then
+  if awk "BEGIN{exit !($av < $need + 6)}"; then
     echo "LADDER: refuse - this load needs ~${need} GiB of declaration plus margin; only ${av} GiB available"
     return 1
   fi

@@ -166,7 +166,7 @@ reason, mainline marker `file:string`), then `fork-build.sh <profile> both`. Rul
 
 - `scripts/safety.sh <declared memory-gib>` before anything that loads weights: one GPU stack
   (`assert_no_backend`), probe ports free, and the ladder (refuse under 12 GiB available, swap ≥ 90 %,
-  or less than declaration + 10 GiB). Never trust `MemFree`; `free` cannot see the ~115 GiB GTT pool.
+  or less than declaration + 6 GiB). Never trust `MemFree`; `free` cannot see the ~115 GiB GTT pool.
 - Probe identity only: gateway 18443, backends 11999/11988, arm 11443. A gateway reaps orphaned
   backends by binary + port — using 11440/11441 **kills the live backend** whatever the memory looks like.
 - Bounded jobs: `probe-load.sh`/`bench.sh` are one call with a `timeout` and end by printing

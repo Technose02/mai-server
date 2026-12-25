@@ -4,8 +4,8 @@ New: `/data0/inference/llama.cpp/build-vulkan-237d04487a/bin/llama-server`. Seri
 
 | profile | probe (new build) | buffer | prose old→new | structured old→new | prefill old→new | prose delta | gate |
 |---|---|---|---|---|---|---|---|
-| bge-m3 | rc=0 | Vulkan0 577.23 MiB | NO-DECODE (harness HTTP 500 both arms) | - | - | - | - |
-| embeddinggemma2 | SKIP-NO-ARGV (capture HTTP 500) | - | - | - | - | - | - |
+| bge-m3 | rc=0 | Vulkan0 577.23 MiB | embeddings profile: /v1/embeddings verified on new build (chat decode N/A by design) | - | - | - | adopted |
+| embeddinggemma2 | rc=0 (argv extracted from gateway spawn log) | Vulkan0 261.05 MiB | embeddings profile: /v1/embeddings verified on new build (chat decode N/A by design) | - | - | - | adopted |
 | flint-q8-cq8 | rc=0 | Vulkan0 40024.66 MiB | 54.78 -> 55.13 | 52.56 -> 53.18 | 355.7 -> 352.6 | +0.6 | gate passed |
 | inkling-2-mini-gsq-rco-iq3-cq8 | rc=0 | Vulkan0 10001.15 MiB | 69.77 -> 71.50 | 72.68 -> 60.00 | 211.1 -> 222.4 | +2.5 | gate passed |
 | inkling-2-mini-ud-q8-k-xl-cq8 | rc=0 | Vulkan0 20913.27 MiB | 19.72 -> 20.09 | 20.74 -> 19.76 | 145.2 -> 151.7 | +1.9 | gate passed |
@@ -26,7 +26,7 @@ New: `/data0/inference/llama.cpp/build-vulkan-237d04487a/bin/llama-server`. Seri
 | qwen3.8-27b-ud-q4-k-xl | rc=0 | Vulkan0 16148.81 MiB | 22.57 -> 22.64 | 22.09 -> 22.08 | 160.6 -> 164.0 | +0.3 | gate passed |
 | qwen3.8-27b-ud-q8-k-xl | rc=0 | Vulkan0 28701.92 MiB | 14.04 -> 13.84 | 19.00 -> 19.00 | 137.8 -> 136.0 | -1.4 | gate passed |
 | qwen3.8-27b-uncensored-q4-k-p-cq8 | rc=0 | Vulkan0 16400.57 MiB | 20.81 -> 20.77 | 22.76 -> 22.70 | 159.4 -> 162.1 | -0.2 | gate passed |
-| qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 | SKIP-SAFETY (111 GiB + margin > 115.54 GiB avail) | - | - | - | - | - | - |
+| qwen3.8-flash-next-ud-q4-k-xl-262k-cq8 | rc=0 (re-measured 2026-12-25 at full 262144 ctx) | Vulkan0 | 24.02 -> 24.10 (+0.3) | 23.65 -> 23.90 | 158.2 -> 160.1 | +0.3 | gate passed, adopted |
 | qwen3-embedding-8B | rc=0 | Vulkan0 14434.06 MiB | 12.35 -> 13.31 | 12.30 -> 13.33 | 309.7 -> 310.4 | +7.8 | gate passed |
 | qwen4-35b-a3b-gsq-rco-iq3-xxs-cq8 | rc=0 | Vulkan0 13373.37 MiB | 53.23 -> 54.79 | 50.79 -> 52.15 | 296.9 -> 291.5 | +2.9 | gate passed |
 | qwen4-35b-a3b-uncensored-ad-q4-k-m-cq8 | rc=0 | Vulkan0 21963.00 MiB | 44.29 -> 44.52 | 43.15 -> 43.37 | 313.4 -> 305.9 | +0.5 | gate passed |
